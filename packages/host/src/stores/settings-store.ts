@@ -1687,8 +1687,9 @@ export class SettingsStore {
           );
         const problem = normalized ? baseURLProblem(normalized) : null;
         if (problem) throw new Error(problem);
-        // Otherwise the stored key could be pointed at a server it was never meant for.
-        if (this.decrypt(this.auth.credentials?.[id]) && !u.apiKey?.trim())
+        // Otherwise the stored key could be pointed at a server it was never meant for: also one this host can't read
+        // now, e.g. locked while the keychain is unavailable, which would go to the new endpoint once it's back.
+        if (this.auth.credentials?.[id] && !u.apiKey?.trim())
           throw new Error(
             "Enter the key again when changing a credential's endpoint.",
           );

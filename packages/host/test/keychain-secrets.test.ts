@@ -263,3 +263,77 @@ test('signing in uploads keychain secrets readable to the account; signing out b
   assert.ok(isKeychainSecret(stored.credentials.c!));
   assert.equal(otherKey.decrypt(stored.credentials.c!), 'sk-sync-secret');
 });
+
+test("a key the keychain can't unlock now isn't moved to a new endpoint without being entered again", async () => {
+  const dir = dataDir();
+  const key = keychainCipher(randomBytes(32));
+  const sealed = key.encrypt('sk-proxy-secret');
+  const proxy = {
+    ...credential('proxy'),
+    providerId: 'custom',
+    adapter: 'openai-compatible',
+    baseURL: 'https://proxy.test/v1',
+  };
+
+  writeFileSync(
+    path.join(dir, 'settings.json'),
+    JSON.stringify({
+      version: 5,
+      policy: 'ask',
+      credentials: [proxy, {...proxy, id: 'keyless', name: 'keyless'}],
+      models: [],
+      defaultModelId: null,
+    }),
+  );
+
+  writeFileSync(
+    path.join(dir, 'auth.json'),
+    JSON.stringify({credentials: {proxy: sealed}}),
+  );
+
+  // While the keychain is unavailable: the saved key reads as nothing, but is still there.
+  const locked = await SettingsStore.open({
+    ...testEnv(dir),
+    cipher: plainCipher,
+  });
+
+  assert.throws(
+    () =>
+      locked.updateCredential('proxy', {baseURL: 'https://elsewhere.test/v1'}),
+    /key again/,
+  );
+
+  await locked.flush();
+  const settings = () =>
+    JSON.parse(readFileSync(path.join(dir, 'settings.json'), 'utf8')) as {
+      credentials: {id: string; baseURL?: string}[];
+    };
+
+  assert.equal(
+    settings().credentials.find(c => c.id === 'proxy')?.baseURL,
+    'https://proxy.test/v1',
+  );
+
+  assert.equal(readAuth(dir).credentials.proxy, sealed);
+
+  // Once the keychain is back, the key still goes only where it was meant to.
+  const unlocked = await SettingsStore.open({...testEnv(dir), cipher: key});
+  const target = unlocked.credentialDiscoveryTarget('proxy');
+  assert.deepEqual(
+    [target?.baseURL, target?.apiKey],
+    ['https://proxy.test/v1', 'sk-proxy-secret'],
+  );
+
+  // Entering the key with the new endpoint is allowed, and one without a saved key moves freely.
+  locked.updateCredential('proxy', {
+    baseURL: 'https://elsewhere.test/v1',
+    apiKey: 'sk-new',
+  });
+
+  locked.updateCredential('keyless', {baseURL: 'https://elsewhere.test/v1'});
+  await locked.flush();
+  assert.deepEqual(
+    settings().credentials.map(c => c.baseURL),
+    ['https://elsewhere.test/v1', 'https://elsewhere.test/v1'],
+  );
+});
