@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import {useMemo} from 'react';
 
+import {Tabs, TabsContent, TabsList, TabsTrigger} from '@/components/ui/tabs';
 import {shortcutHint} from '@/lib/shortcuts';
 import {cn} from '@/lib/utils';
 
@@ -260,137 +261,141 @@ function InteractiveMockRow({
 
 function AppWindowCanvas(keyProps: KeyProps) {
   return (
-    <div className="overflow-hidden rounded-[7px] border border-hairline bg-surface/50">
-      {/* Window bar */}
-      <div className="flex h-8 items-center justify-between border-b border-hairline-soft bg-surface/60 px-2.5">
-        <div className="flex items-center gap-1.5">
-          <span className="size-2 rounded-full border border-hairline-strong bg-floor" />
-          <span className="size-2 rounded-full border border-hairline-strong bg-floor" />
-          <span className="size-2 rounded-full border border-hairline-strong bg-floor" />
-          <span className="ml-2 text-[10.5px] text-muted-ink/75">n8n Werk</span>
-        </div>
-        <SlotKeycap slotId="windowbar-pill" compact {...keyProps} />
-      </div>
-
-      {/* App body: Rail | Sidebar | Main Thread & Composer | Right Panel */}
-      <div className="grid min-h-[244px] grid-cols-[44px_184px_1fr_174px]">
-        {/* Left App Rail */}
-        <div className="flex flex-col items-center gap-2 border-r border-hairline-soft bg-surface/40 px-1 py-2.5">
-          <span className="inline-grid size-6 place-items-center rounded-[5px] border border-hairline-soft bg-surface/30 text-muted-ink">
-            <MessageSquareIcon className="size-3" />
-          </span>
-          <span className="inline-grid size-6 place-items-center rounded-[5px] border border-hairline-soft bg-surface/30 text-muted-ink">
-            <LayoutGridIcon className="size-3" />
-          </span>
-          <span className="inline-grid size-6 place-items-center rounded-[5px] border border-hairline-soft bg-surface/30 text-muted-ink">
-            <BotIcon className="size-3" />
-          </span>
-          <SlotKeycap
-            slotId="rail-page"
-            label="+"
-            className="size-6 px-0 text-[12px]"
-            {...keyProps}
-          />
+    <div className="overflow-x-auto rounded-[7px] border border-hairline bg-surface/50">
+      <div className="min-w-[560px]">
+        {/* Window bar */}
+        <div className="flex h-8 items-center justify-between border-b border-hairline-soft bg-surface/60 px-2.5">
+          <div className="flex items-center gap-1.5">
+            <span className="size-2 rounded-full border border-hairline-strong bg-floor" />
+            <span className="size-2 rounded-full border border-hairline-strong bg-floor" />
+            <span className="size-2 rounded-full border border-hairline-strong bg-floor" />
+            <span className="ml-2 text-[10.5px] text-muted-ink/75">
+              n8n Werk
+            </span>
+          </div>
+          <SlotKeycap slotId="windowbar-pill" compact {...keyProps} />
         </div>
 
-        {/* Sidebar */}
-        <div className="flex flex-col gap-1.5 border-r border-hairline-soft bg-surface/20 p-2.5">
-          <div className="flex items-center justify-between gap-1 px-0.5">
-            <span className="truncate text-[10.5px] font-medium text-muted-ink">
-              Workspace
+        {/* App body: Rail | Sidebar | Main Thread & Composer | Right Panel */}
+        <div className="grid min-h-[244px] grid-cols-[44px_184px_1fr_174px]">
+          {/* Left App Rail */}
+          <div className="flex flex-col items-center gap-2 border-r border-hairline-soft bg-surface/40 px-1 py-2.5">
+            <span className="inline-grid size-6 place-items-center rounded-[5px] border border-hairline-soft bg-surface/30 text-muted-ink">
+              <MessageSquareIcon className="size-3" />
             </span>
-            <SlotKeycap slotId="workspace-menu" compact {...keyProps} />
-          </div>
-
-          <div className="flex items-center justify-between gap-1 rounded-[5px] border border-hairline-soft bg-surface/45 px-2 py-1.5">
-            <span className="truncate text-[10.5px] text-ink/80">
-              Fix auth flow
+            <span className="inline-grid size-6 place-items-center rounded-[5px] border border-hairline-soft bg-surface/30 text-muted-ink">
+              <LayoutGridIcon className="size-3" />
             </span>
-            <SlotKeycap slotId="thread-badge" compact {...keyProps} />
-          </div>
-
-          <div className="flex items-center justify-between gap-1 rounded-[5px] border border-hairline-soft bg-surface/45 px-2 py-1.5">
-            <span className="truncate text-[10.5px] text-muted-ink">
-              Right-click row
+            <span className="inline-grid size-6 place-items-center rounded-[5px] border border-hairline-soft bg-surface/30 text-muted-ink">
+              <BotIcon className="size-3" />
             </span>
-            <SlotKeycap slotId="thread-menu" compact {...keyProps} />
-          </div>
-
-          <div className="flex-1" />
-
-          <div className="border-t border-hairline-soft pt-2">
             <SlotKeycap
-              slotId="sidebar-pill"
-              compact
-              className="w-full"
+              slotId="rail-page"
+              label="+"
+              className="size-6 px-0 text-[12px]"
               {...keyProps}
             />
           </div>
-        </div>
 
-        {/* Main thread + tab bar + composer */}
-        <div className="flex min-w-0 flex-col border-r border-hairline-soft">
-          <div className="flex items-center gap-1.5 border-b border-hairline-soft bg-surface/30 px-2.5 py-1.5">
-            <span className="rounded-[4px] bg-surface/75 px-1.5 py-0.5 text-[10px] font-medium text-ink/80">
-              Chat
-            </span>
-            <SlotKeycap slotId="browser-tab" compact {...keyProps} />
-            <span className="ml-auto inline-flex items-center gap-1 text-[10px] text-muted-ink/70">
-              <GlobeIcon className="size-2.5" />
-              localhost
-            </span>
-          </div>
-
-          <div className="flex flex-1 flex-col justify-end gap-2 p-3">
-            <div className="mb-auto flex flex-col gap-2 pt-1">
-              <div className="h-2 w-2/3 rounded-full bg-hairline-soft" />
-              <div className="h-2 w-4/5 rounded-full bg-hairline-soft" />
-              <div className="h-2 w-1/2 rounded-full bg-hairline-soft" />
+          {/* Sidebar */}
+          <div className="flex flex-col gap-1.5 border-r border-hairline-soft bg-surface/20 p-2.5">
+            <div className="flex items-center justify-between gap-1 px-0.5">
+              <span className="truncate text-[10.5px] font-medium text-muted-ink">
+                Workspace
+              </span>
+              <SlotKeycap slotId="workspace-menu" compact {...keyProps} />
             </div>
 
-            <SlotKeycap
-              slotId="composer-banner"
-              compact
-              className="w-full"
-              {...keyProps}
-            />
-
-            <div className="flex flex-col gap-2.5 rounded-[6px] border border-hairline bg-surface/55 p-2.5">
-              <span className="text-[11px] text-muted-ink/80">
-                Ask n8n Werk…
+            <div className="flex items-center justify-between gap-1 rounded-[5px] border border-hairline-soft bg-surface/45 px-2 py-1.5">
+              <span className="truncate text-[10.5px] text-ink/80">
+                Fix auth flow
               </span>
-              <div className="flex items-center justify-between gap-1">
-                <SlotKeycap slotId="composer-pill" compact {...keyProps} />
-                <span className="text-[10.5px] text-muted-ink">↵</span>
+              <SlotKeycap slotId="thread-badge" compact {...keyProps} />
+            </div>
+
+            <div className="flex items-center justify-between gap-1 rounded-[5px] border border-hairline-soft bg-surface/45 px-2 py-1.5">
+              <span className="truncate text-[10.5px] text-muted-ink">
+                Right-click row
+              </span>
+              <SlotKeycap slotId="thread-menu" compact {...keyProps} />
+            </div>
+
+            <div className="flex-1" />
+
+            <div className="border-t border-hairline-soft pt-2">
+              <SlotKeycap
+                slotId="sidebar-pill"
+                compact
+                className="w-full"
+                {...keyProps}
+              />
+            </div>
+          </div>
+
+          {/* Main thread + tab bar + composer */}
+          <div className="flex min-w-0 flex-col border-r border-hairline-soft">
+            <div className="flex items-center gap-1.5 border-b border-hairline-soft bg-surface/30 px-2.5 py-1.5">
+              <span className="rounded-[4px] bg-surface/75 px-1.5 py-0.5 text-[10px] font-medium text-ink/80">
+                Chat
+              </span>
+              <SlotKeycap slotId="browser-tab" compact {...keyProps} />
+              <span className="ml-auto inline-flex items-center gap-1 text-[10px] text-muted-ink/70">
+                <GlobeIcon className="size-2.5" />
+                localhost
+              </span>
+            </div>
+
+            <div className="flex flex-1 flex-col justify-end gap-2 p-3">
+              <div className="mb-auto flex flex-col gap-2 pt-1">
+                <div className="h-2 w-2/3 rounded-full bg-hairline-soft" />
+                <div className="h-2 w-4/5 rounded-full bg-hairline-soft" />
+                <div className="h-2 w-1/2 rounded-full bg-hairline-soft" />
+              </div>
+
+              <SlotKeycap
+                slotId="composer-banner"
+                compact
+                className="w-full"
+                {...keyProps}
+              />
+
+              <div className="flex flex-col gap-2.5 rounded-[6px] border border-hairline bg-surface/55 p-2.5">
+                <span className="text-[11px] text-muted-ink/80">
+                  Ask n8n Werk…
+                </span>
+                <div className="flex items-center justify-between gap-1">
+                  <SlotKeycap slotId="composer-pill" compact {...keyProps} />
+                  <span className="text-[10.5px] text-muted-ink">↵</span>
+                </div>
               </div>
             </div>
           </div>
-        </div>
 
-        {/* Right panel (also dockable bottom) */}
-        <div className="flex flex-col bg-surface/35">
-          <div className="flex items-center gap-1 border-b border-hairline-soft px-2.5 py-1.5">
-            <span className="inline-flex items-center gap-1 text-[10.5px] text-muted-ink">
-              <FolderGit2Icon className="size-3" />
-              Git
-            </span>
-            <SlotKeycap
-              slotId="panel-tab"
-              compact
-              className="ml-auto"
-              {...keyProps}
-            />
-          </div>
-          <div className="flex flex-1 flex-col gap-2 p-2.5">
-            <div className="flex items-center justify-between gap-1 rounded-[5px] border border-hairline-soft bg-surface/50 px-2 py-1.5">
-              <span className="text-[10.5px] text-muted-ink">Commit</span>
-              <SlotKeycap slotId="sc-menu" compact {...keyProps} />
-            </div>
-            <div className="flex flex-1 flex-col items-center justify-center gap-1 rounded-[5px] border border-dashed border-hairline-soft px-2 text-center text-[10.5px] text-muted-ink/80">
-              <span>ViewSpec or HTML</span>
-              <span className="text-[9.5px] text-muted-ink/60">
-                Dock right or bottom
+          {/* Right panel (also dockable bottom) */}
+          <div className="flex flex-col bg-surface/35">
+            <div className="flex items-center gap-1 border-b border-hairline-soft px-2.5 py-1.5">
+              <span className="inline-flex items-center gap-1 text-[10.5px] text-muted-ink">
+                <FolderGit2Icon className="size-3" />
+                Git
               </span>
+              <SlotKeycap
+                slotId="panel-tab"
+                compact
+                className="ml-auto"
+                {...keyProps}
+              />
+            </div>
+            <div className="flex flex-1 flex-col gap-2 p-2.5">
+              <div className="flex items-center justify-between gap-1 rounded-[5px] border border-hairline-soft bg-surface/50 px-2 py-1.5">
+                <span className="text-[10.5px] text-muted-ink">Commit</span>
+                <SlotKeycap slotId="sc-menu" compact {...keyProps} />
+              </div>
+              <div className="flex flex-1 flex-col items-center justify-center gap-1 rounded-[5px] border border-dashed border-hairline-soft px-2 text-center text-[10.5px] text-muted-ink/80">
+                <span>ViewSpec or HTML</span>
+                <span className="text-[9.5px] text-muted-ink/60">
+                  Dock right or bottom
+                </span>
+              </div>
             </div>
           </div>
         </div>
@@ -842,51 +847,63 @@ export function ModSlotMap({
       className="flex flex-col rounded-(--radius-card) border border-hairline bg-floor/70 p-3"
       aria-label="Interactive mod surface map"
     >
-      <div
-        role="tablist"
-        aria-label="App surface"
-        className="mb-3 flex flex-wrap items-center gap-1 rounded-[7px] border border-hairline-soft bg-surface/40 p-1"
+      <Tabs
+        value={surface}
+        onValueChange={v => onSurfaceChange(v as ModMapSurfaceId)}
+        className="gap-0"
       >
-        {MOD_MAP_SURFACES.map(tab => {
-          const selected = surface === tab.id;
+        <TabsList
+          aria-label="App surface"
+          className="mb-3 flex h-auto w-full flex-wrap items-center gap-1 rounded-[7px] border border-hairline-soft bg-surface/40 p-1"
+        >
+          {MOD_MAP_SURFACES.map(tab => {
+            const selected = surface === tab.id;
 
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={selected}
-              onClick={() => onSurfaceChange(tab.id)}
-              className={cn(
-                'inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-[5px] px-2.5 py-1.5 text-[11.5px] whitespace-nowrap transition-colors duration-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
-                selected
-                  ? 'bg-surface font-medium text-ink shadow-[0_1px_2px_rgba(0,0,0,0.18)] ring-1 ring-hairline'
-                  : 'text-muted-ink hover:bg-floor-hover hover:text-ink',
-              )}
-            >
-              {SURFACE_ICONS[tab.id]}
-              <span>{tab.label}</span>
-              <span
+            return (
+              <TabsTrigger
+                key={tab.id}
+                value={tab.id}
                 className={cn(
-                  'rounded-full px-1.5 text-[10px] tabular-nums',
-                  tabCountTone(selected),
+                  'h-auto flex-1 cursor-pointer gap-1.5 rounded-[5px] border-0 px-2.5 py-1.5 text-[11.5px] font-normal whitespace-nowrap transition-colors duration-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+                  selected
+                    ? 'bg-selected font-medium text-ink shadow-[0_1px_2px_rgba(0,0,0,0.18)] ring-1 ring-hairline data-active:bg-selected data-active:text-ink'
+                    : 'bg-transparent text-muted-ink hover:bg-floor-hover hover:text-ink',
                 )}
               >
-                {surfaceCounts[tab.id]}
-              </span>
-            </button>
-          );
-        })}
-      </div>
+                {SURFACE_ICONS[tab.id]}
+                <span>{tab.label}</span>
+                <span
+                  className={cn(
+                    'rounded-full px-1.5 text-[10px] tabular-nums',
+                    tabCountTone(selected),
+                  )}
+                >
+                  {surfaceCounts[tab.id]}
+                </span>
+              </TabsTrigger>
+            );
+          })}
+        </TabsList>
 
-      {/* Fixed height so switching surfaces never shifts content below */}
-      <div className="flex min-h-[276px] flex-col justify-center">
-        {surface === 'window' && <AppWindowCanvas {...keyProps} />}
-        {surface === 'palette' && <CommandPaletteCanvas {...keyProps} />}
-        {surface === 'board' && <BoardAndArtifactCanvas {...keyProps} />}
-        {surface === 'bots' && <BotsOverviewCanvas {...keyProps} />}
-        {surface === 'runtime' && <HostRuntimeCanvas {...keyProps} />}
-      </div>
+        {/* Fixed height so switching surfaces never shifts content below */}
+        <div className="flex min-h-[276px] flex-col justify-center">
+          <TabsContent value="window">
+            <AppWindowCanvas {...keyProps} />
+          </TabsContent>
+          <TabsContent value="palette">
+            <CommandPaletteCanvas {...keyProps} />
+          </TabsContent>
+          <TabsContent value="board">
+            <BoardAndArtifactCanvas {...keyProps} />
+          </TabsContent>
+          <TabsContent value="bots">
+            <BotsOverviewCanvas {...keyProps} />
+          </TabsContent>
+          <TabsContent value="runtime">
+            <HostRuntimeCanvas {...keyProps} />
+          </TabsContent>
+        </div>
+      </Tabs>
 
       <div
         aria-live="polite"
@@ -923,7 +940,7 @@ export function ModSlotMap({
           ) : (
             <span className="tabular-nums">
               {uiCount} UI slots · {runtimeCount} runtime APIs ·{' '}
-              {inUseCount === 0 ? 'no mods yet' : `${inUseCount} in use`}
+              {inUseCount === 0 ? '0 slots in use' : `${inUseCount} in use`}
             </span>
           )}
         </div>

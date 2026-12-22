@@ -46,6 +46,7 @@ import {
 import {Input} from '@/components/ui/input';
 import {Label} from '@/components/ui/label';
 import {Switch} from '@/components/ui/switch';
+import {Tabs, TabsContent, TabsList, TabsTrigger} from '@/components/ui/tabs';
 import {Textarea} from '@/components/ui/textarea';
 import {cn} from '@/lib/utils';
 
@@ -261,6 +262,7 @@ export function ModsTab({
   );
 
   const searchRef = useRef<HTMLInputElement>(null);
+  const groupTabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const rowButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
   const view = mods.view;
@@ -473,7 +475,7 @@ export function ModsTab({
           return;
         }
 
-        if (selectedSlotId) {
+        if (selectedSlotId && !typing) {
           setSelectedSlotId(null);
           e.stopPropagation();
 
@@ -748,110 +750,136 @@ export function ModsTab({
       </div>
 
       {/* Section switcher: Installed | All slots & APIs + search */}
-      <div className="mt-5 flex flex-wrap items-end justify-between gap-x-6 gap-y-2 border-b border-hairline-soft @[700px]/settings:flex-nowrap">
-        <div
-          role="tablist"
-          aria-label="Mods view"
-          className="-mb-px flex min-w-0 flex-nowrap items-center gap-5"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={section === 'installed'}
-            onClick={() => setSection('installed')}
-            className={cn(
-              'relative inline-flex shrink-0 cursor-pointer items-center gap-1.5 border-b-2 px-0.5 pt-1 pb-2.5 type-small transition-colors duration-100 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring',
-              section === 'installed'
-                ? 'border-ink font-medium text-ink'
-                : 'border-transparent text-muted-ink hover:text-ink',
-            )}
+      <Tabs
+        value={section}
+        onValueChange={v => setSection(v as 'installed' | 'slots')}
+        className="mt-5 gap-0"
+      >
+        <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2 border-b border-hairline-soft @[700px]/settings:flex-nowrap">
+          <TabsList
+            variant="line"
+            aria-label="Mods view"
+            className="-mb-px flex h-auto min-w-0 flex-nowrap items-center gap-5 p-0"
           >
-            <span>Installed</span>
-            <span className="type-caption text-muted-ink tabular-nums">
-              {selectedSlotId ? filtered.length : allMods.length}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={section === 'slots'}
-            onClick={() => setSection('slots')}
-            className={cn(
-              'relative inline-flex shrink-0 cursor-pointer items-center gap-1.5 border-b-2 px-0.5 pt-1 pb-2.5 type-small transition-colors duration-100 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring',
-              section === 'slots'
-                ? 'border-ink font-medium text-ink'
-                : 'border-transparent text-muted-ink hover:text-ink',
-            )}
-          >
-            <span>All slots &amp; APIs</span>
-            <span className="type-caption text-muted-ink tabular-nums">
-              {MOD_SLOT_ENTRIES.length}
-            </span>
-          </button>
-        </div>
-
-        <div className="relative mb-1.5 w-full max-w-[220px] shrink-0">
-          <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-ink" />
-          <Input
-            ref={searchRef}
-            value={activeSearchValue}
-            onChange={e =>
-              section === 'installed'
-                ? setQuery(e.target.value)
-                : setSlotQuery(e.target.value)
-            }
-            onKeyDown={e => {
-              if (e.key === 'Escape') {
-                e.preventDefault();
-                e.stopPropagation();
-
-                if (activeSearchValue) {
-                  if (section === 'installed') setQuery('');
-                  else setSlotQuery('');
-                } else {
-                  searchRef.current?.blur();
-                }
-              }
-            }}
-            placeholder={
-              section === 'installed'
-                ? 'Filter mods...'
-                : 'Filter slots & APIs...'
-            }
-            aria-label={
-              section === 'installed' ? 'Filter mods' : 'Filter slots and APIs'
-            }
-            className="h-8 pr-7 pl-8"
-          />
-          {activeSearchValue && (
-            <button
-              type="button"
-              onClick={() =>
-                section === 'installed' ? setQuery('') : setSlotQuery('')
-              }
-              className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer rounded-(--radius-xs) p-0.5 text-muted-ink hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-              aria-label="Clear filter"
+            <TabsTrigger
+              value="installed"
+              className={cn(
+                'relative h-auto flex-none shrink-0 cursor-pointer gap-1.5 rounded-none border-0 border-b-2 bg-transparent px-0.5 pt-1 pb-2.5 type-small font-normal transition-colors duration-100 after:hidden focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring',
+                section === 'installed'
+                  ? 'border-ink font-medium text-ink data-active:text-ink'
+                  : 'border-transparent text-muted-ink hover:text-ink',
+              )}
             >
-              <XIcon className="size-3" />
-            </button>
-          )}
-        </div>
-      </div>
+              <span>Installed</span>
+              <span className="type-caption text-muted-ink tabular-nums">
+                {selectedSlotId ? filtered.length : allMods.length}
+              </span>
+            </TabsTrigger>
 
-      {section === 'installed' ? (
-        <>
+            <TabsTrigger
+              value="slots"
+              className={cn(
+                'relative h-auto flex-none shrink-0 cursor-pointer gap-1.5 rounded-none border-0 border-b-2 bg-transparent px-0.5 pt-1 pb-2.5 type-small font-normal transition-colors duration-100 after:hidden focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring',
+                section === 'slots'
+                  ? 'border-ink font-medium text-ink data-active:text-ink'
+                  : 'border-transparent text-muted-ink hover:text-ink',
+              )}
+            >
+              <span>All slots &amp; APIs</span>
+              <span className="type-caption text-muted-ink tabular-nums">
+                {MOD_SLOT_ENTRIES.length}
+              </span>
+            </TabsTrigger>
+          </TabsList>
+
+          <div className="relative mb-1.5 w-full max-w-[220px] shrink-0">
+            <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-ink" />
+            <Input
+              ref={searchRef}
+              value={activeSearchValue}
+              onChange={e =>
+                section === 'installed'
+                  ? setQuery(e.target.value)
+                  : setSlotQuery(e.target.value)
+              }
+              onKeyDown={e => {
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+
+                  if (activeSearchValue) {
+                    if (section === 'installed') setQuery('');
+                    else setSlotQuery('');
+                  } else {
+                    searchRef.current?.blur();
+                  }
+                }
+              }}
+              placeholder={
+                section === 'installed'
+                  ? 'Filter mods...'
+                  : 'Filter slots & APIs...'
+              }
+              aria-label={
+                section === 'installed'
+                  ? 'Filter mods'
+                  : 'Filter slots and APIs'
+              }
+              className="h-8 pr-7 pl-8"
+            />
+            {activeSearchValue && (
+              <button
+                type="button"
+                onClick={() =>
+                  section === 'installed' ? setQuery('') : setSlotQuery('')
+                }
+                className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer rounded-(--radius-xs) p-0.5 text-muted-ink hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                aria-label="Clear filter"
+              >
+                <XIcon className="size-3" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        <TabsContent value="installed">
           {/* Group / attention filter pills when applicable */}
           {allMods.length > 0 && filterTabs.length > 1 && (
-            <div className="mt-3 flex flex-wrap items-center gap-1.5">
-              {filterTabs.map(tab => {
+            <div
+              role="tablist"
+              aria-label="Filter by group"
+              className="mt-3 flex flex-wrap items-center gap-1.5"
+            >
+              {filterTabs.map((tab, idx) => {
                 const selected = effectiveTab === tab.id;
 
                 return (
                   <button
                     key={tab.id}
+                    ref={el => {
+                      groupTabRefs.current[idx] = el;
+                    }}
                     type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    tabIndex={selected ? 0 : -1}
                     onClick={() => setGroupFilter(tab.id)}
+                    onKeyDown={e => {
+                      let nextIdx: number | null = null;
+                      if (e.key === 'ArrowRight')
+                        nextIdx = (idx + 1) % filterTabs.length;
+                      else if (e.key === 'ArrowLeft')
+                        nextIdx =
+                          (idx - 1 + filterTabs.length) % filterTabs.length;
+                      else if (e.key === 'Home') nextIdx = 0;
+                      else if (e.key === 'End') nextIdx = filterTabs.length - 1;
+
+                      if (nextIdx !== null) {
+                        e.preventDefault();
+                        setGroupFilter(filterTabs[nextIdx]!.id);
+                        groupTabRefs.current[nextIdx]?.focus();
+                      }
+                    }}
                     className={cn(
                       'inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 type-caption transition-colors duration-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
                       selected
@@ -914,11 +942,11 @@ export function ModsTab({
           ) : grouped.length === 0 ? (
             <div className="mt-4 flex flex-col items-center justify-center gap-2.5 rounded-(--radius-card) border border-hairline bg-surface/30 py-8 text-center">
               <p className="m-0 type-small text-muted-ink">
-                {selectedSlot
+                {selectedSlot && selectedSlotModIds?.size === 0
                   ? `No active mods use ${selectedSlot.label} yet.`
                   : 'No mods match that filter.'}
               </p>
-              {selectedSlot && (
+              {selectedSlot && selectedSlotModIds?.size === 0 && (
                 <Button
                   size="sm"
                   variant="outline"
@@ -978,27 +1006,28 @@ export function ModsTab({
               </SettingsCard>
             </SettingsSection>
           )}
-        </>
-      ) : (
-        <ModSlotsCatalogList
-          slotCategory={slotCategory}
-          onSelectCategory={cat => {
-            setSlotCategory(cat);
-            setSelectedSlotId(null);
-            if (cat === 'runtime') setSurface('runtime');
-          }}
-          groupedSlots={groupedSlots}
-          selectedSlotId={selectedSlotId}
-          onHoverSlot={setHoveredSlotId}
-          onToggleSlot={toggleSlot}
-          onAddMod={openNewModForSlot}
-          onResetFilters={() => {
-            setSlotCategory('all');
-            setSlotQuery('');
-            setSelectedSlotId(null);
-          }}
-        />
-      )}
+        </TabsContent>
+        <TabsContent value="slots">
+          <ModSlotsCatalogList
+            slotCategory={slotCategory}
+            onSelectCategory={cat => {
+              setSlotCategory(cat);
+              setSelectedSlotId(null);
+              if (cat === 'runtime') setSurface('runtime');
+            }}
+            groupedSlots={groupedSlots}
+            selectedSlotId={selectedSlotId}
+            onHoverSlot={setHoveredSlotId}
+            onToggleSlot={toggleSlot}
+            onAddMod={openNewModForSlot}
+            onResetFilters={() => {
+              setSlotCategory('all');
+              setSlotQuery('');
+              setSelectedSlotId(null);
+            }}
+          />
+        </TabsContent>
+      </Tabs>
 
       <Dialog
         open={newModOpen}
