@@ -308,6 +308,111 @@ describe('notion todo sync', () => {
     assert.equal(res.connectionState, 'needs-auth');
   });
 
+  it('queries only the data sources a database lists, each with its own schema', async () => {
+    const notes = 'collection://dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    const projects = 'collection://eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    const state = (name: string, schema: Record<string, unknown>) => [
+      '<data-source-state>',
+      JSON.stringify({name, schema}),
+      '</data-source-state>',
+    ];
+
+    const text = [
+      `<database url="${DB}">`,
+      `<data-source url="${SOURCE}">`,
+      ...state('Tasks', {
+        Name: {type: 'title'},
+        Assignee: {type: 'person'},
+        Status: {type: 'status'},
+        Project: {type: 'relation', data_source_url: projects},
+      }),
+      '</data-source>',
+      `<data-source url="${notes}">`,
+      ...state('Notes', {Name: {type: 'title'}, Tags: {type: 'select'}}),
+      '</data-source>',
+      '</database>',
+    ].join('\n');
+
+    const {mcp, calls} = fakeMcp({
+      ...workspace,
+      'notion-fetch': () => json({...DATABASE_FETCH, text}),
+    });
+
+    const res = await TODO_ADAPTERS.notion.sync(mcp, config);
+
+    assert.deepEqual(
+      calls
+        .filter(c => c.tool === 'notion-query-data-sources')
+        .map(c => c.args.data_source_url),
+      [SOURCE],
+    );
+
+    assert.equal(res.items.length, 3);
+  });
+
+  it('reads rows from at most three data sources per sync', async () => {
+    const dbs = [1, 2, 3, 4, 5].map(n => ({
+      url: `https://www.notion.so/${String(n).repeat(32)}`,
+      source: `collection://${String(n).repeat(8)}-0000-4000-8000-000000000000`,
+    }));
+
+    const {mcp, calls} = fakeMcp({
+      ...workspace,
+      'notion-search': () =>
+        json({
+          results: dbs.map((d, i) => ({
+            id: String(i + 1).repeat(32),
+            title: `Tasks ${i + 1}`,
+            url: d.url,
+            type: 'database',
+          })),
+        }),
+      'notion-fetch': args => {
+        const db = dbs.find(d => d.url === args.id)!;
+
+        return json({
+          ...DATABASE_FETCH,
+          text: DATABASE_FETCH.text.replaceAll(SOURCE, db.source),
+        });
+      },
+      'notion-query-data-sources': () => json(ROWS),
+    });
+
+    const res = await TODO_ADAPTERS.notion.sync(mcp, config);
+
+    assert.equal(
+      calls.filter(c => c.tool === 'notion-query-data-sources').length,
+      3,
+    );
+
+    assert.equal(res.connectionState, 'connected');
+  });
+
+  it('keeps open rows ahead of done ones when the list is capped', async () => {
+    const row = (n: number, status: string) => ({
+      url: `https://www.notion.so/${n.toString(16).padStart(32, '0')}`,
+      Name: `${status} ${n}`,
+      Assignee: `["user://${ME}"]`,
+      Status: status,
+    });
+
+    const results = [
+      ...Array.from({length: 60}, (_, i) => row(i + 1, 'Done')),
+      ...Array.from({length: 40}, (_, i) => row(i + 61, 'In progress')),
+    ];
+
+    const {mcp} = fakeMcp({
+      ...workspace,
+      'notion-query-data-sources': () => json({has_more: false, results}),
+    });
+
+    const res = await TODO_ADAPTERS.notion.sync(mcp, config);
+
+    assert.equal(res.items.length, 50);
+    assert.equal(res.items.filter(i => !i.completed).length, 40);
+    assert.equal(res.items[0]!.title, 'In progress 61');
+  });
+
   it('keeps a custom search but drops databases from it', async () => {
     const {mcp, calls} = fakeMcp(workspace);
     const res = await TODO_ADAPTERS.notion.sync(mcp, {
