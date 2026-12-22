@@ -22,6 +22,7 @@ mock.module('electron', {
       decryptString: () => {
         throw new Error('unused');
       },
+      getSelectedStorageBackend: () => 'unknown',
     },
   },
 });
@@ -41,10 +42,18 @@ function dataDir(): string {
   return dir;
 }
 
-/** A stand-in for the OS keychain: `entry` names which app's keychain item seals the value. */
-function keychain(entry: string, available = true) {
+/**
+ * A stand-in for the OS keychain: `entry` names which app's keychain item seals the value; `backend` is what Linux
+ * reports.
+ */
+function keychain(
+  entry: string,
+  available = true,
+  backend: 'basic_text' | 'gnome_libsecret' | 'unknown' = 'gnome_libsecret',
+) {
   return {
     isEncryptionAvailable: () => available,
+    getSelectedStorageBackend: () => backend,
     encryptString: (text: string) => Buffer.from(`${entry}|${text}`, 'utf8'),
     decryptString: (sealed: Buffer) => {
       const [by, text] = sealed.toString('utf8').split('|');
@@ -86,6 +95,60 @@ test('without system encryption, secrets stay plain and no key is made', async (
   assert.equal(key, undefined);
   assert.deepEqual(readdirSync(dir), []);
   assert.match(lines[0]!, /unavailable/);
+});
+
+test('on Linux without a keyring, secrets stay plain: no key is made and a saved one is left', async () => {
+  const {loadSecretKey, SECRET_KEY_FILE} = await load();
+  const dir = dataDir();
+  const lines: string[] = [];
+  const log = (line: string) => lines.push(line);
+
+  // Chromium's built-in password: encryption "works", but protects nothing.
+  for (const backend of ['basic_text', 'unknown'] as const) {
+    const key = loadSecretKey(dir, {
+      keychain: keychain('werk', true, backend),
+      platform: 'linux',
+      log,
+    });
+
+    assert.equal(key, undefined);
+  }
+
+  assert.deepEqual(readdirSync(dir), []);
+  assert.match(lines[0]!, /No system keyring .*basic_text/);
+  assert.match(lines[1]!, /No system keyring .*unknown/);
+
+  // With a keyring, it's used as on macOS.
+  const key = loadSecretKey(dir, {
+    keychain: keychain('werk'),
+    platform: 'linux',
+    log,
+  });
+
+  assert.equal(key?.length, 32);
+  const sealed = readFileSync(join(dir, SECRET_KEY_FILE), 'utf8');
+
+  // A saved key is left as it is when the keyring is gone, for when it's back.
+  assert.equal(
+    loadSecretKey(dir, {
+      keychain: keychain('werk', true, 'basic_text'),
+      platform: 'linux',
+      log,
+    }),
+    undefined,
+  );
+
+  assert.equal(readFileSync(join(dir, SECRET_KEY_FILE), 'utf8'), sealed);
+
+  // Other platforms don't ask.
+  assert.deepEqual(
+    loadSecretKey(dir, {
+      keychain: keychain('werk', true, 'basic_text'),
+      platform: 'darwin',
+      log,
+    }),
+    key,
+  );
 });
 
 test('a key another build sealed is never replaced', async () => {

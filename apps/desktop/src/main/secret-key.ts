@@ -29,11 +29,15 @@ export const PLAIN_SECRETS_ENV = 'N8N_WERK_PLAIN_SECRETS';
 
 type Keychain = Pick<
   typeof safeStorage,
-  'isEncryptionAvailable' | 'encryptString' | 'decryptString'
+  | 'isEncryptionAvailable'
+  | 'encryptString'
+  | 'decryptString'
+  | 'getSelectedStorageBackend'
 >;
 
 export interface SecretKeyOptions {
   keychain?: Keychain;
+  platform?: NodeJS.Platform;
   isPackaged?: boolean;
   env?: NodeJS.ProcessEnv;
   log?: (line: string) => void;
@@ -41,13 +45,14 @@ export interface SecretKeyOptions {
 
 /**
  * The data folder's secret key, unlocked with the OS keychain, made on first use. Undefined when secrets stay plain
- * text: the keychain can't be used here (e.g. some Linux setups), a dev build opted out, or the saved key can't be
+ * text: the keychain can't be used here (e.g. Linux without a keyring), a dev build opted out, or the saved key can't be
  * unlocked by this build. A saved key is never replaced, so the copy of the app that made it still reads its secrets.
  */
 export function loadSecretKey(
   dataDir: string,
   {
     keychain = safeStorage,
+    platform = process.platform,
     isPackaged = app.isPackaged,
     env = process.env,
     log = line => console.error(`[secrets] ${line}`),
@@ -62,6 +67,19 @@ export function loadSecretKey(
   if (!keychain.isEncryptionAvailable()) {
     log(
       'System encryption is unavailable: secrets are kept as plain text, readable only by this user.',
+    );
+
+    return undefined;
+  }
+
+  // Without a keyring, Linux "encrypts" with a password built into Chromium: no better than plain text, so it isn't
+  // claimed as keychain protection. `unknown` only before the app is ready.
+  const backend =
+    platform === 'linux' ? keychain.getSelectedStorageBackend() : undefined;
+
+  if (backend === 'basic_text' || backend === 'unknown') {
+    log(
+      `No system keyring (safeStorage backend "${backend}"): secrets are kept as plain text, readable only by this user.`,
     );
 
     return undefined;
