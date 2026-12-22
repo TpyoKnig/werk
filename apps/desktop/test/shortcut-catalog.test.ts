@@ -367,8 +367,8 @@ test('shortcuts-capture routes window shortcuts while registered and cleans up',
 
   assert.equal(isShortcutsCaptureActive(), true);
   assert.equal(captureWindowShortcut('w'), true);
-  assert.equal(captureWindowShortcut('comma'), true);
-  assert.deepEqual(received, ['w', 'comma']);
+  assert.equal(captureWindowShortcut(','), true);
+  assert.deepEqual(received, ['w', ',']);
 
   unregister();
   assert.equal(isShortcutsCaptureActive(), false);

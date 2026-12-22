@@ -381,6 +381,12 @@ test("deleteCommentArgs builds `gh api -X DELETE` on the comment's REST id", () 
 
 test('appendPrFooter links to the repo and avoids duplicating current, unlinked, or legacy footers', () => {
   assert.ok(
+    PR_FOOTER.includes(
+      '<a href="https://github.com/n8n-io/werk"><img src="https://guidelines.n8n.design/downloads/logo/symbol/n8n-symbol-accent.svg"',
+    ),
+  );
+
+  assert.ok(
     PR_FOOTER.includes('[**n8n Werk**](https://github.com/n8n-io/werk)'),
   );
 

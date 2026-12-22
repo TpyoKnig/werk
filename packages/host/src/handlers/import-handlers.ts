@@ -1,4 +1,11 @@
-import {cpSync, mkdirSync} from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+} from 'node:fs';
 import path from 'node:path';
 
 import type {
@@ -27,8 +34,46 @@ function scan(ctx: AppContext): FoundSetup {
   });
 }
 
-const reason = (err: unknown) =>
-  err instanceof Error ? err.message : String(err);
+/** Why an item failed, in words. File system errors would show codes and paths. */
+function reason(err: unknown): string {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code;
+  if (code === 'EACCES' || code === 'EPERM')
+    return "n8n Werk isn't allowed to read or copy one of its files";
+  if (code === 'ENOENT') return 'one of its files is missing';
+  if (code === 'ENOSPC') return 'the disk is full';
+  if (code) return `something went wrong (${code})`;
+
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** Copies a skill whole or not at all: half of one would look installed, and never be offered again. */
+function copySkill(dir: string, skillsDir: string, name: string): void {
+  mkdirSync(skillsDir, {recursive: true});
+  const to = path.join(skillsDir, name);
+  // Beside its destination, so moving it there is one step. Dot-folders aren't read as skills.
+  const staging = mkdtempSync(path.join(skillsDir, '.import-'));
+
+  try {
+    // A skill may be a link into a shared folder; the copy stands on its own.
+    cpSync(dir, path.join(staging, 'skill'), {
+      recursive: true,
+      dereference: true,
+    });
+
+    if (existsSync(to))
+      throw new Error('a skill of this name is there already');
+    renameSync(path.join(staging, 'skill'), to);
+  } finally {
+    rmSync(staging, {recursive: true, force: true});
+  }
+}
+
+/** Whether a server may use OAuth: one on the web that brought no credentials along. */
+const maySignIn = ({config}: FoundServer) =>
+  Boolean(config.url) &&
+  !config.disabled &&
+  !config.headers &&
+  Object.keys(liftSecrets('', config).secrets).length === 0;
 
 /**
  * Saves a server with its secrets kept apart from its config. A secret name already taken by a different value gets
@@ -42,8 +87,13 @@ async function addServer(ctx: AppContext, server: FoundServer): Promise<void> {
   for (const [found, value] of Object.entries(lifted.secrets)) {
     let name = found;
 
-    if (saved.get(name) !== undefined && saved.get(name) !== value) {
-      name = secretName(`${server.name}_${found}`);
+    const taken = () =>
+      saved.get(name) !== undefined && saved.get(name) !== value;
+
+    if (taken()) {
+      const own = secretName(`${server.name}_${found}`).slice(0, 96);
+      name = own;
+      for (let n = 2; taken(); n++) name = `${own}_${n}`;
       config = config.replaceAll(`\${${found}}`, `\${${name}}`);
     }
 
@@ -72,6 +122,9 @@ export function importHandlers(
       if (ctx.env.cloudOnly)
         return {apps: [], connections: [], projects: [], skills: []};
       const found = scan(ctx);
+
+      for (const {app, problem} of found.problems)
+        console.warn(`[import] couldn't read all of ${app}'s data: ${problem}`);
 
       const item = (
         id: string,
@@ -106,6 +159,7 @@ export function importHandlers(
         connections: 0,
         projects: 0,
         skills: 0,
+        signIns: 0,
         problems: [],
       };
 
@@ -119,8 +173,9 @@ export function importHandlers(
         try {
           await addServer(ctx, server);
           result.connections++;
+          if (maySignIn(server)) result.signIns++;
         } catch (err) {
-          result.problems.push(`${server.name}: ${reason(err)}`);
+          result.problems.push({name: server.name, reason: reason(err)});
         }
       }
 
@@ -144,7 +199,10 @@ export function importHandlers(
 
           result.projects++;
         } catch (err) {
-          result.problems.push(`${path.basename(folder)}: ${reason(err)}`);
+          result.problems.push({
+            name: path.basename(folder),
+            reason: reason(err),
+          });
         }
       }
 
@@ -157,18 +215,10 @@ export function importHandlers(
         s => !s.existing && skills.has(s.name),
       )) {
         try {
-          mkdirSync(skillsDir, {recursive: true});
-          // A skill may be a link into a shared folder; the copy stands on its own.
-          cpSync(skill.dir, path.join(skillsDir, skill.name), {
-            recursive: true,
-            dereference: true,
-            errorOnExist: true,
-            force: false,
-          });
-
+          copySkill(skill.dir, skillsDir, skill.name);
           result.skills++;
         } catch (err) {
-          result.problems.push(`${skill.name}: ${reason(err)}`);
+          result.problems.push({name: skill.name, reason: reason(err)});
         }
       }
 

@@ -413,3 +413,77 @@ test('addCredential skips the background live inference probe in ephemeral hosts
     await settings.flush();
   }
 });
+
+for (const renewal of ['expired', 'rejected'] as const)
+  test(`discovery saves a ChatGPT subscription's new models when its ${renewal} token is renewed`, async t => {
+    const {SettingsStore} = await import('../src/stores/settings-store.ts');
+    const {settingsHandlers} =
+      await import('../src/handlers/settings-handlers.ts');
+
+    const dir = mkdtempSync(join(tmpdir(), 'loop-chatgpt-discovery-'));
+    dirs.push(dir);
+    const settings = await SettingsStore.open(testEnv(dir));
+    settings.setCatalog(catalog);
+    const offered = catalog.openai!.models.slice(0, 2).map(m => m.id);
+
+    const id = settings.saveSubscriptionCredential({
+      providerId: 'openai',
+      authKind: 'chatgpt-subscription',
+      accountEmail: 'a@example.com',
+      secretJson: JSON.stringify({
+        type: 'chatgpt_oauth',
+        access: 'old-access',
+        refresh: 'old-refresh',
+        expires: Date.now() + (renewal === 'expired' ? -1000 : 3_600_000),
+        accountId: 'acc',
+        clientId: 'client',
+        idToken: 'old-id',
+        email: 'a@example.com',
+      }),
+    });
+
+    let renewals = 0;
+    t.mock.method(
+      globalThis,
+      'fetch',
+      async (...[input, init]: Parameters<typeof globalThis.fetch>) => {
+        const request = new Request(input, init);
+
+        if (request.url.endsWith('/oauth/token')) {
+          renewals++;
+
+          return Response.json({
+            access_token: 'new-access',
+            refresh_token: 'new-refresh',
+            id_token: 'new-id',
+            expires_in: 3600,
+            token_type: 'Bearer',
+          });
+        }
+
+        assert.equal(request.url, 'https://api.openai.com/v1/models');
+        if (request.headers.get('authorization') !== 'Bearer new-access')
+          return new Response('expired', {status: 401});
+
+        return Response.json({data: offered.map(model => ({id: model}))});
+      },
+    );
+
+    const ctx = {
+      settings,
+      catalog,
+      env: testEnv(dir),
+      refreshCatalog: async () => catalog,
+      broadcastSettings: mock.fn(),
+      broadcastSession: mock.fn(),
+    } as unknown as AppContext;
+
+    await settingsHandlers(ctx).discoverCredentialModels(id);
+    assert.equal(renewals, 1);
+    assert.deepEqual(
+      [...(settings.subscriptionModelIds(id) ?? [])].sort(),
+      [...offered].sort(),
+    );
+
+    await settings.flush();
+  });

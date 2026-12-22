@@ -21,7 +21,11 @@ import {
   subscribeBatched,
   threadAttachmentsDir,
 } from '@n8n-werk/host/desktop';
-import {APP_DATA_DIR, LEGACY_APP_DATA_DIR} from '@n8n-werk/protocol/constants';
+import {
+  API_ROUTES,
+  APP_DATA_DIR,
+  LEGACY_APP_DATA_DIR,
+} from '@n8n-werk/protocol/constants';
 import {app, BrowserWindow, dialog, ipcMain, powerMonitor} from 'electron';
 
 import {
@@ -34,6 +38,7 @@ import {
 } from '../shared/main-calls';
 import {AccountManager, type StoredAccountSession} from './account';
 import {AppBrowser} from './browser';
+import {cliInstallHandlers} from './cli-install';
 import {DataInUseError, DevData} from './dev-data';
 import {registerDevHubImports} from './devhub-import';
 import {
@@ -42,6 +47,14 @@ import {
   electronImages,
   hostBasics,
 } from './electron-env';
+import {
+  emptyTrash,
+  requestReset,
+  resetFolders,
+  resetPending,
+  wipe,
+  worktreesAtRisk,
+} from './factory-reset';
 import {AppFind} from './find';
 import {listInstalledFonts} from './fonts';
 import {fullDiskAccessHandlers} from './full-disk-access';
@@ -53,6 +66,7 @@ import {findHandlers} from './ipc/find-handlers';
 import {ipcAdapter} from './ipc/register';
 import {terminalHandlers} from './ipc/terminal-handlers';
 import {KeepAwake} from './keep-awake';
+import {registerMcpInstalls, takePendingMcpInstall} from './mcp-install';
 import {handlePreviews, registerPreviewScheme} from './preview-scheme';
 import {savedFeatureFlags, serverFlag} from './server-flag';
 import {ServerProcess} from './server-process';
@@ -73,7 +87,7 @@ import {
   resolveAndMigrateUserData,
 } from './user-data-migration';
 import {registerVoiceShortcut, voiceHandlers} from './voice';
-import {APP_ICON, MainWindow} from './window';
+import {APP_ICON, hiddenWindow, MainWindow} from './window';
 
 // Keep all packaged Linux renderers sandboxed, even when a third-party launcher
 // supplies a Chromium sandbox override. Development and other platforms are unchanged.
@@ -155,6 +169,34 @@ if (
 
   process.env.N8N_WERK_HOME = devHome;
   process.env.N8N_LOOP_HOME = devHome;
+}
+
+/** Whether this launch wiped the data folder, until the page has asked and shown setup. */
+let justReset = false;
+/** What the wipe couldn't delete, to tell the user. */
+let resetFailures: string[] = [];
+
+// A factory reset asked for by the last launch, before anything below reads the data folder.
+if (resetPending(app.getPath('userData'))) {
+  const dir = app.getPath('userData');
+  const lock = tryLockDataDir(dir);
+
+  // Held: a copy still quitting. Once this one has the folder, it starts again to wipe it (see `whenReady`).
+  if ('release' in lock) {
+    resetFailures = wipe(
+      dir,
+      resetFolders({
+        dataDir: dir,
+        appData:
+          DevData.enabled || app.commandLine.hasSwitch('user-data-dir')
+            ? undefined
+            : appDataDir,
+      }),
+    );
+
+    leftBehind = undefined;
+    justReset = true;
+  }
 }
 
 // Ensure bundled `rg` is always reachable even when the user has no system ripgrep.
@@ -263,6 +305,13 @@ registerDevHubImports(app, process.argv, hasImport => {
   if (!appHandlers) return;
   window.show();
   if (hasImport) window.push('threadImportRequested', null);
+});
+
+registerMcpInstalls(app, process.argv, () => {
+  // During startup the window will open normally and check for a pending MCP install on mount.
+  if (!appHandlers) return;
+  window.show();
+  window.push('mcpInstallRequested', null);
 });
 
 /** The local server, with the `server` flag on; it asks main for what needs Electron. */
@@ -376,11 +425,21 @@ function bootApp(): void {
     ...devDataHandlers(devData, restart),
     ...updater.handlers(),
     ...fullDiskAccessHandlers(),
+    ...cliInstallHandlers(),
+    factoryResetWorktrees: () => worktreesAtRisk(app.getPath('userData')),
+    factoryReset,
+    takeFactoryReset: () => {
+      const reset = justReset;
+      justReset = false;
+
+      return reset;
+    },
     ...keepAwake.handlers(),
     ...voiceHandlers(),
     contextMenuAction: action => {
       window.runContextMenuAction(action);
     },
+    takePendingMcpInstall: () => takePendingMcpInstall(),
     ...accountHandlers(account, {
       beforeExportLocal: async () => {
         // Flush and stop the local host before opening local storage directly to export a consistent snapshot.
@@ -426,7 +485,14 @@ function safeDispose(step: () => void): void {
   }
 }
 
+/** Sends `app_opened` once: with the workspace count when the host has it, else without rather than not at all. */
+let reportOpened: (projectCount?: number) => void = () => {};
+
+/** Longest `app_opened` waits for the host to start. */
+const OPENED_WAIT_MS = 15_000;
+
 async function shutdown(): Promise<void> {
+  reportOpened();
   // Let a relaunch wait for the data folder instead of forwarding it to a quitting window.
   if (quitting && app.hasSingleInstanceLock()) app.releaseSingleInstanceLock();
   await account.stopBackgroundSync().catch(() => {});
@@ -441,6 +507,47 @@ async function shutdown(): Promise<void> {
 
   await runtime.dispose(QUIT_SNAPSHOT_MS);
   await shutdownMainTelemetry();
+}
+
+/** Restarts the app; an AppImage has to be started from its own file, not the mount it's running from. */
+function relaunch(): void {
+  app.relaunch(
+    process.env.APPIMAGE ? {execPath: process.env.APPIMAGE} : undefined,
+  );
+}
+
+/** Quits, and has the next launch delete everything: files in use now (the database, Chromium's) are closed then. */
+async function factoryReset(): Promise<void> {
+  if (quitting) return;
+  const dir = app.getPath('userData');
+
+  // Dev on the stable app's folder: the next dev launch is back on its own, so the wipe would wait for the stable app.
+  if (DevData.enabled && devData.state().onStable)
+    throw new Error('Switch back to the dev data first.');
+  requestReset(dir);
+  quitting = true;
+  quitReady = true;
+  // The dev server stops with the app, so there's nothing to relaunch into: the next `pnpm dev` wipes.
+  if (!DevData.enabled) relaunch();
+  setTimeout(() => app.exit(0), QUIT_HARD_MS).unref();
+  const session = account.current;
+
+  try {
+    await shutdown();
+
+    // End the cloud session on the server too; the token is about to be deleted here.
+    if (session)
+      await fetch(`${session.serverUrl}${API_ROUTES.signOut}`, {
+        method: 'POST',
+        headers: {authorization: `Bearer ${session.token}`},
+        signal: AbortSignal.timeout(2000),
+      });
+  } catch {
+    // Best effort: the wipe goes ahead either way.
+  } finally {
+    dataLock?.release();
+    app.exit(0);
+  }
 }
 
 /** The data folder this copy of the app holds; no other copy may use it meanwhile. */
@@ -532,6 +639,24 @@ app.whenReady().then(async () => {
   if (!ensureInApplicationsFolder()) return;
   if (!(await holdDataFolder())) return;
 
+  if (resetPending(app.getPath('userData'))) {
+    relaunch();
+    dataLock?.release();
+    app.exit(0);
+
+    return;
+  }
+
+  void emptyTrash(app.getPath('userData'));
+
+  if (resetFailures.length > 0) {
+    dialog.showMessageBoxSync({
+      type: 'warning',
+      message: 'Some data couldn’t be deleted.',
+      detail: `Quit anything using these, then delete them yourself:\n${resetFailures.join('\n')}`,
+    });
+  }
+
   if (needsWorktreeRepair(app.getPath('userData'))) {
     void repairMigratedWorktrees(app.getPath('userData'));
   }
@@ -570,11 +695,22 @@ app.whenReady().then(async () => {
     feature_flags: savedFeatureFlags(app.getPath('userData')),
   });
 
-  telemetry.track('app_opened', {
+  const opened = {
     is_signed_in: Boolean(signedIn),
-    host_mode: useServer ? 'local-server' : 'in-process',
+    host_mode: useServer ? ('local-server' as const) : ('in-process' as const),
     startup_ms: elapsedMs(),
-  });
+  };
+
+  reportOpened = projectCount => {
+    reportOpened = () => {};
+
+    telemetry.track('app_opened', {
+      ...opened,
+      ...(projectCount !== undefined && {project_count: projectCount}),
+    });
+  };
+
+  setTimeout(() => reportOpened(), OPENED_WAIT_MS).unref();
 
   const remoteStorage =
     signedIn && account.usesRemoteHost
@@ -598,6 +734,11 @@ app.whenReady().then(async () => {
     mark('window-created');
     await runtime.bootLocal(() => tabs, remoteStorage);
   }
+
+  void runtime.projectCount().then(
+    count => reportOpened(count),
+    () => reportOpened(),
+  );
 
   mark('host-built');
   // Read from the data folder directly, so previews never wait on the host (or need it, with the server on).
@@ -665,7 +806,9 @@ app.whenReady().then(async () => {
   });
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) window.open();
+    // A test instance's hidden window comes out when the user clicks its Dock icon. show() opens a closed window too.
+    if (hiddenWindow) window.show();
+    else if (BrowserWindow.getAllWindows().length === 0) window.open();
   });
 });
 

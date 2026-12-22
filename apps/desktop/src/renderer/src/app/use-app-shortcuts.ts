@@ -135,7 +135,7 @@ export function useAppShortcuts({
   useEffect(
     () =>
       local?.onSettingsKey(() => {
-        if (captureWindowShortcut('comma')) return;
+        if (captureWindowShortcut(',')) return;
         palette.current?.close();
         setQuickOpen(false);
         settingsKey.current();

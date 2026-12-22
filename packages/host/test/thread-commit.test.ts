@@ -112,6 +112,37 @@ test('own version replays edits on HEAD and skips ones already committed', () =>
   assert.equal(ownVersion('a\nb\n', [e('a', 'x'), e('x', 'c')]), 'c\nb\n');
 });
 
+test('own version skips a committed addition that a later edit corrected', () => {
+  const e = (o: string, n: string) => ({
+    kind: 'edit' as const,
+    old: o,
+    new: n,
+    all: false,
+  });
+
+  // The addition keeps the line it was put after, so that line is still in HEAD to match again.
+  const add = e('start\n', 'start\nlocal()\n  .take()\n');
+  const fix = e('local()\n', 'local\n');
+  const again = e('local\n', 'local?\n');
+  const added = 'start\nlocal\n  .take()\nend\n';
+  const addedAgain = 'start\nlocal?\n  .take()\nend\n';
+
+  assert.equal(ownVersion(added, [add, fix]), added);
+  assert.equal(ownVersion(addedAgain, [add, fix, again]), addedAgain);
+  // Committed between the two corrections: only the last one is left to make.
+  assert.equal(ownVersion(added, [add, fix, again]), addedAgain);
+  // Not committed yet, it's added once.
+  assert.equal(ownVersion('start\nend\n', [add, fix]), added);
+  // The later edit replaced all of the addition, and more around it.
+  assert.equal(
+    ownVersion('start\nnew\nend\n', [
+      e('start\n', 'start\nold\n'),
+      e('start\nold\nend\n', 'start\nnew\nend\n'),
+    ]),
+    'start\nnew\nend\n',
+  );
+});
+
 test("a shared file commits only this thread's edits, leaving the other's unstaged", async () => {
   const {root, folders} = repo();
   const mine = edits(root, [

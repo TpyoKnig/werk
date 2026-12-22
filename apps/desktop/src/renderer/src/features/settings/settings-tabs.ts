@@ -9,6 +9,7 @@ import {
   PlugIcon,
   SparklesIcon,
   TerminalIcon,
+  WrenchIcon,
 } from 'lucide-react';
 
 import {ShieldIcon, SparkIcon} from '@/components/icons';
@@ -123,6 +124,15 @@ export const SETTINGS_TABS = [
     icon: FlaskConicalIcon,
     blurb: 'Features still being built. They are off until you turn them on.',
     keywords: 'experimental beta labs',
+  },
+  {
+    id: 'advanced',
+    label: 'Advanced',
+    icon: WrenchIcon,
+    blurb: 'Import from other tools, or reset n8n Werk on this computer.',
+    keywords:
+      'import migrate bring over claude code codex cursor orca factory reset clear delete erase wipe all data start over onboarding setup',
+    localOnly: true,
   },
 ] as const;
 

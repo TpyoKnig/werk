@@ -7,10 +7,12 @@ import {
   mergeProviders,
   skillsForSession,
   subagentLimits,
+  threadAppTool,
   type SubagentModelRequest,
   type ToolProvider,
 } from '@n8n-werk/core';
 import {mcpAppTool} from '@n8n-werk/mcp';
+import {APP_TOOLS} from '@n8n-werk/protocol';
 
 import type {AppContext} from '../app-context';
 import {boardToolProvider} from '../board/board-tool';
@@ -24,7 +26,18 @@ import {pageTools} from '../canvas/page';
 import {viewTools} from '../canvas/view-tools';
 import {sandboxBrowser} from '../cloud/sandbox-browser';
 import {isPgStorage} from '../data/pg/pg-storage';
-import {memoryOn, projectMemoryScopes} from '../memory/long-term-memory';
+import {projectOrchestratorContext} from '../issues/orchestrator-context';
+import {orchestratorFileTools} from '../issues/orchestrator-files';
+import {orchestratorHistoryTools} from '../issues/orchestrator-history';
+import {orchestratorMcpTools} from '../issues/orchestrator-mcp';
+import {projectBriefTools} from '../issues/project-brief';
+import {projectsEnabled, requireProjects} from '../issues/projects-flag';
+import {
+  memoryOn,
+  projectMemoryScopes,
+  staleGroupProposal,
+  threadMemoryScopes,
+} from '../memory/long-term-memory';
 import {
   MEMORY_SQL_GUIDANCE,
   memoryScriptNamespace,
@@ -64,6 +77,73 @@ const UNATTENDED: ToolProvider = {
   ],
 };
 
+/** Keep the regular thread tool's approval flow, but don't expose arbitrary starts, messages, edits or schedules. */
+async function orchestratorTools(
+  ctx: AppContext,
+  projectId: string,
+  threadId: string,
+): Promise<ToolProvider> {
+  const host = threadStarterHost(ctx, threadId);
+  const coordination = threadAppTool(host);
+  const {parse} = coordination.spec;
+  coordination.spec = {
+    ...coordination.spec,
+    description:
+      'Plan up to five child threads (plan with items), start one (start with title and prompt; include a fresh branch only in Git workspaces), check status (check with a project thread id, or omit for direct children), or message an existing project thread by id. Only direct children can report back automatically.',
+    parse(raw) {
+      const result = parse(raw);
+      if (!result.ok) return result;
+      const {action, thread} = result.input as {
+        action: string;
+        thread?: string;
+      };
+
+      if (!host.orchestration?.())
+        return {
+          ok: false,
+          error: 'This project orchestrator is no longer active.',
+        };
+      if (action === 'plan' || action === 'start' || action === 'check')
+        return result;
+      // The host validates live membership at both proposal and delivery.
+      if (action === 'message' && thread) return result;
+
+      return {
+        ok: false,
+        error:
+          'Only plan, start, check and message within the project are available.',
+      };
+    },
+  };
+
+  return mergeProviders(
+    askUserTools(),
+    orchestratorHistoryTools(ctx, threadId),
+    orchestratorFileTools(ctx, threadId),
+    projectBriefTools(ctx, projectId, threadId),
+    await orchestratorMcpTools(ctx, threadId),
+    {
+      tools: {},
+      omitBuiltins: true,
+      deferred: [
+        {
+          name: 'werk',
+          summary: 'Coordinate project threads',
+          tools: {[APP_TOOLS.thread]: coordination},
+        },
+      ],
+      sections: [
+        {
+          slot: 'app',
+          title: 'Project status',
+          own: true,
+          refreshContext: () => projectOrchestratorContext(ctx, threadId),
+        },
+      ],
+    },
+  );
+}
+
 /**
  * The tools a thread's session gets beyond the core ones: skills, MCP servers, memory, subagents, pages, the browser
  * and the app's own (settings, worktrees, other threads).
@@ -72,6 +152,12 @@ export function sessionTools(ctx: AppContext): ExtraTools {
   const {store, settings, env} = ctx;
 
   return async (projectId, threadId, sessionSandbox, opts) => {
+    if (store.thread(threadId)?.orchestratorGroupId) {
+      requireProjects(ctx);
+
+      return orchestratorTools(ctx, projectId, threadId);
+    }
+
     // An agent review reads, runs and reports findings; it has nobody to ask and nothing to show, and keeps no memory.
     const reviewer = !!store.thread(threadId)?.reviewOf;
 
@@ -80,7 +166,10 @@ export function sessionTools(ctx: AppContext): ExtraTools {
       dirs: [],
     };
 
-    // Every session is rebuilt, so they pick up the changed tools with their next message. MCP servers are shared by
+    // Cloud checkouts are not host folders, so repository MCP config is local-only.
+    const mcpProject = ctx.isCloudThread(threadId) ? undefined : project;
+
+    // Every session is rebuilt, so they pick up the changed tools with their next message. Global MCP servers are shared by
     // every project.
     const onChanged = () => ctx.threads.invalidateAll();
 
@@ -122,7 +211,10 @@ export function sessionTools(ctx: AppContext): ExtraTools {
       },
       remote: reviewer
         ? undefined
-        : ctx.mcp.skillsForSession(store.thread(threadId)?.mcpServers),
+        : ctx.mcp.skillsForSession(
+            store.thread(threadId)?.mcpServers,
+            mcpProject,
+          ),
       extraGlobalRoots: () => ctx.skillSources.extraRoots(),
       excludeAppSkills: settings.featureFlag('mods')
         ? undefined
@@ -142,6 +234,7 @@ export function sessionTools(ctx: AppContext): ExtraTools {
         store.thread(threadId)?.mcpServers,
         opts?.noWait ? 0 : undefined,
         follows?.beforeCall,
+        mcpProject,
       ),
       memoryOn(store, projectId) && !reviewer
         ? memoryTools({
@@ -170,6 +263,16 @@ export function sessionTools(ctx: AppContext): ExtraTools {
               }
             },
             ...projectMemoryScopes(store, projectId),
+            // Asked on every call: the thread or its worktree can move to another named project.
+            group: () =>
+              threadMemoryScopes(
+                store,
+                projectId,
+                threadId,
+                projectsEnabled(ctx),
+              ).group,
+            isProposalStale: p =>
+              Boolean(staleGroupProposal(store, p, projectsEnabled(ctx))),
           })
         : undefined,
     ]);
@@ -313,7 +416,12 @@ export function sessionTools(ctx: AppContext): ExtraTools {
       headless || env.appTools === false || !ctx.mcpService
         ? {tools: {}}
         : appTools({
-            mcp: mcpAppTool({service: ctx.mcpService, onChanged, follows}),
+            mcp: mcpAppTool({
+              service: ctx.mcpService,
+              project: mcpProject,
+              onChanged,
+              follows,
+            }),
             settings: {host: ctx.settingsHost, threadId},
             worktree: threadWorktreeHost(ctx, threadId),
             // Offering a project change waits on a card, which nobody answers while a bot works through a routine; and a
@@ -332,6 +440,7 @@ export function sessionTools(ctx: AppContext): ExtraTools {
             // A bot hands long work to a thread, which reports back to it; it starts without a card, since a routine may
             // run while nobody watches, and the thread asks the user itself before anything risky.
             ...(ctx.bots.ofThread(threadId) && {threadsReportBack: true}),
+            projects: projectsEnabled(ctx),
             // Read on each call, so a change applies at once.
             autoApprove: {
               worktree: () =>
@@ -457,7 +566,12 @@ export function sessionTools(ctx: AppContext): ExtraTools {
       }),
       displayTools({
         guide: codeGuideTools({
+          threadId,
           threadDir: store.attachmentsDir(threadId),
+          designDir: project.dirs[0],
+          projectKey: project.id,
+          choices: ctx.themeChoices,
+          blobs: ctx.storage.blobs,
           deferred: true,
           onShown: () =>
             ctx.telemetry.track('artifact_shown', {
@@ -512,6 +626,9 @@ export function sessionTools(ctx: AppContext): ExtraTools {
             ]
           : []),
       appProvider,
+      ...(!isBot && !reviewer && env.appTools !== false && projectsEnabled(ctx)
+        ? [projectBriefTools(ctx, projectId, threadId)]
+        : []),
       ...(memory ? [memory] : []),
       ...(orgMemorySqlOpts
         ? memNamespace

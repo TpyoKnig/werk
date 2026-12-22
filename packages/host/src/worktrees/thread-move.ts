@@ -6,6 +6,7 @@ import type {Mount} from '@n8n-werk/sandbox';
 
 import type {AppContext} from '../app-context';
 import {type Git} from '../git/git';
+import {projectsEnabled, requireProjects} from '../issues/projects-flag';
 import {sandboxMounts, type StoredWorktree} from '../sources';
 import type {StoredProject} from '../stores/workspace-store';
 import {type PlaceMachine, requireRoots} from './place-machine';
@@ -44,6 +45,52 @@ async function placeChanges(
 const worktreesFor = (p: StoredProject, placement: 'local' | 'cloud') =>
   (p.worktrees ?? []).filter(w => placementOf(w) === placement);
 
+const defaultGroup = {
+  id: 'default',
+  name: 'No project',
+  worktreeIds: [] as string[],
+};
+
+function groupsOf(p: StoredProject) {
+  const groups = p.groups ?? [];
+
+  return [defaultGroup, ...groups.filter(g => g.id !== 'default')];
+}
+
+function membership(groups: ReturnType<typeof groupsOf>, id: string) {
+  const owners = groups.filter(g => g.worktreeIds.includes(id));
+  if (owners.length > 1) throw new Error('Ambiguous project membership.');
+
+  return owners[0] ?? groups.find(g => g.id === 'default') ?? defaultGroup;
+}
+
+function resolveOne<T extends {id: string; name?: string}>(
+  items: T[],
+  query: string,
+  kind: string,
+  aliases: (item: T) => string[] = () => [],
+) {
+  const key = query.trim().toLowerCase();
+  const matches = items.filter(
+    item =>
+      item.id === query.trim() ||
+      [item.name, ...aliases(item)].some(name => name?.toLowerCase() === key),
+  );
+
+  if (!key || !matches[0])
+    throw new Error(
+      `No ${kind} matches "${query}" in this workspace. Use show.`,
+    );
+  if (matches.length > 1)
+    throw new Error(
+      `Ambiguous ${kind} "${query}". Use show and specify an id.`,
+    );
+
+  return matches[0];
+}
+
+const branchesOf = (tree: StoredWorktree) => tree.repos.map(r => r.branch);
+
 function mountsFor(
   ctx: AppContext,
   p: StoredProject,
@@ -56,7 +103,7 @@ function mountsFor(
 }
 
 /**
- * What the agent's worktree tool reaches for one thread: it plans a move for the card, and once the user approves,
+ * Project membership moves only change the workspace store. For checkout moves, once approved, the host
  * makes the worktree, brings the changes along if they said so, and moves the thread and its live sandbox at once,
  * so the rest of the turn already works there.
  */
@@ -71,6 +118,8 @@ export function threadWorktreeHost(
   function here() {
     const t = store.thread(threadId);
     if (!t) throw new Error('Thread not found.');
+    if (t.orchestratorGroupId)
+      throw new Error('A project orchestrator cannot move to a checkout.');
     const placement = ctx.effectivePlacement(t.placement);
     const p = project(t.projectId);
     const w = t.worktreeId ? worktree(p, t.worktreeId) : undefined;
@@ -96,30 +145,87 @@ export function threadWorktreeHost(
         ? await m.g.currentBranch(checkouts[0].path)
         : null;
 
-      const others = worktreesFor(p, placement).filter(x => x.id !== w?.id);
       const changes = await placeChanges(m.g, checkouts);
       const mounts = mountsFor(ctx, p, placement, w);
+      const showProjects = projectsEnabled(ctx);
+      const groups = showProjects ? groupsOf(p) : [];
+      const others = worktreesFor(p, placement).filter(x => x.id !== w?.id);
 
       return [
         `This thread works in ${label}${branch ? `, on ${branch}` : ''}: ${mounts
           .map(x => x.path)
           .join(', ')}.`,
         `${changes.length} uncommitted file${changes.length === 1 ? '' : 's'} there.`,
-        others.length || w
-          ? `Other places: ${[
-              ...(w
-                ? [
-                    `main (${placement === 'cloud' ? 'the cloud checkout' : 'the main checkout'})`,
-                  ]
-                : []),
-              ...others.map(o => `${nameOf(o)} (${o.repos[0]?.branch})`),
-            ].join(', ')}.`
-          : 'The project has no other worktrees.',
+        ...(showProjects && w
+          ? [
+              `Use switch to main for the ${placement === 'cloud' ? 'cloud' : 'main'} checkout.`,
+            ]
+          : []),
+        ...(showProjects
+          ? [
+              `Projects in workspace ${p.name}: ${groups.map(g => `${g.name} (id ${g.id})`).join(', ')}.`,
+              ...(p.worktrees ?? []).map(tree => {
+                const owner = membership(groups, tree.id);
+
+                return `- ${nameOf(tree)} (id ${tree.id}, ${placementOf(tree)}, branches: ${branchesOf(tree).join(', ') || 'none'}${tree.id === w?.id ? ', current' : ''}) in ${owner.name} (id ${owner.id})`;
+              }),
+            ]
+          : [
+              others.length || w
+                ? `Other places: ${[
+                    ...(w
+                      ? [
+                          `main (${placement === 'cloud' ? 'the cloud checkout' : 'the main checkout'})`,
+                        ]
+                      : []),
+                    ...others.map(o => `${nameOf(o)} (${o.repos[0]?.branch})`),
+                  ].join(', ')}.`
+                : 'The project has no other worktrees.',
+            ]),
       ].join('\n');
     },
 
     async plan(input) {
       const {p, w, placement, mainLabel, label} = here();
+
+      if (input.action === 'move_to_project') {
+        requireProjects(ctx);
+        const tree =
+          input.worktree === undefined
+            ? w
+            : resolveOne(
+                p.worktrees ?? [],
+                input.worktree,
+                'worktree',
+                branchesOf,
+              );
+
+        if (!tree)
+          throw new Error(
+            'This thread is in the main checkout. Specify a worktree from show.',
+          );
+        const groups = groupsOf(p);
+        const from = membership(groups, tree.id);
+        const to = resolveOne(groups, input.to, 'project', g =>
+          g.id === 'default' ? ['default', 'Default project'] : [],
+        );
+
+        if (from.id === to.id)
+          throw new Error('That worktree is already in this project.');
+
+        return {
+          action: input.action,
+          workspaceId: p.id,
+          worktreeId: tree.id,
+          worktreeName: nameOf(tree),
+          branches: branchesOf(tree),
+          fromGroupId: from.id,
+          groupId: to.id,
+          from: from.name,
+          to: to.name,
+        };
+      }
+
       const m = machineFor(p.id, placement);
       const checkouts = await placeCheckouts(m, w);
       if (checkouts.length === 0)
@@ -215,7 +321,34 @@ export function threadWorktreeHost(
       };
     },
 
-    apply(proposal) {
+    async apply(proposal) {
+      if (proposal.action === 'move_to_project') {
+        requireProjects(ctx);
+        await store.refresh();
+        const {p} = here();
+        if (p.id !== proposal.workspaceId)
+          throw new Error('The thread changed workspaces. Use show again.');
+        const tree = worktree(p, proposal.worktreeId);
+        const groups = groupsOf(p);
+        const from = membership(groups, tree.id);
+        const to = groups.find(g => g.id === proposal.groupId);
+        if (
+          !to ||
+          to.name !== proposal.to ||
+          from.id !== proposal.fromGroupId ||
+          from.name !== proposal.from ||
+          nameOf(tree) !== proposal.worktreeName ||
+          JSON.stringify(branchesOf(tree)) !== JSON.stringify(proposal.branches)
+        )
+          throw new Error(
+            'The worktree or projects changed since approval was requested. Use show again.',
+          );
+        store.moveWorktreesToGroup(p.id, to.id, [tree.id]);
+        ctx.broadcastWorkspace();
+
+        return `Moved worktree ${nameOf(tree)} from ${from.name} to ${to.name}. Only project membership changed. All paths, checkouts and thread locations are unchanged.`;
+      }
+
       const {t} = here();
 
       return exclusive(t.projectId, t.placement, async () => {

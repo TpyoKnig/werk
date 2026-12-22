@@ -277,7 +277,18 @@ function localPty(opts: BoxPtyOptions): BoxPty {
     kill() {
       if (killed) return;
       killed = true;
-      child.kill('SIGHUP');
+      child.stdin.end();
+      child.kill('SIGTERM');
+      const timer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // Process already exited.
+        }
+      }, 500);
+
+      timer.unref();
+      child.once('exit', () => clearTimeout(timer));
     },
   };
 }

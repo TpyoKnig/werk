@@ -12,6 +12,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 
+import {invokes} from '@n8n-werk/protocol/host-api/ipc';
+
 import {createHost} from '../src/index.ts';
 import {testEnv} from './host-env.ts';
 
@@ -277,6 +279,18 @@ test('before a thread starts, its checkout can be listed, staged, diffed, commit
     /Project not found/,
   );
 
+  await host.dispose(0);
+});
+
+test("a remote client's branch log call, with a null base before a pull request target, reaches the handler", async () => {
+  const {host, projectId} = await setup();
+  const at = {projectId, worktreeId: null};
+
+  // JSON turns the absent base into null, and the host validates what arrives.
+  const args = invokes.getBranchLog.args.parse([at, null, 'release']);
+  const log = await host.handlers.getBranchLog(...args);
+
+  assert.equal(log?.branch, 'main');
   await host.dispose(0);
 });
 

@@ -101,7 +101,7 @@ export interface HttpOptions {
   telemetry?: TelemetryClient;
   /** Stateless OAuth token-exchange proxy for built-in MCP providers (Google, Slack, GitHub). */
   mcpOAuthProxy?: McpOAuthProxy;
-  /** Canonical public origin (e.g. `https://werk.n8n.io`). Browser SPA GETs on other hosts redirect here before PKCE sign-in. */
+  /** Canonical public origin (e.g. `https://n8n-werk.app`). Browser SPA GETs on other hosts redirect here before PKCE sign-in. */
   publicUrl?: string;
 }
 

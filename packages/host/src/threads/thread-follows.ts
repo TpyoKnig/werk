@@ -573,12 +573,14 @@ export class ThreadFollows {
 
   private async pause(f: Follow, live: Live) {
     if (!this.current(f, live)) return;
+    // Mark paused before awaiting disk persistence so a concurrent resume()/sync()
+    // cannot restart the follow between rename completion and the commit callback.
+    f.paused = true;
 
     try {
       await this.update(f, live, {paused: true});
     } catch {
       // Still stop this subscription if the document store is unavailable.
-      f.paused = true;
     } finally {
       if (this.live.get(f) === live) this.stop(f);
     }

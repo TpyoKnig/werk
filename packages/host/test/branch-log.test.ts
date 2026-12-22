@@ -424,3 +424,316 @@ test('pushChanges publishes a branch cut from origin/main under its own name, ne
 
   await host.dispose(0);
 });
+
+/** `main`, a `stacked/base` branch 40 commits ahead of it on origin, and `feature` with 2 commits on top of that. */
+function stackedBranches(app: string) {
+  git(app, 'checkout', '-qb', 'stacked/base');
+
+  for (let i = 0; i < 40; i++) {
+    writeFileSync(join(app, `stacked-${i}.txt`), `${i}\n`);
+    git(app, 'add', '.');
+    git(app, 'commit', '-qm', `stacked ${i}`);
+  }
+
+  git(app, 'push', '-q', 'origin', 'stacked/base');
+  git(app, 'checkout', '-qb', 'feature');
+
+  for (const name of ['one', 'two']) {
+    writeFileSync(join(app, `${name}.txt`), `${name}\n`);
+    git(app, 'add', '.');
+    git(app, 'commit', '-qm', name);
+  }
+}
+
+test('getBranchLog compares with the branch its open pull request targets', async () => {
+  const {host, app, id} = await setup();
+  stackedBranches(app);
+  const log = await host.handlers.getBranchLog(id, undefined, 'stacked/base');
+  assert.equal(log?.base, 'origin/stacked/base');
+  assert.equal(log?.defaultBranch, 'main');
+  assert.equal(log?.ahead, 2);
+  assert.deepEqual(log?.files.map(f => f.path).sort(), ['one.txt', 'two.txt']);
+
+  await host.dispose(0);
+});
+
+test('getBranchLog uses the branch it was cut from when the pull request targets a branch the checkout lacks', async () => {
+  const {host, app, id} = await setup();
+  stackedBranches(app);
+  const log = await host.handlers.getBranchLog(id, undefined, 'release/9');
+  assert.equal(log?.base, 'origin/stacked/base');
+  assert.equal(log?.ahead, 2);
+
+  await host.dispose(0);
+});
+
+test('getBranchLog prefers an explicit base over the pull request target', async () => {
+  const {host, app, id} = await setup();
+  stackedBranches(app);
+  const log = await host.handlers.getBranchLog(id, 'main', 'stacked/base');
+  assert.equal(log?.base, 'main');
+  assert.equal(log?.ahead, 42);
+
+  await host.dispose(0);
+});
+
+test('getBranchLog uses the branch it was cut from when the branch has no pull request', async () => {
+  const {host, app, id} = await setup();
+  stackedBranches(app);
+
+  const log = await host.handlers.getBranchLog(id, undefined);
+  assert.equal(log?.base, 'origin/stacked/base');
+  assert.equal(log?.ahead, 2);
+
+  await host.dispose(0);
+});
+
+/** `release` pushed with 3 files of its own, ready for a branch stacked on it. */
+function pushRelease(app: string) {
+  git(app, 'checkout', '-qb', 'release');
+  for (const n of ['r1', 'r2', 'r3'])
+    writeFileSync(join(app, `${n}.txt`), 'x\n');
+  git(app, 'add', '.');
+  git(app, 'commit', '-qm', 'release work');
+  git(app, 'push', '-q', 'origin', 'release');
+}
+
+test('getBranchLog compares a branch cut from another branch with that branch, not the default one', async () => {
+  const {host, app, id} = await setup();
+  pushRelease(app);
+  git(app, 'checkout', '-qb', 'stacked');
+  writeFileSync(join(app, 'f.txt'), 'f\n');
+  git(app, 'add', '.');
+  git(app, 'commit', '-qm', 'stacked work');
+
+  const log = await host.handlers.getBranchLog(id, undefined);
+  assert.equal(log?.base, 'origin/release');
+  assert.equal(log?.ahead, 1);
+  assert.deepEqual(
+    log?.files.map(f => f.path),
+    ['f.txt'],
+  );
+
+  await host.dispose(0);
+});
+
+test('getBranchLog reads the parent from "Created from <branch>" too', async () => {
+  const {host, app, id} = await setup();
+  pushRelease(app);
+  git(app, 'checkout', '-q', 'main');
+  git(app, 'branch', 'stacked', 'release');
+  git(app, 'checkout', '-q', 'stacked');
+
+  assert.equal(
+    (await host.handlers.getBranchLog(id, undefined))?.base,
+    'origin/release',
+  );
+
+  await host.dispose(0);
+});
+
+test('getBranchLog falls back to the default branch when the parent is not on the remote', async () => {
+  const {host, app, id} = await setup();
+  git(app, 'checkout', '-qb', 'local-only');
+  writeFileSync(join(app, 'l.txt'), 'l\n');
+  git(app, 'add', '.');
+  git(app, 'commit', '-qm', 'local');
+  git(app, 'checkout', '-qb', 'stacked');
+
+  assert.equal(
+    (await host.handlers.getBranchLog(id, undefined))?.base,
+    'origin/main',
+  );
+
+  await host.dispose(0);
+});
+
+test('getBranchLog: an open pull request wins over the branch it was cut from, and an override over both', async () => {
+  const {host, app, id} = await setup();
+  pushRelease(app);
+  git(app, 'checkout', '-qb', 'stacked');
+  git(app, 'push', '-q', 'origin', 'stacked');
+  assert.equal(
+    (await host.handlers.getBranchLog(id, undefined, 'main'))?.base,
+    'origin/main',
+  );
+
+  assert.equal(
+    (await host.handlers.getBranchLog(id, 'release', 'main'))?.base,
+    'release',
+  );
+
+  await host.dispose(0);
+});
+
+test('getBranchLog ignores the parent of an older branch of the same name that was deleted', async () => {
+  const {host, app, id} = await setup();
+  pushRelease(app);
+  git(app, 'checkout', '-qb', 'stacked');
+  git(app, 'checkout', '-q', 'main');
+  git(app, 'branch', '-qD', 'stacked');
+  git(app, 'checkout', '-qb', 'stacked');
+
+  assert.equal(
+    (await host.handlers.getBranchLog(id, undefined))?.base,
+    'origin/main',
+  );
+
+  await host.dispose(0);
+});
+
+test('getBranchLog keeps the parent after switching away from the branch and back', async () => {
+  const {host, app, id} = await setup();
+  pushRelease(app);
+  git(app, 'checkout', '-qb', 'stacked');
+  git(app, 'checkout', '-q', 'main');
+
+  // Hours later, as the reflog records it: the same commit, but not the same moment as the creation.
+  process.env.GIT_COMMITTER_DATE = new Date(
+    Date.now() + 3 * 3600_000,
+  ).toISOString();
+
+  try {
+    git(app, 'checkout', '-q', 'stacked');
+  } finally {
+    delete process.env.GIT_COMMITTER_DATE;
+  }
+
+  writeFileSync(join(app, 'f.txt'), 'f\n');
+  git(app, 'add', '.');
+  git(app, 'commit', '-qm', 'stacked work');
+
+  assert.equal(
+    (await host.handlers.getBranchLog(id, undefined))?.base,
+    'origin/release',
+  );
+
+  await host.dispose(0);
+});
+
+test('getBranchLog follows the pull request target the caller learns later', async () => {
+  const {host, app, id} = await setup();
+  pushRelease(app);
+  git(app, 'checkout', '-qb', 'stacked');
+  git(app, 'push', '-q', 'origin', 'stacked');
+
+  // First without the target (the pull request isn't known yet), then with it, then with it unchanged.
+  assert.equal(
+    (await host.handlers.getBranchLog(id, undefined))?.base,
+    'origin/release',
+  );
+
+  assert.equal(
+    (await host.handlers.getBranchLog(id, undefined, 'main'))?.base,
+    'origin/main',
+  );
+
+  assert.equal(
+    (await host.handlers.getBranchLog(id, undefined, 'main'))?.base,
+    'origin/main',
+  );
+
+  await host.dispose(0);
+});
+
+test('getBranchLog goes back to the default branch once a stacked branch is rebased onto it', async () => {
+  const {host, app, id} = await setup();
+  pushRelease(app);
+  git(app, 'checkout', '-qb', 'stacked');
+  writeFileSync(join(app, 'f.txt'), 'f\n');
+  git(app, 'add', '.');
+  git(app, 'commit', '-qm', 'stacked work');
+
+  // The parent is merged, main moves on, and the parent's ref on the remote is left behind.
+  git(app, 'checkout', '-q', 'main');
+  git(app, 'merge', '-q', '--no-ff', '-m', 'merge release', 'release');
+  writeFileSync(join(app, 'later.txt'), 'later\n');
+  git(app, 'add', '.');
+  git(app, 'commit', '-qm', 'later work');
+  git(app, 'push', '-q', 'origin', 'main');
+  git(app, 'checkout', '-q', 'stacked');
+  git(app, 'rebase', '-q', 'main');
+
+  const log = await host.handlers.getBranchLog(id, undefined);
+  assert.equal(log?.base, 'origin/main');
+  assert.equal(log?.ahead, 1);
+  assert.deepEqual(
+    log?.files.map(f => f.path),
+    ['f.txt'],
+  );
+
+  await host.dispose(0);
+});
+
+test('fetching drops a parent branch deleted on the remote, so the default branch is the base again', async () => {
+  const {host, app, origin, id} = await setup();
+  git(app, 'checkout', '-qb', 'release');
+  writeFileSync(join(app, 'release.txt'), 'release\n');
+  git(app, 'add', '.');
+  git(app, 'commit', '-qm', 'release work');
+  git(app, 'push', '-q', 'origin', 'release');
+  git(app, 'checkout', '-qb', 'stacked');
+
+  const before = await host.handlers.getBranchLog(id, undefined);
+  assert.equal(before?.base, 'origin/release');
+
+  // As GitHub does once the parent's pull request is merged.
+  git(origin, 'branch', '-D', 'release');
+  const projectId = host.context.store.activeProjectId!;
+  assert.equal(await host.handlers.fetchBranches(projectId), true);
+
+  const after = await host.handlers.getBranchLog(id, undefined);
+  assert.equal(after?.base, 'origin/main');
+  assert.equal(git(app, 'branch', '-r', '--list', 'origin/release'), '');
+  // Only the remote's copy goes: the local branch stays.
+  assert.match(git(app, 'branch', '--list', 'release'), /release/);
+
+  host.dispose();
+});
+
+test('getBranchLog compares automatically again once the picked base is deleted on the remote', async () => {
+  const {host, app, origin, id} = await setup();
+  git(app, 'push', '-q', 'origin', 'main:release', 'main:next');
+  git(app, 'fetch', '-q');
+  git(app, 'checkout', '-qb', 'feature');
+  writeFileSync(join(app, 'f.txt'), 'f\n');
+  git(app, 'add', '.');
+  git(app, 'commit', '-qm', 'feature work');
+
+  const before = await host.handlers.getBranchLog(id, 'origin/release', 'next');
+  assert.equal(before?.base, 'origin/release');
+
+  git(origin, 'branch', '-D', 'release');
+  const projectId = host.context.store.activeProjectId!;
+  assert.equal(await host.handlers.fetchBranches(projectId), true);
+
+  const after = await host.handlers.getBranchLog(id, 'origin/release');
+  assert.equal(after?.base, 'origin/main');
+  assert.deepEqual(
+    after?.files.map(f => f.path),
+    ['f.txt'],
+  );
+
+  // The open pull request's target still comes first.
+  const withPr = await host.handlers.getBranchLog(id, 'origin/release', 'next');
+  assert.equal(withPr?.base, 'origin/next');
+
+  await host.dispose(0);
+});
+
+test('getBranchLog keeps the parent when it has no commits of its own beyond the default branch', async () => {
+  const {host, app, id} = await setup();
+  git(app, 'checkout', '-qb', 'release');
+  git(app, 'push', '-q', 'origin', 'release');
+  git(app, 'checkout', '-qb', 'hotfix');
+  writeFileSync(join(app, 'h.txt'), 'h\n');
+  git(app, 'add', '.');
+  git(app, 'commit', '-qm', 'hotfix');
+
+  assert.equal(
+    (await host.handlers.getBranchLog(id, undefined))?.base,
+    'origin/release',
+  );
+
+  await host.dispose(0);
+});

@@ -1,19 +1,13 @@
 import assert from 'node:assert/strict';
-import {spawnSync} from 'node:child_process';
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
 import {test} from 'node:test';
-import {fileURLToPath} from 'node:url';
 
-import {resolveVersion} from './release-version.mjs';
+import {github, legacyRepository, repository} from './release-github.mjs';
+import {
+  assertAvailable,
+  history,
+  nextVersion,
+  resolveVersion,
+} from './release-version.mjs';
 
 test('resolves patch, minor, major and explicit versions numerically', () => {
   assert.equal(resolveVersion('0.1.82'), '0.1.83');
@@ -43,113 +37,112 @@ test('rejects malformed inputs, unsafe increments and downgrades', () => {
   assert.throws(() => resolveVersion('1.10.0', '1.9.99'), /older/);
 });
 
-// Exercise the same entry point and output file as Actions, without GitHub access.
-function prepare(t, target, env = {}) {
-  const cwd = mkdtempSync(join(tmpdir(), 'loop-release-'));
-  t.after(() => rmSync(cwd, {recursive: true, force: true}));
-  mkdirSync(join(cwd, 'apps/desktop'), {recursive: true});
-  writeFileSync(join(cwd, 'apps/desktop/package.json'), '{"version":"0.1.82"}');
-  writeFileSync(
-    join(cwd, 'gh'),
-    `#!/bin/sh
-case "$2" in
-  repos/n8n-io/werk/releases?*) echo "$PRIMARY_RELEASES"; exit "$STATUS" ;;
-  repos/n8n-io/werk/tags?*) echo "$PRIMARY_TAGS" ;;
-  repos/n8n-io/werk-releases) echo "$PUSH" ;;
-  repos/n8n-io/loop-releases) echo "$REDIRECT" ;;
-  repos/n8n-io/werk-releases/releases?*) echo "$RELEASES"; exit "$STATUS" ;;
-  repos/n8n-io/werk-releases/tags?*) echo "$TAGS" ;;
-  *) exit 2 ;;
-esac
-`,
-    {mode: 0o755},
-  );
-
-  const output = join(cwd, 'output');
-  const path = fileURLToPath(new URL('./prepare-release.mjs', import.meta.url));
-  const {status, stderr} = spawnSync(process.execPath, [path], {
-    cwd,
-    encoding: 'utf8',
-    env: {
-      PATH: cwd,
-      TARGET: target,
-      GITHUB_OUTPUT: output,
-      PUSH: 'true',
-      REDIRECT: 'n8n-io/werk-releases',
-      STATUS: '0',
-      ...env,
-    },
-  });
-
+function releases(versions, tags = []) {
   return {
-    status,
-    stderr,
-    output: existsSync(output) ? readFileSync(output, 'utf8') : '',
+    get: async () => ({permissions: {push: true}}),
+    all: async path =>
+      path === '/tags'
+        ? tags.map(name => ({name}))
+        : versions.map(tag =>
+            typeof tag === 'string' ? {tag_name: tag} : tag,
+          ),
   };
 }
 
-test('writes both Actions outputs and skips GitHub for cloud-only runs', t => {
-  for (const target of ['cloud', 'mac', 'desktop', 'all']) {
-    const result = prepare(t, target, {
-      RELEASES: 'v0.1.82\nv0.1.9',
-      STATUS: target === 'cloud' ? '1' : '0',
-    });
+test('local version checks require push access before listing drafts', async () => {
+  for (const permissions of [undefined, {push: false}, {push: 'true'}]) {
+    const api = {
+      get: async () => ({permissions}),
+      all: () => assert.fail('Cannot trust a partial catalog'),
+    };
 
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.output, 'previous_version=0.1.82\nversion=0.1.83\n');
+    await assert.rejects(history(api, undefined, undefined, {}), /Push access/);
   }
 });
 
-test('resolves workflow bumps and rejects invalid or older versions before GitHub access', t => {
-  for (const [input, expected] of [
-    ['minor', '0.2.0'],
-    ['major', '1.0.0'],
-    ['0.1.100', '0.1.100'],
-  ]) {
-    const result = prepare(t, 'desktop', {RELEASE_VERSION: input});
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(
-      result.output,
-      'previous_version=0.1.82\nversion=' + expected + '\n',
-    );
-  }
+test('GitHub Actions jobs skip the repo.permissions.push check', async () => {
+  const actionsEnv = {GITHUB_ACTIONS: 'true'};
 
-  for (const input of ['0.1.81', '1.0.0\nversion=0.0.1', '$(echo 1.0.0)']) {
-    const result = prepare(t, 'all', {RELEASE_VERSION: input, PUSH: 'false'});
-    assert.equal(result.status, 1);
-    assert.match(result.stderr, /older|x\.y\.z/);
-    assert.equal(result.output, '');
+  for (const repoResponse of [{}, {permissions: {push: false}}]) {
+    const actionsApi = {
+      get: async () => repoResponse,
+      all: async path =>
+        path === '/tags' ? [] : [{tag_name: 'v0.1.97', draft: false}],
+    };
+
+    const state = await history(actionsApi, undefined, undefined, actionsEnv);
+    assert.equal(state.previous.tag, 'v0.1.97');
   }
 });
 
-test('drafts, existing tags and newer versions block the release before writing outputs', t => {
-  for (const env of [
-    {PRIMARY_RELEASES: 'v0.1.83'},
-    {PRIMARY_TAGS: 'v0.1.82\nv0.1.83'},
-    {RELEASES: 'v0.1.83'},
-    {TAGS: 'v0.1.82\nv0.1.83'},
-    {RELEASES: 'v0.1.84'},
+test('bootstrap uses the highest shipped stable version across the rename', async () => {
+  const state = await history(
+    releases([], ['v0.1.1']),
+    releases(['v0.1.93', 'v0.1.9', 'v0.1.94-beta']),
+  );
+
+  assert.deepEqual(state.previous, {
+    repository: legacyRepository,
+    tag: 'v0.1.93',
+  });
+
+  assert.equal(nextVersion('0.1.92', 'patch', state), '0.1.94');
+  assert.equal(nextVersion('0.1.92', 'minor', state), '0.2.0');
+  assert.equal(nextVersion('0.1.99', 'patch', state), '0.1.100');
+  assert.throws(() => nextVersion('0.1.92', '0.1.93', state), /greater/);
+  assert.throws(() => nextVersion('0.1.92', '0.1.91', state), /older/);
+});
+
+test('drafts and tags in either repository reserve versions, including later ones', async () => {
+  for (const state of [
+    await history(
+      releases([{tag_name: 'v1.0.0', draft: true}]),
+      releases(['v0.9.0']),
+    ),
+    await history(releases([]), releases(['v0.9.0'], ['v1.1.0'])),
+    await history(releases(['v0.9.0', {tag_name: 'v1.0.0', draft: true}])),
+    await history(releases(['v0.9.0'], ['v1.0.0'])),
   ]) {
-    const result = prepare(t, 'all', env);
-    assert.equal(result.status, 1);
-    assert.match(result.stderr, /already exists/);
-    assert.equal(result.output, '');
+    assert.throws(() => assertAvailable('1.0.0', state), /already exists/);
   }
 });
 
-test('access, redirect and API errors cannot be mistaken for an unused version', t => {
-  for (const env of [
-    {PUSH: 'false'},
-    {REDIRECT: 'n8n-io/loop-releases'},
-    {STATUS: '1'},
-  ]) {
-    const result = prepare(t, 'mac', env);
-    assert.equal(result.status, 1);
-    assert.match(
-      result.stderr,
-      /Write access|Expected n8n-io\/loop-releases to redirect|Command failed: gh api/,
-    );
+test('all releases after bootstrap work without the legacy repository', async () => {
+  const offline = {
+    get: async () => ({permissions: {push: true}}),
+    all: async () => {
+      throw new Error('API failed');
+    },
+  };
 
-    assert.equal(result.output, '');
-  }
+  const state = await history(releases(['v0.1.100', 'v0.1.99']), offline);
+  assert.deepEqual(state.previous, {repository, tag: 'v0.1.100'});
+  assert.equal(nextVersion('0.1.100', 'patch', state), '0.1.101');
+  await assert.rejects(history(releases([]), offline), /API failed/);
+  await assert.rejects(history(offline, releases([])), /API failed/);
+  await assert.rejects(
+    history(releases([]), releases([])),
+    /previous published/,
+  );
+});
+
+test('GitHub pagination includes later pages and fails closed on API errors', async () => {
+  const pages = [];
+  const api = github(repository, 'test', async (url, options) => {
+    assert.equal(options.headers.Authorization, 'Bearer test');
+    pages.push(url);
+    if (url.includes('page=2')) return Response.json([{id: 101}]);
+
+    return Response.json(Array(100).fill({}));
+  });
+
+  assert.deepEqual((await api.all('/releases')).at(-1), {id: 101});
+  assert.equal(pages.length, 2);
+  const denied = github(
+    repository,
+    undefined,
+    async () => new Response('', {status: 403}),
+  );
+
+  await assert.rejects(denied.all('/releases'), /403/);
 });

@@ -1,7 +1,9 @@
 import {
   type CallToolResult,
-  Client,
+  type Client,
   type OAuthClientProvider,
+  ProtocolError,
+  ProtocolErrorCode,
   SdkHttpError,
   SSEClientTransport,
   StreamableHTTPClientTransport,
@@ -28,6 +30,8 @@ import {
 } from '@n8n-werk/protocol';
 import {type JSONSchema7, jsonSchema} from 'ai';
 
+import {signInClientFor} from './clients.ts';
+import {callWithGoogleApproval} from './google-approval.ts';
 import {
   OAuthProvider,
   singleFlightRefreshFetch,
@@ -44,10 +48,13 @@ import {
   SKILLS_EXTENSION_ID,
   supportsSkillsExtension,
 } from './skills.ts';
+import {ToolClient} from './tool-client.ts';
 
 const CONNECT_TIMEOUT_MS = 60_000;
 const CALL_TIMEOUT_MS = 10 * 60_000;
 const STDERR_TAIL = 2_000;
+const TOOL_LIST_TTL_MS = 5 * 60_000;
+const REFRESH_TIMEOUT_MS = 5_000;
 
 type AskApprovalFn = NonNullable<Parameters<Tool['run']>[1]['askApproval']>;
 
@@ -56,18 +63,30 @@ export interface Launch {
   config: McpServerConfig;
   /** Where a stdio server runs. */
   cwd: string;
+  /** The project checkout this server belongs to, when scoped to a repository. */
+  projectId?: string;
+  worktreeId?: string;
 }
 
 export interface Connection {
   readonly server: string;
+  /** The project checkout this server belongs to, when scoped to a repository. */
+  readonly projectId?: string;
+  readonly worktreeId?: string;
+  /** The remote endpoint, when this is a URL server; used to refresh shared OAuth sign-ins. */
+  readonly url?: string;
   /** Identifies the launch, so a changed config gets a new connection. */
   readonly hash: string;
+  /** Exact HTTP launch endpoint, never a display name or a stdio configuration. */
+  readonly endpoint?: string;
   state: Extract<
     McpServerState,
     'starting' | 'connected' | 'needs-auth' | 'error'
   >;
   error?: string;
   tools: McpToolInfo[];
+  /** Re-list on demand, sharing one request across all sessions using this client. */
+  refreshTools?: (force?: boolean) => Promise<void>;
   /** True when the server declared both `resources` and `io.modelcontextprotocol/skills`. */
   skillsExtension: boolean;
   /** Skills discovered from `skills/list` when `skillsExtension` is true. */
@@ -80,6 +99,8 @@ export interface Connection {
   instructions?: string;
   /** What the server is, from its own description or title. */
   description?: string;
+  /** Google's servers ask the user to approve some calls themselves. */
+  googleApproval?: boolean;
   /** Settles once the connection is up or has failed. */
   readonly ready: Promise<void>;
   client?: Client;
@@ -139,8 +160,16 @@ export class McpManager {
     let resolveReady!: () => void;
     const conn: Connection = {
       server,
-      ...(this.eventsEnabled && launch.config.url && {active: new Set()}),
+      ...(launch.projectId && {projectId: launch.projectId}),
+      ...(launch.worktreeId && {worktreeId: launch.worktreeId}),
+      ...(launch.config.url && {
+        url: launch.config.url,
+        ...(this.eventsEnabled && {active: new Set()}),
+      }),
       hash: launchHash,
+      endpoint: launch.config.command ? undefined : launch.config.url,
+      googleApproval:
+        !!launch.config.url && signInClientFor(launch.config.url) === 'google',
       state: 'starting',
       tools: [],
       skillsExtension: false,
@@ -162,6 +191,7 @@ export class McpManager {
         conn.state = 'needs-auth';
         void conn.client?.close().catch(() => {});
         conn.client = undefined;
+        conn.refreshTools = undefined;
         conn.events = undefined;
         this.onChange();
       };
@@ -191,7 +221,12 @@ export class McpManager {
                     kind: 'app',
                     proposal: {
                       domain: 'mcp',
-                      request: {type: 'mcp.signIn', name: conn.server},
+                      request: {
+                        type: 'mcp.signIn',
+                        name: conn.server,
+                        ...(conn.projectId && {projectId: conn.projectId}),
+                        ...(conn.worktreeId && {worktreeId: conn.worktreeId}),
+                      },
                     },
                   },
                 });
@@ -244,7 +279,12 @@ export class McpManager {
 
         conn.reconnecting ??= (async () => {
           staleClient.onclose = undefined;
-          if (conn.client === staleClient) conn.client = undefined;
+
+          if (conn.client === staleClient) {
+            conn.client = undefined;
+            conn.refreshTools = undefined;
+          }
+
           await staleClient.close().catch(() => {});
           if (this.connections.get(key) !== conn) return undefined;
           await this.start(key, conn, launch, authProvider);
@@ -352,7 +392,83 @@ export class McpManager {
       }
 
       conn.client = client;
-      conn.tools = (await client.listTools()).tools;
+
+      if (client.getServerCapabilities()?.tools) {
+        conn.tools = (await client.listTools()).tools;
+        let listedAt = Date.now();
+        let refreshing: Promise<void> | undefined;
+        let refreshForced = false;
+        let dirty = false;
+        const live = () =>
+          current() && conn.client === client && conn.state === 'connected';
+
+        const runRefresh = (forced: boolean): Promise<void> => {
+          dirty = false;
+          refreshForced = forced;
+          const run = client
+            .listTools(undefined, {
+              timeout: REFRESH_TIMEOUT_MS,
+              cacheMode: 'refresh',
+            })
+            .then(({tools}) => {
+              if (!live()) return;
+              listedAt = Date.now();
+              if (conn.tools === tools) return;
+              conn.tools = tools;
+              this.onChange();
+            })
+            .catch(() => {
+              // Keep the last complete list and its validators on transient failures.
+            })
+            .then(() => {
+              if (dirty && live()) return runRefresh(true);
+            })
+            .finally(() => {
+              if (refreshing === run) {
+                refreshing = undefined;
+                refreshForced = false;
+              }
+            });
+
+          refreshing = run;
+
+          return run;
+        };
+
+        const refresh = async (force = false) => {
+          if (!live()) return;
+
+          if (refreshing) {
+            if (force && !refreshForced) dirty = true;
+
+            return refreshing;
+          }
+
+          if (!force && Date.now() - listedAt < TOOL_LIST_TTL_MS) return;
+
+          return runRefresh(force);
+        };
+
+        conn.refreshTools = refresh;
+        client.setNotificationHandler(
+          'notifications/tools/list_changed',
+          () => {
+            if (!live()) return;
+
+            if (refreshing) {
+              dirty = true;
+
+              return refreshing;
+            }
+
+            return runRefresh(true);
+          },
+        );
+      } else {
+        conn.tools = [];
+        conn.refreshTools = undefined;
+      }
+
       conn.skillsExtension = supportsSkillsExtension(client);
 
       if (conn.skillsExtension) {
@@ -397,6 +513,7 @@ export class McpManager {
 
       await conn.client?.close().catch(() => {});
       conn.client = undefined;
+      conn.refreshTools = undefined;
       conn.events = undefined;
     }
 
@@ -404,22 +521,21 @@ export class McpManager {
   }
 }
 
+const CAPABILITIES = {extensions: {[SKILLS_EXTENSION_ID]: {}}};
+
 async function connectClient(
   transport: Transport,
   events?: EventsClientExtension,
 ): Promise<Client> {
-  const client = new Client(
-    {name: 'n8n-werk', version: '0.1.0'},
-    {
-      capabilities: {extensions: {[SKILLS_EXTENSION_ID]: {}}},
-      extensions: events ? [events] : undefined,
-      // Auto-probing stdio would start the command twice.
-      versionNegotiation:
-        transport instanceof StreamableHTTPClientTransport
-          ? {mode: 'auto'}
-          : undefined,
-    },
-  );
+  const client = new ToolClient({
+    capabilities: CAPABILITIES,
+    extensions: events ? [events] : undefined,
+    // Auto-probing stdio would start the command twice.
+    versionNegotiation:
+      transport instanceof StreamableHTTPClientTransport
+        ? {mode: 'auto'}
+        : undefined,
+  });
 
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_, reject) => {
@@ -599,6 +715,68 @@ function withStderr(message: string, stderr: string): string {
   return tail ? `${message}\n${tail}` : message;
 }
 
+/** A schema error can arrive after the server committed a write. Refresh only discovery, never replay it. */
+function schemaError(err: unknown): boolean {
+  return (
+    err instanceof ProtocolError &&
+    (err.code === ProtocolErrorCode.InvalidParams ||
+      err.code === ProtocolErrorCode.InvalidRequest)
+  );
+}
+
+async function invokeTool(
+  conn: Connection,
+  client: Client,
+  name: string,
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+  opts?: {
+    approvedAsRead?: boolean;
+    pinned?: () => boolean;
+    label?: string;
+    askApproval?: AskApprovalFn;
+  },
+): Promise<CallToolResult> {
+  const active = conn.current?.() ?? conn;
+  if (active.client === client) await active.refreshTools?.();
+
+  if (opts?.pinned && !opts.pinned())
+    throw new Error('The followed account or connection changed.');
+
+  // A pinned wrapper may have passed approval as a read before discovery changed.
+  if (
+    opts?.approvedAsRead &&
+    !active.tools.find(t => t.name === name)?.annotations?.readOnlyHint
+  )
+    throw new Error(
+      `The definition of ${name} changed. Look it up again before calling it.`,
+    );
+
+  const params = {name, arguments: args};
+  const callOptions = {
+    ...(signal ? {signal} : {}),
+    timeout: CALL_TIMEOUT_MS,
+    resetTimeoutOnProgress: true,
+  };
+
+  try {
+    return active.googleApproval && opts?.askApproval
+      ? await callWithGoogleApproval(
+          client,
+          params,
+          callOptions,
+          opts.label ?? `${active.server} › ${name}`,
+          CAPABILITIES,
+          opts.askApproval,
+        )
+      : await client.callTool(params, callOptions);
+  } catch (err) {
+    if (schemaError(err) && active.client === client && !signal?.aborted)
+      await active.refreshTools?.(true);
+    throw err;
+  }
+}
+
 /** Resolve local references to the approved input and pin the call to a single attempt and account. */
 export type BeforeCall = (
   server: string,
@@ -609,16 +787,91 @@ export type BeforeCall = (
   | Promise<{input: Record<string, unknown>; pinned: () => boolean}>
   | undefined;
 
+/** The connection's tools, by their names on the server. */
 export function connectionTools(
   conn: Connection,
   beforeCall?: BeforeCall,
 ): Tools {
   const out: Tools = {};
   if (conn.state !== 'connected') return out;
-  for (const info of conn.tools)
-    out[info.name] ??= mcpTool(conn, info, beforeCall);
+
+  for (const info of conn.tools) {
+    if (out[info.name]) continue;
+    const tool = mcpTool(conn, info, beforeCall);
+    sources.set(tool, {conn, info, beforeCall});
+    out[info.name] = tool;
+  }
 
   return out;
+}
+
+// Don't infer provenance from namespace names, descriptions or a generic Tool's policy.
+const sources = new WeakMap<
+  Tool,
+  {conn: Connection; info: McpToolInfo; beforeCall?: BeforeCall}
+>();
+
+const linearReads = new Set([
+  'get_issue',
+  'list_issues',
+  'get_project',
+  'list_projects',
+  'list_comments',
+  'get_document',
+  'list_documents',
+  'list_issue_statuses',
+]);
+
+const notionReads = new Set([
+  'notion-search',
+  'notion-fetch',
+  'notion-get-comments',
+]);
+
+function readable(conn: Connection, info: McpToolInfo): boolean {
+  const hints = info.annotations;
+  if (hints?.destructiveHint) return false;
+  if (hints?.readOnlyHint !== undefined) return hints.readOnlyHint === true;
+
+  // Only these native operations on the official transports may omit the hint.
+  return (
+    (conn.endpoint === 'https://mcp.linear.app/mcp' &&
+      linearReads.has(info.name)) ||
+    (conn.endpoint === 'https://mcp.notion.com/mcp' &&
+      notionReads.has(info.name))
+  );
+}
+
+/** Preserve normal MCP approval, but never replay a read on a replacement connection. */
+export function readOnlyMcpTool(
+  tool: Tool,
+  allowed: (server: string) => boolean,
+): Tool | undefined {
+  const source = sources.get(tool);
+  if (!source) return;
+  const {conn, info, beforeCall} = source;
+  const client = conn.client;
+  const current = () =>
+    !!client &&
+    conn.client === client &&
+    conn.state === 'connected' &&
+    conn.current?.() === conn &&
+    conn.tools.includes(info) &&
+    !conn.tools.some(other => other !== info && other.name === info.name) &&
+    readable(conn, info) &&
+    allowed(conn.server);
+
+  if (!current()) return;
+
+  return mcpTool(conn, info, async (server, name, input, ctx) => {
+    if (!current()) throw new Error('This MCP read is no longer available.');
+    const guard = await beforeCall?.(server, name, input, ctx);
+
+    return {
+      input: guard?.input ?? input,
+      pinned: () => current() && (!guard || guard.pinned()),
+    };
+  });
 }
 
 function mcpTool(
@@ -649,7 +902,15 @@ function mcpTool(
         return {
           decision: decideMcp(policy, readOnly, parentPolicy),
           readOnly,
-          action: {kind: 'mcp', server: conn.server, tool: info.name, input},
+          action: {
+            kind: 'mcp',
+            server: conn.server,
+            tool: info.name,
+            input,
+            ...(conn.url && signInClientFor(conn.url)
+              ? {client: signInClientFor(conn.url)}
+              : {}),
+          },
         };
       },
     },
@@ -675,6 +936,7 @@ function mcpTool(
         approvalScope,
         steered,
         guard?.pinned,
+        readOnly,
       );
     },
   };
@@ -820,6 +1082,7 @@ export async function callTool(
   approvalScope?: string,
   steered?: () => boolean,
   pinned?: () => boolean,
+  approvedAsRead = false,
 ): Promise<ToolResult> {
   const active = conn.current?.() ?? conn;
   let client = active.client;
@@ -848,20 +1111,13 @@ export async function callTool(
   }
 
   const label = `${active.server} › ${tool}`;
-
-  const invoke = (c: Client) => {
-    if (pinned && !pinned())
-      throw new Error('The followed account or connection changed.');
-
-    return c.callTool(
-      {name: tool, arguments: input},
-      {
-        signal,
-        timeout: CALL_TIMEOUT_MS,
-        resetTimeoutOnProgress: true,
-      },
-    );
-  };
+  const invoke = (c: Client) =>
+    invokeTool(active, c, tool, input, signal, {
+      approvedAsRead,
+      pinned,
+      label,
+      askApproval,
+    });
 
   type CallOutcome =
     | {ok: true; result: CallToolResult}
@@ -936,7 +1192,12 @@ export async function callTool(
       );
   } catch (err) {
     // A parallel reconnect must not replay a failed write or reset the retry limit.
-    if (pinned || err instanceof TemporaryToolError || signal.aborted)
+    if (
+      pinned ||
+      err instanceof TemporaryToolError ||
+      schemaError(err) ||
+      signal.aborted
+    )
       throw err;
     const outcome = await recover(err);
     if (!outcome.ok) return outcome.failed;
@@ -989,22 +1250,18 @@ export async function callToolRaw(
     };
   }
 
-  const invoke = (c: Client) =>
-    c.callTool(
-      {name: tool, arguments: input},
-      {
-        ...(signal ? {signal} : {}),
-        timeout: CALL_TIMEOUT_MS,
-        resetTimeoutOnProgress: true,
-      },
-    );
+  const invoke = (c: Client) => invokeTool(active, c, tool, input, signal);
 
   let result: CallToolResult;
 
   try {
     result = await withReadRetries(active, client, tool, signal, invoke);
   } catch (err) {
-    if (err instanceof TemporaryToolError || signal?.aborted) {
+    if (
+      err instanceof TemporaryToolError ||
+      schemaError(err) ||
+      signal?.aborted
+    ) {
       return {
         ok: false,
         text: '',

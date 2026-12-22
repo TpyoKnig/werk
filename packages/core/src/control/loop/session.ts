@@ -105,6 +105,7 @@ import {
 } from './errors.ts';
 import {
   detectModelReroute,
+  hasSafetyLimitMarker,
   HELD_BACK_MESSAGE,
   reroutedMessage,
   safetyPolicyError,
@@ -710,6 +711,14 @@ export class Session {
         ...(error ? {error} : {}),
       };
 
+      if (status === 'completed' && hasSafetyLimitMarker(result.text)) {
+        this.emit({
+          type: 'safety.notice',
+          kind: 'held-back',
+          message: HELD_BACK_MESSAGE,
+        });
+      }
+
       this.emit({
         type: 'turn.finished',
         status,
@@ -857,7 +866,6 @@ export class Session {
         let hadReasoning = false;
         let finishReason: string | undefined;
         let servedModelId: string | undefined;
-        let safetyMarker: boolean | undefined;
 
         try {
           await chain(
@@ -879,7 +887,6 @@ export class Session {
                 hadReasoning,
                 finishReason,
                 servedModelId,
-                safetyMarker,
               } = await (privateView
                 ? withUsage({privateContent: true}, call)
                 : call()));
@@ -1023,14 +1030,6 @@ export class Session {
             }
 
             return await finish('failed', incomplete.message);
-          }
-
-          if (safetyMarker) {
-            this.emit({
-              type: 'safety.notice',
-              kind: 'held-back',
-              message: HELD_BACK_MESSAGE,
-            });
           }
 
           return await finish('completed');
@@ -1504,7 +1503,11 @@ export class Session {
    * The request for a model call: the system prompt (in a message, so the harness can give it its own cache point), the
    * conversation as the model sees it, and the tools.
    */
-  private async request(step: number, retryHint?: string) {
+  private async request(
+    step: number,
+    retryHint?: string,
+    partialAssistant?: string,
+  ) {
     const harness = this.harness;
     const workspaceKey = workspaceKeyOf(this.messages);
     const call: CallInfo = {
@@ -1536,6 +1539,18 @@ export class Session {
 
       messages = fitted.messages;
       this.lastSent = fitted.sent;
+    }
+
+    if (partialAssistant) {
+      const last = messages.at(-1);
+
+      messages =
+        last?.role === ROLE.assistant && typeof last.content === 'string'
+          ? [
+              ...messages.slice(0, -1),
+              {...last, content: last.content + partialAssistant},
+            ]
+          : [...messages, {role: ROLE.assistant, content: partialAssistant}];
     }
 
     if (retryHint) {
@@ -1687,9 +1702,10 @@ export class Session {
         budget: this.budget,
         promptSizes: this.promptSizes,
         emit: event => this.emit(event),
-        request: (s, hint) => this.request(s, hint),
+        request: (s, hint, partial) => this.request(s, hint, partial),
         currentDeferred: () => this.currentDeferred(),
         dropThinking: from => this.dropThinking(from),
+        changedFrom: index => this.changedFrom(index),
         lowerImageLimits: err => this.lowerImageLimits(err),
       },
       signal,

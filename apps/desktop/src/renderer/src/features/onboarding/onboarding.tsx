@@ -112,6 +112,7 @@ export function Onboarding({
               onBaseURLChange={ob.handleBaseURLChange}
               connected={ob.connected}
               connectedModel={ob.connectedModel}
+              connectedProviders={ob.connectedProviders}
               connectedAccount={ob.connectedAccount}
               detectedClaudeSession={ob.detectedClaudeSession}
               busy={ob.busy}
@@ -129,7 +130,10 @@ export function Onboarding({
                 if (ob.needsModel) {
                   void ob.advanceFrom('connect', undefined, meta);
                 } else {
-                  void ob.run(() => ob.advanceFrom('connect', undefined, meta));
+                  void ob.run(async () => {
+                    await ob.makeConnectionDefault();
+                    await ob.advanceFrom('connect', undefined, meta);
+                  });
                 }
               }}
               onSkipConnect={() =>

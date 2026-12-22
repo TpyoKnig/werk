@@ -16,6 +16,7 @@ import {
   McpConfigFile,
   McpServerConfig,
   McpServerName,
+  type McpScope,
   n8nInstanceUrl,
 } from '@n8n-werk/protocol';
 import {APP_DATA_DIR, LEGACY_APP_DATA_DIR} from '@n8n-werk/protocol/constants';
@@ -87,27 +88,80 @@ export function loopHome(): string {
   return !existsSync(werkDir) && existsSync(rokuraDir) ? rokuraDir : werkDir;
 }
 
+/** A repository's MCP servers live beside its root in this file. */
+export const PROJECT_MCP_FILE = '.mcp.json';
+
+export function projectMcpFiles(dirs: readonly string[]): string[] {
+  return dirs.map(dir => path.join(dir, PROJECT_MCP_FILE));
+}
+
 export function globalMcpFile(): string {
   return path.join(loopHome(), 'mcp.json');
 }
 
 export interface McpFile {
   file: string;
+  /** Whether the file defines any entry, valid or not. */
+  defines: boolean;
+  /** SHA256 of the file's exact contents, so any change loses trust. */
+  hash: string;
   /** The valid entries, by name. */
   servers: Record<string, McpServerConfig>;
   error?: string;
 }
 
+const MAX_MCP_FILE_BYTES = 1024 * 1024;
+
 export function readMcpFile(file: string): McpFile {
-  return parseMcpFile(
+  const failed = (error?: string): McpFile => ({
     file,
-    existsSync(file) ? readFileSync(file, 'utf8') : undefined,
-  );
+    servers: {},
+    defines: false,
+    hash: contentHash(undefined),
+    ...(error ? {error} : {}),
+  });
+
+  let stat;
+
+  try {
+    stat = statSync(file);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      try {
+        if (lstatSync(file).isSymbolicLink()) return failed('Broken symlink.');
+      } catch {
+        // Truly missing.
+      }
+
+      return failed();
+    }
+
+    return failed(err instanceof Error ? err.message : String(err));
+  }
+
+  if (!stat.isFile()) return failed('Not a regular file.');
+  if (stat.size > MAX_MCP_FILE_BYTES)
+    return failed(
+      `File is too large (over ${MAX_MCP_FILE_BYTES / (1024 * 1024)} MB).`,
+    );
+
+  try {
+    return parseMcpFile(file, readFileSync(file, 'utf8'));
+  } catch (err) {
+    return failed(err instanceof Error ? err.message : String(err));
+  }
 }
 
 /** A config's servers from its text; `file` names where it came from. No text: no servers. */
 export function parseMcpFile(file: string, text: string | undefined): McpFile {
-  const empty: McpFile = {file, servers: {}};
+  const empty: McpFile = {
+    file,
+    servers: {},
+    defines: false,
+    hash: contentHash(text),
+  };
 
   if (text === undefined) return empty;
   let raw: unknown;
@@ -138,6 +192,8 @@ export function parseMcpFile(file: string, text: string | undefined): McpFile {
   return {
     file,
     servers,
+    defines: Object.keys(parsed.data.mcpServers).length > 0,
+    hash: contentHash(text),
     error: problems.length > 0 ? problems.join('; ') : undefined,
   };
 }
@@ -177,7 +233,11 @@ export function updateMcpFile(
 
 export interface ResolvedServer {
   name: string;
+  scope: McpScope;
   config: McpServerConfig;
+  /** The file and directory that define this server. */
+  file: string;
+  dir: string;
   disabled: boolean;
 }
 
@@ -185,9 +245,37 @@ export interface ResolvedServer {
 export function fileServers(file: McpFile): ResolvedServer[] {
   return Object.entries(file.servers).map(([name, config]) => ({
     name,
+    scope: 'global',
     config,
+    file: file.file,
+    dir: path.dirname(file.file),
     disabled: Boolean(config.disabled),
   }));
+}
+
+/** Global entries win name collisions; the first project directory wins among repository files. */
+export function mergeServers(
+  global: McpFile,
+  project: readonly McpFile[],
+): ResolvedServer[] {
+  const merged = new Map<string, ResolvedServer>();
+  for (const server of fileServers(global)) merged.set(server.name, server);
+
+  for (const file of project) {
+    for (const [name, config] of Object.entries(file.servers)) {
+      if (merged.has(name)) continue;
+      merged.set(name, {
+        name,
+        scope: 'project',
+        config,
+        file: file.file,
+        dir: path.dirname(file.file),
+        disabled: Boolean(config.disabled),
+      });
+    }
+  }
+
+  return [...merged.values()];
 }
 
 const VAR = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
@@ -224,6 +312,12 @@ export function expandConfig(
   };
 
   return {config: expanded, missing: [...missing]};
+}
+
+function contentHash(text: string | undefined): string {
+  return createHash('sha256')
+    .update(text ?? '')
+    .digest('hex');
 }
 
 export function hash(value: unknown): string {

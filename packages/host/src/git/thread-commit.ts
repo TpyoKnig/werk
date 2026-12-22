@@ -163,7 +163,9 @@ export function ownVersion(head: string, edits: Edit[]): string | null {
     // Already in: its new text is there, and its old text isn't, or only as part of the new.
     if (text.includes(e.new) && (count === 0 || e.new.includes(e.old)))
       continue;
-    if (count === 0 && reworkedLater(e.new, edits.slice(i + 1))) continue;
+    const later = edits.slice(i + 1);
+    if (correctedIn(text, e, later)) continue;
+    if (count === 0 && reworkedLater(e.new, later)) continue;
     if (count === 0 || (count > 1 && !e.all)) return null;
     text = e.all
       ? text.split(e.old).join(e.new)
@@ -171,6 +173,38 @@ export function ownVersion(head: string, edits: Edit[]): string | null {
   }
 
   return text;
+}
+
+/**
+ * Whether `text` already holds what this edit wrote as the thread's later edits left it. An addition keeps the line it
+ * was put after, so without this it would match there again and be added a second time.
+ */
+function correctedIn(
+  text: string,
+  edit: Extract<Edit, {kind: 'edit'}>,
+  later: Edit[],
+): boolean {
+  let written = edit.new;
+
+  for (const l of later) {
+    if (l.kind === 'write') return false;
+    if (l.old.includes(written)) written = l.new;
+    else if (written.includes(l.old))
+      written = l.all
+        ? written.split(l.old).join(l.new)
+        : written.replace(l.old, () => l.new);
+    else continue;
+
+    // Back to what it replaced, there's nothing of the edit to find.
+    if (
+      written !== edit.old &&
+      written.includes(edit.old) &&
+      text.includes(written)
+    )
+      return true;
+  }
+
+  return false;
 }
 
 /** Whether a later edit of the thread's changed the text this edit wrote, so the later one speaks for both. */

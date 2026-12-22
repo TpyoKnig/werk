@@ -31,6 +31,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import {Tooltip, TooltipContent, TooltipTrigger} from '@/components/ui/tooltip';
 import {PixelDither} from '@/features/home/home';
+import {ModStatusPills} from '@/features/mods';
 import {BotMenuItems, BotTreeList} from '@/features/sidebar/bots-section';
 import {
   SidebarAction,
@@ -334,6 +335,11 @@ export function BotsOverviewPage({
             </Button>
           )}
         </header>
+
+        <ModStatusPills
+          slot="bots"
+          className={cn('px-0', hasBots ? '-mt-3 pt-0 pb-5' : 'pt-4 pb-0')}
+        />
 
         {hasBots && (
           <div className="flex items-center gap-4 border-b border-hairline-soft">

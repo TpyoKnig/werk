@@ -85,6 +85,12 @@ export function QueueBar({
           )}
         >
           <BotQueueHeader
+            // A project orchestrator's messages and its children's reports wait here too, and no bot sent those.
+            label={
+              botQueued.some(m => m.intent?.kind !== 'thread')
+                ? 'Bot queue'
+                : 'Queued messages'
+            }
             count={botQueued.length}
             paused={botQueuePaused}
             reason={botQueuePauseReason}
@@ -139,11 +145,13 @@ function pauseNote(reason?: BotQueuePauseReason): string {
 }
 
 function BotQueueHeader({
+  label,
   count,
   paused,
   reason,
   onToggle,
 }: {
+  label: string;
   count: number;
   paused: boolean;
   reason?: BotQueuePauseReason;
@@ -159,7 +167,7 @@ function BotQueueHeader({
         )}
       />
       <span className="shrink-0 font-medium text-ink">
-        Bot queue
+        {label}
         <span className="ml-1 font-normal text-muted-soft">{count}</span>
       </span>
       {paused && (

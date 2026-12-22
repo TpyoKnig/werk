@@ -15,20 +15,66 @@ concurrency:
 
 jobs:
   check:
-    runs-on: blacksmith-6vcpu-macos-26
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Check version, changelog and scope of release changes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PROPOSAL_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/prepare-release.mjs
+      - run: node --test scripts/release*.test.mjs
+      - run: pnpm lint
+      - run: pnpm boundaries
+      - name: Typecheck and build workspaces
+        env:
+          NODE_OPTIONS: --max-old-space-size=5120
+        run: pnpm turbo run typecheck build
+
+  test-host:
+    runs-on: ubuntu-24.04
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - name: Use the host's bundled ripgrep for search tests
+        with:
+          workspace: '@n8n-werk/host'
+      - &ripgrep
+        name: Use the host's bundled ripgrep for search tests
         working-directory: packages/host
         run: node -p "require('node:path').dirname(require('@vscode/ripgrep').rgPath)" >> "$GITHUB_PATH"
-      - run: node --test scripts/release*.test.mjs
-      - run: pnpm lint
-      - run: pnpm boundaries
-      - run: pnpm turbo run typecheck test build
+      - run: pnpm --filter @n8n-werk/host test
+
+  test-workspaces:
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - uses: ./.github/actions/setup
+      - *ripgrep
+      - run: pnpm --filter './packages/*' --filter './apps/*' --filter '!@n8n-werk/host' --filter '!@n8n-werk/sandbox' -r --if-present --no-sort --workspace-concurrency=2 test
+
+  macos-tests:
+    runs-on: blacksmith-6vcpu-macos-26
+    steps:
+      - *checkout
+      - uses: ./.github/actions/setup
+        with:
+          workspace: '@n8n-werk/desktop'
+      - name: Run macOS Seatbelt sandbox tests
+        working-directory: packages/sandbox
+        run: node --import tsx --test test/seatbelt.test.ts
+      - name: Run macOS case-insensitive concurrency tests
+        working-directory: packages/core
+        run: node --import tsx --test test/session/tool-concurrency.test.ts
+      - name: Run macOS-specific desktop tests
+        working-directory: apps/desktop
+        run: node --import tsx --import @n8n-werk/host/raw-loader --experimental-test-module-mocks --test test/updater.test.ts test/keep-awake.test.ts test/terminal-appearance.test.ts
 
   linux-appimage:
     runs-on: ubuntu-24.04
@@ -36,6 +82,8 @@ jobs:
       - *checkout
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/appimage
+        with:
+          upload: 'false'
 
   linux-sandbox:
     runs-on: ubuntu-24.04
@@ -48,9 +96,8 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Verify Linux command isolation
-        working-directory: packages/sandbox
-        run: node --import tsx --test test/bubblewrap.test.ts
+      - name: Run sandbox test suite with Bubblewrap isolation
+        run: pnpm --filter @n8n-werk/sandbox test
 
   workflow-lint:
     runs-on: blacksmith-2vcpu-bmi-node

@@ -691,7 +691,9 @@ export const recalledFrom = (e: Pick<MemoryEntry, 'scope'>) =>
     ? 'yours'
     : e.scope.kind === 'system'
       ? e.scope.name
-      : 'project';
+      : e.scope.kind === 'group'
+        ? 'named-project'
+        : 'project';
 
 /** Recalled entries as the note the model is given: each with its details, where it belongs and its id. */
 export function recallNote(entries: readonly MemoryEntry[]): string {

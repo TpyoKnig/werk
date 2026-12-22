@@ -1,4 +1,5 @@
 export type VoicePanelTab =
+  | 'pulls'
   | 'changes'
   | 'files'
   | 'agents'

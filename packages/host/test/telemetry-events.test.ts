@@ -71,6 +71,7 @@ describe('End-to-end telemetry emission & scrubbing', () => {
       () => h.todosCreate({title: 'x'} as never),
       /Tasks is turned off/,
     );
+
     assert.equal(captured.length, 0);
 
     enabled = true;
@@ -245,6 +246,7 @@ describe('End-to-end telemetry emission & scrubbing', () => {
       {projectId: 'p1'} as never,
       {id: 's1', kind: 'script'} as never,
     );
+
     h.stopScript({projectId: 'p1'} as never, {id: 's1', kind: 'script'});
     h.runScript({projectId: 'p1'} as never, {id: 'h1', kind: 'hook'} as never);
     h.stopScript({projectId: 'p1'} as never, {id: 'h1', kind: 'hook'});
@@ -276,6 +278,9 @@ describe('End-to-end telemetry emission & scrubbing', () => {
       getProjectIssues: async () => ({issues: {}, status: 'ok'}) as never,
       setThreadIssue: () => ({}) as never,
       listRecentIssues: async () => ({issues: []}) as never,
+      groupLinearIssues: async () => {
+        throw new Error('Unexpected group lookup');
+      },
     });
 
     await h.getProjectIssues('p1', 'local', []);
@@ -338,6 +343,7 @@ describe('End-to-end telemetry emission & scrubbing', () => {
       key: 'k1',
       content: 'hi',
     } as never);
+
     await h.appendScratchpadEntry({padId: 'custom', content: 'log'} as never);
     await h.deleteScratchpadEntry('custom', 'k1');
     await h.deleteScratchpadPad('custom');
@@ -445,8 +451,17 @@ describe('End-to-end telemetry emission & scrubbing', () => {
 
     telemetry.track('usage_page_viewed', {});
     telemetry.track('context_page_viewed', {turn_count: 5});
+    telemetry.track('turn_started', {
+      provider: 'anthropic',
+      model: 'claude-opus-4-6',
+      context_limit: 200_000,
+      context_window: 1_000_000,
+      has_attachments: false,
+      is_bot: false,
+      source: 'user',
+    });
 
-    assert.equal(captured.length, 10);
+    assert.equal(captured.length, 11);
     assert.equal(captured[0]!.properties.provider, 'openai');
     assert.equal(captured[0]!.properties.model, 'gpt-realtime');
     assert.equal(captured[3]!.properties.duration_ms, 4200);
@@ -456,5 +471,7 @@ describe('End-to-end telemetry emission & scrubbing', () => {
     assert.equal(captured[6]!.properties.source, 'file');
     assert.equal(captured[7]!.properties.trigger_kind, 'thread.finished');
     assert.equal(captured[9]!.properties.turn_count, 5);
+    assert.equal(captured[10]!.properties.context_limit, 200_000);
+    assert.equal(captured[10]!.properties.context_window, 1_000_000);
   });
 });

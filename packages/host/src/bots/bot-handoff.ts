@@ -18,6 +18,7 @@ import {runDigest} from '@n8n-werk/protocol/host-api/run-digest';
 import {z} from 'zod';
 
 import type {OutgoingMessage} from '../threads/message-queue';
+import {reportBack, workStart} from '../threads/report-back';
 import {teamReports} from './bot-team';
 import type {StoredBot} from './bots';
 
@@ -63,20 +64,6 @@ const Input = z.object({
 });
 
 type Handoff = Extract<MessageIntent, {kind: 'bot' | 'bot-reply'}>;
-
-/**
- * The message that started the current piece of work: the latest turn's, or, when that turn resumed one cut off by the
- * app closing, the turn it picks up from. A resumed turn carries no intent of its own, so without this a request
- * another bot made would lose its way back once the app restarted mid-way.
- */
-function workStart(events: readonly CoreEvent[]) {
-  for (let i = events.length - 1; i >= 0; i--) {
-    const e = events[i];
-    if (e?.type === 'turn.started' && e.intent?.kind !== 'resume') return e;
-  }
-
-  return undefined;
-}
 
 /** The handoff or answer that started the current turn, if one did. */
 function startedBy(events: readonly CoreEvent[]): Handoff | undefined {
@@ -762,33 +749,25 @@ export function taskAsker(events: readonly CoreEvent[]): string | undefined {
 /**
  * When a thread a bot handed work to finishes the turn the bot started (or its resumption), the answer to send back
  * into the bot's conversation, as "[Message from <title>] …". Null for later turns the user started there themselves,
- * when the bot is gone, or when the user stopped it.
+ * when the bot is gone, or when the user stopped it. With `post`, the answer is sent there too.
  */
 export function taskReply(
   task: {id: string; title: string},
   events: readonly CoreEvent[],
   bot: StoredBot | undefined,
+  post?: (threadId: string, message: OutgoingMessage) => void,
 ): {threadId: string; message: OutgoingMessage} | null {
-  // The turn this one picks up from, when it resumed one that was cut off or failed.
-  const intent = workStart(events)?.intent;
-  if (intent?.kind !== 'task' || !bot || bot.id !== intent.fromId) return null;
+  if (!bot) return null;
 
-  const digest = runDigest(events);
-  if (
-    digest.status === null ||
-    digest.status === 'cancelled' ||
-    digest.status === 'interrupted'
-  )
-    return null;
-  const failed = digest.status !== 'completed';
-  const body = failed
-    ? `I couldn't finish this${digest.error ? `: ${digest.error}` : '.'}`
-    : digest.answer || '(no answer)';
-
-  return {
-    threadId: bot.threadId,
-    message: {
-      text: taskReplyText(task.title, body),
+  const message = reportBack(events, {
+    asked: intent => intent?.kind === 'task' && intent.fromId === bot.id,
+    report: ({failed, answer, error}) => ({
+      text: taskReplyText(
+        task.title,
+        failed
+          ? `I couldn't finish this${error ? `: ${error}` : '.'}`
+          : answer || '(no answer)',
+      ),
       attachments: [],
       intent: {
         kind: 'task-reply',
@@ -796,6 +775,9 @@ export function taskReply(
         title: task.title.slice(0, 200),
         ...(failed && {failed: true}),
       },
-    },
-  };
+    }),
+    post: message => post?.(bot.threadId, message),
+  });
+
+  return message && {threadId: bot.threadId, message};
 }

@@ -1180,6 +1180,9 @@ function stabilize(raw: string, host: Block[][]): string {
     const body = JSON.parse(raw) as {
       messages?: Array<{role?: string; content?: unknown}>;
       thinking?: {type?: string};
+      temperature?: number;
+      top_p?: number;
+      top_k?: number;
       context_management?: {edits?: Array<{type?: string}>};
     };
 
@@ -1187,13 +1190,21 @@ function stabilize(raw: string, host: Block[][]): string {
     if (!Array.isArray(messages) || !messages.length) return raw;
     let changed = false;
 
+    const thinks =
+      body.thinking?.type === 'enabled' || body.thinking?.type === 'adaptive';
+
+    // The CLI turns thinking on when the request didn't mention it, and Anthropic refuses sampling settings with it.
+    if (thinks) {
+      for (const setting of ['temperature', 'top_p', 'top_k'] as const) {
+        if (body[setting] === undefined) continue;
+        delete body[setting];
+        changed = true;
+      }
+    }
+
     const edits = body.context_management?.edits;
 
-    if (
-      Array.isArray(edits) &&
-      body.thinking?.type !== 'enabled' &&
-      body.thinking?.type !== 'adaptive'
-    ) {
+    if (Array.isArray(edits) && !thinks) {
       const kept = edits.filter(
         edit => !edit.type?.startsWith('clear_thinking'),
       );

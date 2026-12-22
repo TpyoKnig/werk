@@ -1,7 +1,9 @@
 import {useEffect, useRef, useState} from 'react';
 
 import {host} from '@/lib/host';
+import {leaveBlocked} from '@/lib/unsaved-changes';
 
+import {leavesProject} from './leaves-project';
 import {arrive, type InView, type Steps} from './nav-history';
 import {coverOf, frontCover, type View} from './use-view';
 
@@ -14,6 +16,8 @@ export interface NavLocation {
   thread: string | null;
   /** The project whose Overview is open, with no thread. */
   overview: string | null;
+  /** Details within Overview; null for the workspace overview itself. */
+  groupId: string | null;
   /** The project whose Board is open, with no thread. */
   board: string | null;
   view: View;
@@ -59,6 +63,7 @@ function visible(l: NavLocation): string {
   return JSON.stringify({
     thread: l.thread,
     overview: l.overview,
+    groupId: l.groupId,
     board: l.board,
     ...page,
   });
@@ -137,6 +142,9 @@ export function useNavHistory(
   const go = (i: number) => {
     if (i < 0) return;
     const entry = stack[i]!;
+    // Unsaved workspace settings ask first; the step only counts once the user lets the page go.
+    if (leavesProject(location.view, entry.view) && leaveBlocked(() => go(i)))
+      return;
     setState(s => ({...s, index: i}));
 
     // A hub page covers whatever thread is open, so it comes back over the current one.

@@ -16,11 +16,6 @@ const COPY: Record<N8nOnlyClient, {title: string; body: string; tip: string}> =
       body: 'Public Slack access is on the way. Right now, sign-in only works in the n8n Slack workspace.',
       tip: 'Coming soon for external workspaces — currently n8n workspace only',
     },
-    github: {
-      title: 'Coming soon for external organizations',
-      body: 'Public GitHub access is on the way. Right now, sign-in only works for members of the n8n GitHub organization.',
-      tip: 'Coming soon for external organizations — currently n8n organization only',
-    },
   };
 
 export function N8nOnlyBadge({client}: {client: N8nOnlyClient}) {

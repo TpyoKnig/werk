@@ -48,6 +48,7 @@ import {
   placePill,
   visibleBounds,
 } from './position';
+import {copyReplySelection} from './reply-copy';
 import {sourceOf} from './sources';
 import {
   trayItems,
@@ -284,6 +285,9 @@ export function QuoteCapture() {
   const copy = useCallback(() => {
     const s = stateRef.current;
     if (!s) return;
+    // The pill keeps the selection, so use the same copy event as ⌘C for replies.
+    if (s.source.kind === 'reply' && s.range && document.execCommand('copy'))
+      return;
     void navigator.clipboard.writeText(s.text).catch(() => {});
     flashCopied();
   }, [flashCopied]);
@@ -423,8 +427,8 @@ export function QuoteCapture() {
       } else if (e.key === 'Escape') setState(null);
     };
 
-    // ⌘C while the pill is up copies natively; the pill confirms it.
-    const onCopy = () => {
+    const onCopy = (event: ClipboardEvent) => {
+      copyReplySelection(event);
       if (stateRef.current?.mode === 'pill') flashCopied();
     };
 

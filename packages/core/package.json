@@ -27,6 +27,7 @@
   "devDependencies": {
     "@ai-sdk/provider": "^4.0.39",
     "@n8n-werk/config": "workspace:*",
-    "@n8n-werk/sandbox": "workspace:*"
+    "@n8n-werk/sandbox": "workspace:*",
+    "fast-check": "^4.11.1"
   }
 }

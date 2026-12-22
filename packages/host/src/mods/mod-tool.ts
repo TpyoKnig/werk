@@ -71,6 +71,10 @@ function formatMod(mod: ModView, ui: ModUiSnapshot): string {
     .filter(p => p.modId === mod.id)
     .map(p => `${p.slot}:${p.label}`);
 
+  const banners = ui.composerBanners
+    .filter(b => b.modId === mod.id)
+    .map(b => b.text);
+
   const parts = [
     `- ${mod.id} (${mod.name}) [${mod.scope}, ${mod.status}]`,
     `  folder: ${mod.folderPath}`,
@@ -83,6 +87,7 @@ function formatMod(mod: ModView, ui: ModUiSnapshot): string {
   if (railPages.length) uiParts.push(`rail=${railPages.join(', ')}`);
   if (commands.length) uiParts.push(`commands=${commands.join(', ')}`);
   if (pills.length) uiParts.push(`pills=${pills.join(', ')}`);
+  if (banners.length) uiParts.push(`banners=${banners.join(', ')}`);
   if (uiParts.length) parts.push(`  ui: ${uiParts.join(' | ')}`);
   const missingSecrets = mod.secrets
     .filter(s => s.required && !s.isSet)

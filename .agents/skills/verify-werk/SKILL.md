@@ -34,6 +34,8 @@ pnpm werkctl seed project demo --task my-change     # a git repo with one commit
   nothing (`"already": true`). The dev build watches the checkout, so edits rebuild while it runs.
 - `launch` seeds the `fake` profile (fake credential, `fake-main` for threads, `fake-small` for titles, memory and
   review guides), sets the approval policy to `auto`, and runs `doctor`.
+- The window stays hidden so it never covers the user's screen; `launch --show` opens it (in the background) for
+  someone to watch. Clicking the test app's Dock icon also shows it.
 - To try a real model: `pnpm werkctl profile <name>` with a profile from `.n8n-loop/verify/models.json`.
 - State lives in `$TMPDIR/loop-verify/<hash>/`: `data/` (the app's data folder), `home/` (its `~/.n8n-loop`),
   `repos/<name>` (projects you seeded), `logs/`.
@@ -162,8 +164,8 @@ it. When you find a new path or gotcha, add it to that file.
   --then-type … --then-press Enter`.
 - Disclosure rows like "Worked for 1s" are role `DisclosureTriangle`, not `button`.
 - The app retries provider errors: one failing request needs four `error` turns to reach the error card.
-- When other windows cover the test window, Chromium runs its timers about once a second and paints no frames,
-  though `document.hidden` is false. Sub-second timing (hover delays, exit animations) stretches: wait a few seconds
-  before asserting, or make the step slow enough that throttling can't hide it.
+- The test window is hidden by default, so it never pops up over your work. It still paints at full speed and takes
+  screenshots, screencasts and input. To watch it, launch with `--show` (or click its Dock icon); a shown window that
+  other windows cover runs its timers about once a second and paints no frames, so sub-second timing stretches.
 - Don't click anything that opens a native dialog (folder pickers, "Create personal project"): werkctl can't drive
   them, and some write to your real home folder. Use `seed project` instead.

@@ -9,9 +9,17 @@ import {
   WorkspaceFile,
 } from './workspace-file';
 
+/** Projects saved before Linear links existed have neither list, whichever backend kept them. */
+function withLinearLinks(project: StoredProject): void {
+  for (const group of project.groups ?? []) {
+    group.issueIds ??= [];
+    group.linearProjectIds ??= [];
+  }
+}
+
 /** The workspace's collections: projects and threads follow the account, what's open stays on this host. */
 export const WORKSPACE_COLLECTIONS = [
-  {kind: 'projects', scope: 'account', ordered: true},
+  {kind: 'projects', scope: 'account', ordered: true, upgrade: withLinearLinks},
   {kind: 'threads', scope: 'account'},
   {kind: 'selection', scope: 'host'},
 ] as const;
@@ -157,6 +165,13 @@ export class WorkspaceRecords {
       set draftPlacement(p) {
         if (p === undefined) delete selection().draftPlacement;
         else selection().draftPlacement = p;
+      },
+      get draftGroupId() {
+        return selection().draftGroupId;
+      },
+      set draftGroupId(id) {
+        if (id === undefined) delete selection().draftGroupId;
+        else selection().draftGroupId = id;
       },
       get draftParentId() {
         return selection().draftParentId;

@@ -11,14 +11,62 @@ import {
 import {localGitProbe} from '../git/git-host';
 import {sandboxMounts} from '../sources';
 import type {WorkspaceStore} from '../stores/workspace-store';
-import {projectMemoryScopes} from './long-term-memory';
+import {projectMemoryScopes, threadMemoryScopes} from './long-term-memory';
 
 const MAX_BYTES = 200_000;
 
+/** The workspaces whose folders a scope's entries are about: a named project's is the workspace it sits in. */
+function projectsOf(store: WorkspaceStore, scope: MemoryScope) {
+  if (scope.kind === 'user' || scope.kind === 'system') return [];
+
+  if (scope.kind === 'group') {
+    const project = store.project(scope.projectId);
+
+    return project?.groups?.some(g => g.id === scope.groupId) ? [project] : [];
+  }
+
+  const key = memoryScopeKey(scope);
+
+  return store.projects.filter(project => {
+    const s = projectMemoryScopes(store, project.id);
+
+    return [s.project, ...s.alsoRead].some(x => memoryScopeKey(x) === key);
+  });
+}
+
+/**
+ * The thread a memory entry's source names (`thread:<id>`), when `scope` may read it to check the entry. A named
+ * project's memory reads only threads that are in that project now, its Orchestrator's included: never one in
+ * another named project, in "No project" or in another workspace, and none while Projects or the workspace's memory
+ * is off. Other scopes read any thread, as before.
+ */
+export function memorySourceThread(
+  store: WorkspaceStore,
+  scope: MemoryScope,
+  from: string,
+  projectsOn: boolean,
+): string | undefined {
+  if (!from.startsWith('thread:')) return undefined;
+  const threadId = from.slice('thread:'.length);
+  if (!threadId) return undefined;
+  if (scope.kind !== 'group') return threadId;
+  const group = threadMemoryScopes(
+    store,
+    scope.projectId,
+    threadId,
+    projectsOn,
+  ).group;
+
+  return group && memoryScopeKey(group) === memoryScopeKey(scope)
+    ? threadId
+    : undefined;
+}
+
 /**
  * The current text of the file a memory entry was read from (`file:<path>`), looked up in the folders of the projects
- * that share the entry's scope. Only ever inside those folders; undefined when it's not there, too big or the scope
- * has no folders (the user's own, a system's).
+ * that share the entry's scope (for a named project's, its workspace's). Only ever inside those folders; undefined
+ * when it's not there, too big or the scope has no folders (the user's own, a system's). A `thread:<id>` source is
+ * a conversation, not a file: see `memorySourceThread`.
  */
 export function readMemorySource(
   store: WorkspaceStore,
@@ -32,13 +80,8 @@ export function readMemorySource(
   )
     return undefined;
   const path = from.slice(5).trim();
-  const key = memoryScopeKey(scope);
 
-  for (const project of store.projects) {
-    const s = projectMemoryScopes(store, project.id);
-    if (![s.project, ...s.alsoRead].some(x => memoryScopeKey(x) === key))
-      continue;
-
+  for (const project of projectsOf(store, scope)) {
     for (const mount of sandboxMounts(project.sources)) {
       const file = isAbsolute(path)
         ? resolve(path)
@@ -64,20 +107,11 @@ export function readMemorySource(
 
 /** The folders of the projects that share a scope; none for the user's own memory or a system's. */
 function foldersOf(store: WorkspaceStore, scope: MemoryScope): string[] {
-  if (scope.kind === 'user' || scope.kind === 'system') return [];
-  const key = memoryScopeKey(scope);
-
   return [
     ...new Set(
-      store.projects
-        .filter(project => {
-          const s = projectMemoryScopes(store, project.id);
-
-          return [s.project, ...s.alsoRead].some(
-            x => memoryScopeKey(x) === key,
-          );
-        })
-        .flatMap(project => sandboxMounts(project.sources).map(m => m.path)),
+      projectsOf(store, scope).flatMap(project =>
+        sandboxMounts(project.sources).map(m => m.path),
+      ),
     ),
   ];
 }

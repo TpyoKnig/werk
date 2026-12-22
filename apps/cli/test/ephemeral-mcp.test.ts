@@ -14,6 +14,7 @@ import {test, type TestContext} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 
+import {CoreEvent, UsageRecord} from '@n8n-werk/protocol';
 import {unzipSync} from 'fflate';
 
 const token = 'fixture-secret-729c33';
@@ -559,6 +560,91 @@ test('read-only MCP lookup reaches the model and exported session, with usage bu
       .split('\n')
       .map(line => JSON.parse(line).usage.input),
     [31, 53],
+  );
+});
+
+test('CLI artifacts time each model call and preserve overlapping tool executions', async t => {
+  const f = await fixture(t);
+  const tools = ['List files', 'Check folder'].map(task => ({
+    name: 'spawn_agent',
+    args: {description: task, task},
+  }));
+
+  // Either child can reach the fake first. One runs a tool; the other just replies.
+  const before = Date.now();
+  const result = await f.run(undefined, [
+    {tools, firstTokenDelayMs: 20, chunkDelayMs: 20, usage: done.usage},
+    {
+      tools: [
+        {
+          name: 'run_script',
+          args: {title: 'List files', code: 'return await fs.list();'},
+        },
+      ],
+      usage: done.usage,
+    },
+    done,
+    done,
+    done,
+  ]);
+
+  const rows = readFileSync(f.usage, 'utf8')
+    .trim()
+    .split('\n')
+    .map(line => UsageRecord.parse(JSON.parse(line)));
+
+  assert.deepEqual(
+    rows.map(r => r.feature),
+    ['agent', 'subagent', 'subagent', 'subagent', 'agent'],
+  );
+
+  assert.equal(result.usage.calls, rows.length);
+  assert.equal(result.usage.inputTokens, 5 * done.usage.input);
+  assert.equal(result.usage.outputTokens, 5 * done.usage.output);
+  assert.ok(result.usage.costUsd > 0);
+  assert.equal(
+    rows.reduce((sum, r) => sum + (r.cost?.total ?? 0), 0),
+    result.usage.costUsd,
+  );
+
+  for (const {at, startedAt, firstTokenAt, finishedAt} of rows) {
+    assert.equal(at, finishedAt);
+    assert.ok(startedAt && firstTokenAt && before <= startedAt);
+    assert.ok(startedAt <= firstTokenAt && firstTokenAt <= at);
+    assert.ok(at <= Date.now());
+  }
+
+  const first = rows[0];
+  assert.ok(first?.startedAt && first.firstTokenAt);
+  assert.ok(first.startedAt < first.firstTokenAt);
+
+  const files = unzipSync(readFileSync(f.session));
+
+  function executions(path: string) {
+    const data = JSON.parse(new TextDecoder().decode(files[path]));
+
+    return CoreEvent.array()
+      .parse(data.events)
+      .filter(e => e.type === 'tool.finished')
+      .map(({callId, startedAt, finishedAt}) => {
+        assert.ok(startedAt && finishedAt && startedAt <= finishedAt);
+
+        return {callId, startedAt, finishedAt};
+      });
+  }
+
+  const runs = executions('thread.json');
+  assert.deepEqual(runs.map(e => e.callId).sort(), ['call_1_0', 'call_1_1']);
+  const [a, b] = runs;
+  assert.ok(a && b && first.at <= Math.min(a.startedAt, b.startedAt));
+  assert.ok(
+    Math.max(a.startedAt, b.startedAt) < Math.min(a.finishedAt, b.finishedAt),
+  );
+
+  const children = runs.flatMap(e => executions(`agents/${e.callId}.json`));
+  assert.deepEqual(
+    children.map(e => e.callId),
+    ['call_2_0'],
   );
 });
 

@@ -87,7 +87,7 @@ function toThreadSummary(ctx: ThreadViewCtx, t: ThreadMeta): ThreadSummaryItem {
 
   const waitingFrom = queued.length > 0 ? threadsWaiting(queued) : [];
   const queuedBots = queued.length > 0 ? botsQueued(queued) : [];
-  const {topicsCheckedTurns: _checked, topics, ...pub} = t;
+  const {topicsCheckedTurns: _checked, catchUp: _catchUp, topics, ...pub} = t;
   const view: ThreadSummaryItem = {
     ...pub,
     status,
@@ -172,7 +172,7 @@ export function workspaceView(
   ctx: Pick<
     AppContext,
     'store' | 'threads' | 'env' | 'cloud' | 'gitQueue' | 'cloudHidden' | 'queue'
-  >,
+  > & {bots?: Pick<AppContext['bots'], 'all'>},
 ): Workspace {
   const {store} = ctx;
   const where = placements(ctx);
@@ -229,13 +229,21 @@ export function workspaceView(
 
   threads.sort((a, b) => b.updatedAt - a.updatedAt);
 
+  const botIdByProject = new Map<string, string>();
+
+  for (const bot of ctx.bots?.all() ?? []) {
+    botIdByProject.set(bot.projectId, bot.id);
+  }
+
   return {
     // With the cloud flag off, Cloud's worktrees and threads aren't sent at all, so no list can offer them.
     projects: store.projects.map(p => {
       const pub = store.toPublicProject(p);
+      const botId = pub.botId ?? botIdByProject.get(p.id);
 
       return {
         ...pub,
+        ...(botId && {botId}),
         worktrees: pub.worktrees.filter(w => !ctx.cloudHidden(w)),
       };
     }),
@@ -246,6 +254,7 @@ export function workspaceView(
     board: store.board,
     activeWorktreeId: store.draftWorktreeId,
     activeDraftParentId: store.draftParentId,
+    activeDraftGroupId: store.draftGroupId,
     // A cloud-only host has nowhere else to run threads, whatever was saved; elsewhere a saved Cloud that's since been
     // turned off (or disconnected) falls back to this computer.
     activePlacement: ctx.env.cloudOnly

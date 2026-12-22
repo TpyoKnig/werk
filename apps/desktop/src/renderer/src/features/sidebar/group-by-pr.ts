@@ -53,15 +53,19 @@ function bucketOf(pr: BranchPr | null | undefined): PrGroupKey {
 /**
  * Groups worktrees by their GitHub PR state (using the PR data #73 already loads), so non-Linear users also get
  * status-based sidebar grouping. Main-checkout threads live under No PR. Merged and Closed start folded.
+ * No PR is listed even when empty, as the main checkout shows there; `emptyFallback: false` leaves it out then, for a
+ * project without the main checkout.
  */
 export function groupByPr({
   worktrees,
   mainThreads,
   prs,
+  emptyFallback = true,
 }: {
   worktrees: readonly {id: string}[];
   mainThreads: readonly {id: string}[];
   prs: Record<string, BranchPr | null | undefined>;
+  emptyFallback?: boolean;
 }): PrGroup[] {
   const map = new Map<PrGroupKey, PrGroup>(
     ORDER.map(o => [
@@ -85,6 +89,8 @@ export function groupByPr({
   }
 
   return ORDER.map(o => map.get(o.key)!).filter(
-    g => g.key === 'none' || g.worktreeIds.length > 0,
+    g =>
+      g.worktreeIds.length > 0 ||
+      (g.key === 'none' && (emptyFallback || g.mainThreadIds.length > 0)),
   );
 }

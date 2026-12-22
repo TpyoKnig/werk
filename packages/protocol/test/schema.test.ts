@@ -24,6 +24,91 @@ import {
   toolCallSubject,
 } from '../src/index.ts';
 
+test('thread project IPC keeps the fourth argument for the parent and the fifth for the group', () => {
+  const draft = invokes.newThread.args;
+  assert.equal(draft.parse(['p', null, 'local', 'parent'])[3], 'parent');
+  // JSON transport encodes omitted intermediate arguments as null.
+  assert.equal(draft.parse(['p', null, null, null, 'g'])[4], 'g');
+  assert.equal(draft.safeParse(['p', null, null, null, '']).success, false);
+  const move = invokes.moveThreadToGroup.args;
+  assert.equal(move.safeParse(['p', 'default', 'thread']).success, true);
+  assert.equal(move.safeParse(['p', 'bad id', 'thread']).success, false);
+});
+
+test('orchestrator IPC requires a project, group and explicit boolean settings', () => {
+  const open = invokes.openProjectOrchestrator.args;
+  const set = invokes.setProjectOrchestration.args;
+  const settings = {autoReplies: false, askBeforeStart: true};
+  assert.deepEqual(open.parse(['p', 'g']), ['p', 'g']);
+  assert.equal(open.safeParse(['p', '']).success, false);
+  assert.deepEqual(set.parse(['p', 'g', settings])[2], settings);
+  assert.equal(set.safeParse(['p', 'g', {autoReplies: true}]).success, false);
+  assert.equal(
+    set.safeParse(['p', 'g', {...settings, autoReplies: 1}]).success,
+    false,
+  );
+});
+
+test('workspace group IPC trims names, normalizes issue keys and rejects malformed groups', () => {
+  const schema = invokes.saveWorkspaceGroup.args;
+  const group = {
+    id: 'default',
+    name: ' Home ',
+    description: '',
+    notes: '',
+    worktreeIds: [],
+    issueIds: ['cet-123'],
+    taskIds: ['github:123'],
+    linearProjectIds: ['P-ENG-1'],
+  };
+
+  assert.deepEqual(schema.parse(['project', group])[1], {
+    ...group,
+    name: 'Home',
+    issueIds: ['CET-123'],
+  });
+
+  for (const patch of [
+    {name: ' '},
+    {id: ''},
+    {issueIds: ['bad']},
+    {taskIds: [' ']},
+    {worktreeIds: ['']},
+    {linearProjectIds: [' ']},
+  ]) {
+    assert.equal(
+      schema.safeParse(['project', {...group, ...patch}]).success,
+      false,
+    );
+  }
+
+  assert.deepEqual(
+    invokes.groupLinearIssues.args.parse(['project', {query: ' '}]),
+    ['project', {query: ''}],
+  );
+});
+
+test('project task starts accept direct threads or a valid new branch', () => {
+  const schema = invokes.startProjectTask.args;
+
+  for (const task of ['local:123', {issueId: 'ENG-123'}]) {
+    const direct = ['p', 'g', task, null, 'Task'];
+    assert.deepEqual(schema.parse(direct), direct);
+  }
+
+  const args = ['p', 'default', 'local:123', 'feat/task', 'Task'];
+  assert.deepEqual(schema.parse(args), args);
+  assert.equal(
+    schema.safeParse(['p', 'g', '', 'branch', 'Task']).success,
+    false,
+  );
+
+  assert.equal(
+    schema.safeParse(['p', 'g', 't', '-bad', 'Task']).success,
+    false,
+  );
+});
+
 test('client messages round-trip and reject empty text', () => {
   const message = ClientMsg.parse({type: 'session.message', text: 'hello'});
   assert.deepEqual(
@@ -193,6 +278,41 @@ test("app proposals carry a domain's own request, and approvals may carry the us
   );
 
   assert.equal(APP_TOOLS.mcp, 'werk_mcp');
+});
+
+test('repository MCP trust proposals carry the checkout and exact file hashes', () => {
+  const action = {
+    kind: 'app',
+    proposal: {
+      domain: 'mcp',
+      request: {
+        type: 'mcp.trust',
+        projectId: 'p1',
+        worktreeId: 'w1',
+        files: [{file: '/repo/.mcp.json', hash: 'a'.repeat(64)}],
+      },
+    },
+  };
+
+  assert.deepEqual(PendingAction.parse(action), action);
+  assert.match(
+    describeProposal(AppProposal.parse(action.proposal)),
+    /Allow MCP servers from \/repo\/\.mcp\.json/,
+  );
+
+  assert.equal(
+    PendingAction.safeParse({
+      ...action,
+      proposal: {
+        ...action.proposal,
+        request: {
+          ...action.proposal.request,
+          files: [{file: '/repo/.mcp.json', hash: 'stale'}],
+        },
+      },
+    }).success,
+    false,
+  );
 });
 
 test('settings proposals never carry an API key; clients send keys straight to the host', () => {

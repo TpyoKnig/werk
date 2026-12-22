@@ -4,6 +4,7 @@ import {
   cpSync,
   mkdirSync,
   readFileSync,
+  writeFileSync,
 } from 'node:fs';
 import {createRequire} from 'node:module';
 import {basename, dirname, relative, resolve} from 'node:path';
@@ -13,6 +14,11 @@ import {build} from 'esbuild';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const outfile = resolve(root, 'dist/werk.mjs');
+
+/** The release's version, which the desktop app carries (scripts/release.mjs): `werk --version` prints it. */
+export const {version} = JSON.parse(
+  readFileSync(resolve(root, '../desktop/package.json'), 'utf8'),
+);
 
 mkdirSync(dirname(outfile), {recursive: true});
 
@@ -59,6 +65,7 @@ await build({
   sourcemap: false,
   logLevel: 'info',
   external,
+  define: {__WERK_VERSION__: JSON.stringify(version)},
   plugins: [raw],
   banner: {
     js: [
@@ -108,4 +115,34 @@ cpSync(
   {
     recursive: true,
   },
+);
+
+/**
+ * The desktop app ships this build in `Resources/cli` and runs it with its own binary (apps/desktop/resources/bin/werk),
+ * which loads this hook first. There's no `node_modules` beside the bundle: the hook resolves the packages it can't
+ * bundle from the app's `app.asar`, which holds them with every dependency they have. The npm tarball leaves it out
+ * (scripts/package.mjs).
+ */
+writeFileSync(
+  resolve(root, 'dist/app-modules.mjs'),
+  `// Written by apps/cli/scripts/build.mjs.
+import {registerHooks} from 'node:module';
+
+const APP = new URL('../app.asar/package.json', import.meta.url).href;
+const EXTERNAL = new Set(${JSON.stringify(external)});
+
+registerHooks({
+  resolve(specifier, context, next) {
+    const name = specifier
+      .split('/')
+      .slice(0, specifier.startsWith('@') ? 2 : 1)
+      .join('/');
+
+    return next(
+      specifier,
+      EXTERNAL.has(name) ? {...context, parentURL: APP} : context,
+    );
+  },
+});
+`,
 );

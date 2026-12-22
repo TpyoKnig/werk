@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   realpathSync,
   rmSync,
   utimesSync,
@@ -14,7 +16,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {after, test} from 'node:test';
 import {pathToFileURL} from 'node:url';
 
-import {findSetups, liftSecrets} from '../src/import-sources.ts';
+import {findSetups, forEachApp, liftSecrets} from '../src/import-sources.ts';
 import {connectInMemory, createHost} from '../src/index.ts';
 import {parseJsonc} from '../src/jsonc.ts';
 import {testEnv} from './host-env.ts';
@@ -159,6 +161,232 @@ test('liftSecrets replaces secrets with placeholders and keeps plain values', ()
   assert.deepEqual(lifted.secrets, {MY_TRACER_TOKEN: 'abc123', API_KEY: 'k-1'});
 });
 
+test('liftSecrets takes secrets out of arguments and URLs, and running it gets the same values back', () => {
+  const token = `ghp_${'a1B2'.repeat(9)}`;
+  const args = [
+    '-y',
+    'some-mcp',
+    '--api-key',
+    'arg-secret',
+    '--token=eq-secret',
+    '-e',
+    'SERVICE_PASSWORD=env-secret',
+    '--header',
+    'Authorization: Bearer head-secret',
+    'postgresql://me:db-secret@localhost:5432/app',
+    'https://example.com/mcp?access_token=query-secret&team=a',
+    token,
+  ];
+
+  const plain = [
+    '--author',
+    'me',
+    '--max-token',
+    '4096',
+    '--token',
+    '${ALREADY}',
+    '--api-key',
+    '--verbose',
+    'https://example.com/mcp?team=a',
+    '@scope/pkg@1.2.3',
+    'key-value-store',
+  ];
+
+  const {config, secrets} = liftSecrets('my-db', {
+    command: 'npx',
+    args: [...args, ...plain],
+  });
+
+  const saved = JSON.stringify(config);
+  assert.doesNotMatch(saved, /-secret|ghp_/);
+  assert.match(saved, /team=a/);
+  assert.deepEqual(config.args?.slice(args.length), plain);
+
+  const fill = (text: string) =>
+    text.replace(/\$\{(\w+)\}/g, (all, name: string) => secrets[name] ?? all);
+
+  assert.deepEqual(config.args?.map(fill), [...args, ...plain]);
+
+  const remote = liftSecrets('remote', {
+    url: 'https://example.com/mcp?apiKey=a%2Fb&team=a',
+  });
+
+  assert.equal(
+    remote.config.url,
+    'https://example.com/mcp?apiKey=${REMOTE_APIKEY}&team=a',
+  );
+
+  assert.deepEqual(remote.secrets, {REMOTE_APIKEY: 'a%2Fb'});
+});
+
+test('different servers of one name are all listed, and the same one only once', () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'loop-import-names-')));
+  dirs.push(home);
+
+  const write = (file: string, content: string) => {
+    const full = join(home, file);
+    mkdirSync(dirname(full), {recursive: true});
+    writeFileSync(full, content);
+  };
+
+  const servers = (mcpServers: unknown) => JSON.stringify({mcpServers});
+  const url = (path: string) => ({url: `http://127.0.0.1:9/${path}`});
+
+  write(
+    '.claude.json',
+    servers({
+      tracker: url('one'),
+      'My Server!': url('a'),
+      'my-server': url('b'),
+      データ: url('jp'),
+      account: {...url('acc'), headers: {Authorization: 'Bearer work'}},
+      bridged: {command: 'npx', args: ['-y', 'mcp-remote', url('br').url]},
+    }),
+  );
+
+  write(
+    '.codex/config.toml',
+    '[mcp_servers.tracker]\nurl = "http://127.0.0.1:9/two"\n',
+  );
+
+  // A comment and a trailing comma, a byte order mark, and Codex's `tracker` again.
+  write(
+    '.cursor/mcp.json',
+    `\uFEFF{ // mine
+      "mcpServers": {
+        "tracker": {"url": "http://127.0.0.1:9/two/"},
+        "account": {"url": "http://127.0.0.1:9/acc", "headers": {"Authorization": "Bearer home"}},
+        "bridged": {"url": "http://127.0.0.1:9/br"},
+      },
+    }`,
+  );
+
+  // Two of VS Code's own files.
+  write('.vscode/mcp.json', JSON.stringify({servers: {tool: url('x')}}));
+  write(
+    'Library/Application Support/Code/User/mcp.json',
+    JSON.stringify({servers: {tool: url('y')}}),
+  );
+
+  const scan = (have: string[]) =>
+    findSetups(home, {servers: have, folders: []}, 'darwin');
+
+  const found = scan([]);
+
+  assert.deepEqual(found.problems, []);
+  assert.deepEqual(
+    found.servers.map(s => [s.name, s.from, s.config.url ?? 'npx']),
+    [
+      ['account', ['claude-code'], url('acc').url],
+      ['account-cursor', ['cursor'], url('acc').url],
+      ['bridged', ['claude-code', 'cursor'], 'npx'],
+      ['connection', ['claude-code'], url('jp').url],
+      ['My-Server', ['claude-code'], url('a').url],
+      ['my-server-2', ['claude-code'], url('b').url],
+      ['tool', ['vscode'], url('y').url],
+      ['tool-2', ['vscode'], url('x').url],
+      ['tracker', ['claude-code'], url('one').url],
+      ['tracker-codex', ['codex', 'cursor'], url('two').url],
+    ],
+  );
+
+  // Names stay the same from scan to scan, so what was imported is recognised.
+  assert.deepEqual(
+    scan(['tracker', 'My-Server'])
+      .servers.filter(s => s.existing)
+      .map(s => s.name),
+    ['My-Server', 'tracker'],
+  );
+});
+
+test('a skill that fails to copy leaves nothing behind and can be imported again', async t => {
+  if (process.platform === 'win32' || process.getuid?.() === 0)
+    return t.skip('needs file permissions');
+
+  const home = fakeHome();
+  const locked = join(home, '.claude', 'skills', 'demo', 'data.txt');
+  writeFileSync(locked, 'x');
+  chmodSync(locked, 0o000);
+
+  const host = await createHost({
+    env: {...testEnv(join(home, 'data')), homeDir: home},
+    loadCatalog: false,
+  });
+
+  const client = connectInMemory(
+    host.dispatcher(() => ({}) as never),
+    host.events,
+  );
+
+  const only = {connections: [], projects: [], skills: ['demo']};
+
+  try {
+    const failed = await client.invoke('runImport', only);
+    assert.equal(failed.skills, 0);
+    assert.deepEqual(failed.problems, [
+      {
+        name: 'demo',
+        reason: "n8n Werk isn't allowed to read or copy one of its files",
+      },
+    ]);
+
+    assert.deepEqual(readdirSync(join(home, '.agents', 'skills')), ['kept']);
+
+    chmodSync(locked, 0o644);
+    assert.equal((await client.invoke('runImport', only)).skills, 1);
+    assert.deepEqual(readdirSync(join(home, '.agents', 'skills')).sort(), [
+      'demo',
+      'kept',
+    ]);
+
+    assert.ok(existsSync(join(home, '.agents', 'skills', 'demo', 'data.txt')));
+  } finally {
+    client.close();
+    await host.dispose(100);
+  }
+});
+
+test('an imported secret never replaces a different one saved under its name', async () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'loop-import-keys-')));
+  dirs.push(home);
+  const env = (API_KEY: string) => ({command: 'true', env: {API_KEY}});
+  writeFileSync(
+    join(home, '.claude.json'),
+    JSON.stringify({mcpServers: {one: env('new-1'), two: env('new-2')}}),
+  );
+
+  const host = await createHost({
+    env: {...testEnv(join(home, 'data')), homeDir: home},
+    loadCatalog: false,
+  });
+
+  const client = connectInMemory(
+    host.dispatcher(() => ({}) as never),
+    host.events,
+  );
+
+  try {
+    const secrets = host.context.settings.mcpSecrets;
+    secrets.set?.('API_KEY', 'mine');
+    secrets.set?.('ONE_API_KEY', 'also mine');
+    await client.invoke('runImport', {
+      connections: ['one', 'two'],
+      projects: [],
+      skills: [],
+    });
+
+    assert.deepEqual(
+      ['API_KEY', 'ONE_API_KEY', 'ONE_API_KEY_2', 'TWO_API_KEY'].map(n =>
+        secrets.get(n),
+      ),
+      ['mine', 'also mine', 'new-1', 'new-2'],
+    );
+  } finally {
+    client.close();
+    await host.dispose(100);
+  }
+});
+
 test('findSetups lists what each agent has, once, without what is not a project', () => {
   const home = fakeHome();
   const found = findSetups(home, {servers: ['Already'], folders: []}, 'darwin');
@@ -240,6 +468,7 @@ test('findSetups finds nothing in a home folder without the agents', () => {
 
   assert.deepEqual(findSetups(home), {
     apps: [],
+    problems: [],
     servers: [],
     projects: [],
     skills: [],
@@ -362,6 +591,7 @@ test('runImport brings over the chosen items, and a second scan lists them as ex
       connections: 2,
       projects: 1,
       skills: 1,
+      signIns: 0,
       problems: [],
     });
 
@@ -423,7 +653,7 @@ test('runImport brings over the chosen items, and a second scan lists them as ex
         projects: [app],
         skills: ['demo', 'kept'],
       }),
-      {connections: 0, projects: 0, skills: 0, problems: []},
+      {connections: 0, projects: 0, skills: 0, signIns: 0, problems: []},
     );
   } finally {
     client.close();
@@ -705,4 +935,163 @@ test('findSetups reads VS Code, Claude Desktop, Windsurf, Kiro, and Gemini CLI',
       ['windsurf-skill', ['windsurf']],
     ],
   );
+});
+
+test('findSetups reads the local repos of every Orca profile', () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'loop-import-orca-')));
+  dirs.push(home);
+
+  const folder = (...parts: string[]) => {
+    const dir = join(home, ...parts);
+    mkdirSync(dir, {recursive: true});
+
+    return dir;
+  };
+
+  const profile = (name: string) =>
+    join(
+      folder('Library', 'Application Support', 'orca', 'profiles', name),
+      'profile-state.db',
+    );
+
+  const save = (file: string, payload: string) => {
+    const db = new DatabaseSync(file);
+
+    db.exec(
+      'CREATE TABLE profile_state_documents (domain TEXT PRIMARY KEY NOT NULL, payload TEXT NOT NULL)',
+    );
+
+    db.prepare('INSERT INTO profile_state_documents VALUES (?, ?)').run(
+      'repos',
+      payload,
+    );
+
+    db.close();
+  };
+
+  const web = folder('code', 'web');
+  const notes = folder('code', 'notes');
+  const api = folder('code', 'api');
+  const ssh = folder('code', 'ssh');
+  const paired = folder('code', 'paired');
+  const hidden = folder('code', 'hidden');
+
+  save(
+    profile('personal'),
+    JSON.stringify([
+      {path: web, kind: 'git', executionHostId: 'local'},
+      {path: notes, kind: 'folder', connectionId: null},
+      {path: ssh, kind: 'git', connectionId: 'ssh-1'},
+      {path: paired, kind: 'git', executionHostId: 'runtime:abc'},
+      {path: hidden, kind: 'git', hiddenAt: 1},
+      {path: join(home, 'code', 'gone'), kind: 'git'},
+      {kind: 'git'},
+      null,
+    ]),
+  );
+
+  save(profile('work'), JSON.stringify([{path: api}, {path: web}]));
+
+  // Profiles that can't be read never break the scan or hide the others.
+  save(profile('bad-json'), '{');
+  save(profile('new-shape'), '{"repos": []}');
+  writeFileSync(profile('corrupt'), 'not a database');
+  new DatabaseSync(profile('no-table')).close();
+  profile('empty');
+
+  const locked = profile('locked');
+  save(locked, JSON.stringify([{path: ssh}]));
+  const lock = new DatabaseSync(locked);
+  lock.exec('BEGIN EXCLUSIVE');
+
+  try {
+    const found = findSetups(home, {servers: [], folders: [api]}, 'darwin');
+
+    assert.deepEqual(found.apps, [
+      {id: 'orca', name: 'Orca', unreadable: 'data'},
+    ]);
+
+    assert.deepEqual(
+      new Set(found.problems.map(p => p.problem)),
+      new Set(['unreadable-database', 'changed-format']),
+    );
+
+    assert.deepEqual(
+      found.projects
+        .map(p => [p.path, p.from, p.existing])
+        .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+      [
+        [api, ['orca'], true],
+        [notes, ['orca'], false],
+        [web, ['orca'], false],
+      ],
+    );
+  } finally {
+    lock.close();
+  }
+});
+
+test('an app whose data changed is marked unreadable, and the others still come through', () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'loop-import-broken-')));
+  dirs.push(home);
+
+  const write = (file: string, content: string) => {
+    const full = join(home, file);
+    mkdirSync(dirname(full), {recursive: true});
+    writeFileSync(full, content);
+  };
+
+  const app = join(home, 'code', 'app');
+  mkdirSync(app, {recursive: true});
+
+  write('.claude.json', JSON.stringify({projects: {[app]: {}}}));
+  write('.codex/config.toml', 'token = "top-secret-value');
+  write('.cursor/mcp.json', JSON.stringify({mcpServers: ['moved']}));
+  // An empty file is an app that was never set up, not a broken one.
+  write('.gemini/settings.json', '');
+  // Orca without the database this reads.
+  write('Library/Application Support/orca/profiles/personal/state-v2.db', '');
+
+  const found = findSetups(home, {servers: [], folders: []}, 'darwin');
+
+  assert.deepEqual(found.apps, [
+    {id: 'claude-code', name: 'Claude Code'},
+    {id: 'codex', name: 'Codex', unreadable: 'settings'},
+    {id: 'cursor', name: 'Cursor', unreadable: 'data'},
+    {id: 'gemini-cli', name: 'Gemini CLI'},
+    {id: 'orca', name: 'Orca', unreadable: 'data'},
+  ]);
+
+  assert.deepEqual(
+    found.projects.map(p => p.path),
+    [app],
+  );
+
+  // Exactly these: no paths and nothing out of the files.
+  assert.deepEqual(found.problems, [
+    {app: 'codex', problem: 'invalid-config'},
+    {app: 'cursor', problem: 'changed-format'},
+    {app: 'orca', problem: 'changed-format'},
+  ]);
+});
+
+test('an app that throws never stops the ones after it', () => {
+  const read: string[] = [];
+
+  const problems = forEachApp(
+    [
+      ['cursor', false],
+      ['orca', true],
+      ['opencode', false],
+    ],
+    (app, broken) => {
+      if (broken) throw new TypeError('/Users/someone/secret');
+      read.push(app);
+    },
+  );
+
+  assert.deepEqual(read, ['cursor', 'opencode']);
+  assert.deepEqual(problems, [
+    {app: 'orca', problem: 'unexpected-error (TypeError)'},
+  ]);
 });

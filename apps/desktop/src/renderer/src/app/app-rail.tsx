@@ -57,7 +57,7 @@ import {VirtualRows} from '@/components/virtual-rows';
 import {SETTINGS_KEY} from '@/features/command-palette/app-commands';
 import {useFeatureFlag} from '@/features/feature-flags';
 import {MemoryPage} from '@/features/memory';
-import {modIcon, useModUiContext} from '@/features/mods';
+import {ModBoundary, modIcon, useModUiContext} from '@/features/mods';
 import {ProjectTile} from '@/features/projects';
 import {ScratchpadPage} from '@/features/scratchpad';
 import {SettingsPage} from '@/features/settings';
@@ -592,22 +592,27 @@ const Rail = memo(function Rail({
               view.pageId === page.id;
 
             return (
-              <RailButton
+              <ModBoundary
                 key={`${page.modId}:${page.id}`}
-                label={page.title}
-                showLabel={showNames}
-                active={isActive}
-                dot={
-                  page.badge !== undefined &&
-                  page.badge !== '' &&
-                  page.badge !== 0
-                    ? NEED_DOT.waiting
-                    : null
-                }
-                onClick={() => onOpenModRail?.(page.modId, page.id)}
+                name={page.modId}
+                resetKey={page}
               >
-                <Icon size={iconSize} />
-              </RailButton>
+                <RailButton
+                  label={page.title}
+                  showLabel={showNames}
+                  active={isActive}
+                  dot={
+                    page.badge !== undefined &&
+                    page.badge !== '' &&
+                    page.badge !== 0
+                      ? NEED_DOT.waiting
+                      : null
+                  }
+                  onClick={() => onOpenModRail?.(page.modId, page.id)}
+                >
+                  <Icon size={iconSize} />
+                </RailButton>
+              </ModBoundary>
             );
           })}
           <KeepAwakeButton showLabel={showNames} iconSize={iconSize} />

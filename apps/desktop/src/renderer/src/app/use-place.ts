@@ -2,7 +2,12 @@ import type {SessionInfo, Workspace} from '@n8n-werk/protocol/host-api/types';
 import {useEffect, useMemo} from 'react';
 
 import {useConflicts} from '@/features/conflicts';
-import {placeKey, rememberPlaceView} from '@/lib/places';
+import {
+  placeKey,
+  rememberOrchestrator,
+  rememberPlaceView,
+  usesLocalCheckout,
+} from '@/lib/places';
 
 /**
  * Where the open thread works (its worktree or Local, on this computer or in the cloud), the git jobs waiting there,
@@ -48,13 +53,10 @@ export function usePlace(
       ? (thread?.placement ?? 'local')
       : (workspace?.activePlacement ?? 'local');
 
-  const cloudThread = cloudOnly
-    ? thread?.placement === 'cloud'
-    : thread?.placement === 'cloud';
+  const cloudThread = thread?.placement === 'cloud';
 
   // A synced desktop thread viewed on a cloud-only host: its checkout only lives on the user's Mac.
-  const localOnCloud =
-    cloudOnly && Boolean(thread) && thread?.placement !== 'cloud';
+  const localOnCloud = cloudOnly && usesLocalCheckout(thread);
 
   // What the open place shows now, so going back to it from another place returns here rather than to a new thread.
   // Read from the workspace alone, whose selection changes all at once, so a thread is never noted in a stale place.
@@ -88,6 +90,9 @@ export function usePlace(
     )
       return;
 
+    if (open.orchestratorGroupId)
+      return rememberOrchestrator(open.projectId, open.id);
+
     rememberPlaceView(
       {
         projectId: open.projectId,
@@ -99,17 +104,18 @@ export function usePlace(
   }, [workspace]);
 
   // Git changes waiting in the open thread's place, and the threads there (and in any other place a job waits on).
+  const checkoutProjectId = thread?.orchestratorGroupId ? null : projectId;
   const gitJobs = useMemo(
     () =>
       (workspace?.gitJobs ?? []).filter(
         j =>
-          j.projectId === projectId &&
+          j.projectId === checkoutProjectId &&
           ((j.worktreeId === worktreeId &&
             (worktreeId !== null || j.placement === placement)) ||
             (j.also?.includes(worktreeId) &&
               (worktreeId !== null || j.placement === placement))),
       ),
-    [workspace?.gitJobs, projectId, worktreeId, placement],
+    [workspace?.gitJobs, checkoutProjectId, worktreeId, placement],
   );
 
   const gitThreads = useMemo(() => {
@@ -124,6 +130,7 @@ export function usePlace(
     return (workspace?.threads ?? []).filter(
       t =>
         t.projectId === projectId &&
+        !t.orchestratorGroupId &&
         ids.has(t.worktreeId ?? null) &&
         (t.worktreeId !== null || t.placement === placement),
     );
@@ -132,7 +139,7 @@ export function usePlace(
 
   // Another non-archived thread actively running or waiting for input in the same checkout.
   const activeOtherThread = useMemo(() => {
-    if (!projectId) return null;
+    if (!checkoutProjectId) return null;
 
     return (
       (workspace?.threads ?? []).find(
@@ -140,12 +147,13 @@ export function usePlace(
           t.id !== threadId &&
           t.archivedAt === null &&
           t.status !== 'idle' &&
-          t.projectId === projectId &&
+          !t.orchestratorGroupId &&
+          t.projectId === checkoutProjectId &&
           (t.worktreeId ?? null) === worktreeId &&
           (worktreeId !== null || t.placement === placement),
       ) ?? null
     );
-  }, [workspace?.threads, threadId, projectId, worktreeId, placement]);
+  }, [workspace?.threads, threadId, checkoutProjectId, worktreeId, placement]);
 
   // One object per checkout, so effects keyed on it run when it changes, not on every render.
   const place = useMemo(
@@ -153,7 +161,7 @@ export function usePlace(
     [projectId, worktreeId, placement],
   );
 
-  const validProjectId = project?.id ?? null;
+  const validProjectId = project ? checkoutProjectId : null;
   const conflictPlace = useMemo(
     () =>
       validProjectId && !localOnCloud

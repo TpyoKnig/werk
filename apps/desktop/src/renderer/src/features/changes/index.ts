@@ -7,7 +7,7 @@ export {
   ERROR_BANNER,
 } from './changes-page';
 export {CompareBase} from './commit-timeline';
-export {useBranchLog, useBranchPr} from './use-branch-data';
+export {useBranchComparison} from './use-branch-data';
 export {
   fileChanges,
   isDotfilePath,

@@ -1,15 +1,25 @@
 import {latestObservation} from '@n8n-werk/core';
-import type {MemoryLearned} from '@n8n-werk/protocol';
+import {
+  type MemoryLearned,
+  type MemoryScope,
+  memoryScopeKey,
+} from '@n8n-werk/protocol';
 
 import type {AppContext} from '../app-context';
 import type {Handlers} from '../dispatcher';
-import {projectMemoryScopes} from '../memory/long-term-memory';
+import {projectsEnabled} from '../issues/projects-flag';
+import {
+  groupMemoryScopes,
+  projectMemoryScopes,
+  staleGroupProposal,
+} from '../memory/long-term-memory';
 
 type MemoryHandlers = Pick<
   Handlers,
   | 'memoryFind'
   | 'memoryScopes'
   | 'memoryProposals'
+  | 'memoryProposal'
   | 'memoryApprove'
   | 'memoryReject'
   | 'memoryApply'
@@ -26,7 +36,13 @@ type MemoryHandlers = Pick<
 export function memoryHandlers(
   ctx: Pick<
     AppContext,
-    'memory' | 'dreamer' | 'memoryWatch' | 'store' | 'threads' | 'telemetry'
+    | 'memory'
+    | 'dreamer'
+    | 'memoryWatch'
+    | 'store'
+    | 'threads'
+    | 'telemetry'
+    | 'settings'
   >,
 ): MemoryHandlers {
   const {memory} = ctx;
@@ -37,7 +53,51 @@ export function memoryHandlers(
     memoryFind: query => memory.find(query),
     memoryScopes: () => memory.scopes(),
     memoryProposals: scopes => memory.proposals(scopes),
+    memoryProposal: async id => {
+      const proposal = await memory.proposal(id);
+      if (!proposal) return null;
+      const {scope, change} = proposal;
+      // Asked for what is decided too, so a card can say why one was turned down for the user.
+      const stale =
+        proposal.status === 'approved'
+          ? undefined
+          : (proposal.rejectedBecause ??
+            (proposal.status === 'pending'
+              ? staleGroupProposal(ctx.store, proposal, projectsEnabled(ctx))
+              : undefined));
+
+      const projectName =
+        scope.kind === 'group'
+          ? ctx.store
+              .project(scope.projectId)
+              ?.groups?.find(g => g.id === scope.groupId)?.name
+          : undefined;
+
+      const current =
+        change.kind === 'add'
+          ? undefined
+          : (await memory.get(change.entryId))?.text;
+
+      return {
+        proposal,
+        ...(projectName && {projectName}),
+        ...(stale && {stale}),
+        ...(current && {current}),
+      };
+    },
     memoryApprove: async (id, revised) => {
+      // A change to a named project's memory may have waited while its thread moved on, or the project was deleted.
+      const proposal = (await memory.proposals()).find(p => p.id === id);
+      const stale =
+        proposal &&
+        staleGroupProposal(ctx.store, proposal, projectsEnabled(ctx));
+
+      if (stale) {
+        await memory.reject(id, stale);
+
+        throw new Error(`Not saved: ${stale}`);
+      }
+
       const entry = await memory.approve(id, 'user', revised);
       ctx.memoryWatch.feedback(id, true, entry?.id);
       ctx.telemetry.track('memory_proposal_responded', {decision: 'approve'});
@@ -111,6 +171,14 @@ export function memoryHandlers(
         const now = await memory.get(r.entryId);
         // Gone since, e.g. undone or merged into another: nothing left to show.
         if (!now || now.status !== 'active') continue;
+        const {scope} = r.after;
+        const projectName =
+          scope.kind === 'group'
+            ? ctx.store
+                .project(scope.projectId)
+                ?.groups?.find(g => g.id === scope.groupId)?.name
+            : undefined;
+
         learned.push({
           entryId: r.entryId,
           version: r.version,
@@ -121,6 +189,7 @@ export function memoryHandlers(
           background: /\(memory watch: /.test(r.reason ?? ''),
           inferred: r.after.confidence === 'inferred',
           current: now.version === r.version,
+          ...(projectName && {projectName}),
         });
       }
 
@@ -141,16 +210,56 @@ export function memoryHandlers(
         decision: 'not_relevant',
       });
     },
-    memoryCleanup: async projectId => {
+    memoryCleanup: async (projectId, groupId) => {
+      const stored = await memory.scopes();
+      const count = (scope: MemoryScope) =>
+        stored.find(x => memoryScopeKey(x.scope) === memoryScopeKey(scope))
+          ?.count ?? 0;
+
+      // The workspace's named projects that have a memory to tidy.
+      const groups = groupMemoryScopes(
+        ctx.store,
+        projectId,
+        projectsEnabled(ctx),
+      );
+
+      // Asked for from one named project's Memory tab: that project's memory and nothing else, not even the
+      // check of the workspace's entries against today's rules.
+      if (groupId !== undefined) {
+        const scope = groups.find(g => g.groupId === groupId);
+        if (!scope)
+          throw new Error(
+            "This project's memory can't be tidied: the project is gone, or its memory is off.",
+          );
+
+        const tidied = await ctx.dreamer.tidy([scope]);
+
+        ctx.telemetry.track('memory_updated', {
+          action: 'cleanup',
+          source: 'user',
+        });
+
+        return {
+          checked: count(scope),
+          proposed: tidied.proposed,
+          skipped: 0,
+          tidied: tidied.applied,
+        };
+      }
+
       // Filing first (topics, cues, merges, what the code no longer has), so the check that follows sees memory as
       // it will be. A run already under way, or no model to call, leaves this at nothing done.
       const s = projectMemoryScopes(ctx.store, projectId);
-      const systems = (await memory.scopes())
-        .map(x => x.scope)
-        .filter(x => x.kind === 'system');
+      const systems = stored.map(x => x.scope).filter(x => x.kind === 'system');
 
       const tidied = await ctx.dreamer
-        .tidy([{kind: 'user'}, s.project, ...s.alsoRead, ...systems])
+        .tidy([
+          {kind: 'user'},
+          s.project,
+          ...s.alsoRead,
+          ...groups.filter(g => count(g) > 0),
+          ...systems,
+        ])
         .catch(error => {
           console.warn('[memory] tidy-up failed:', error);
 

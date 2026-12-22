@@ -60,6 +60,8 @@ const ALLOWED: Record<string, string> = {
   'git/thread-git/local.ts': 'git',
   'triggers/git-commit-watch.ts':
     'git: watches local .git refs for commit triggers',
+  'issues/orchestrator-files.ts':
+    "read-only access to the user's project files and checkout metadata, not host records",
   'worktrees/place-machine.ts': 'worktrees',
   'worktrees/thread-project.ts': 'worktrees',
   'worktrees/worktree-service.ts': 'worktrees',
@@ -101,6 +103,8 @@ const ALLOWED: Record<string, string> = {
   'handlers/import-handlers.ts': "host: other apps' data, read once on import",
   'handlers/theme-handlers.ts':
     "host: the user's themes folder, which they edit by hand",
+  'handlers/keymap-handlers.ts':
+    "host: the user's keymap.json, which they edit by hand",
   'memory/memory-import.ts':
     "host: an earlier copy of the app's data, read once",
   'memory/memory-source.ts': "host: other apps' memory files, read once",

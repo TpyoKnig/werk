@@ -1,9 +1,7 @@
 import type {BotInput} from '@n8n-werk/protocol/host-api/bots';
-import type {ImportItem, ImportScan} from '@n8n-werk/protocol/host-api/imports';
 import {
   BotIcon,
   BugIcon,
-  CheckIcon,
   ChevronRightIcon,
   DownloadIcon,
   FolderOpenIcon,
@@ -13,24 +11,17 @@ import {
   Loader2Icon,
   SparklesIcon,
 } from 'lucide-react';
-import {type ReactNode, useEffect, useState} from 'react';
+import {type ReactNode, useState} from 'react';
 
-import {AppLogo} from '@/features/onboarding/import-step';
+import {Button} from '@/components/ui/button';
+import {ImportPanel} from '@/features/onboarding/import-panel';
+import type {FinishedImport} from '@/features/onboarding/import-step';
 import {host, local} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 import {moveTabFocus} from '@/lib/tab-keys';
 import {cn} from '@/lib/utils';
 
 type TabId = 'workspace' | 'import' | 'bot';
-
-function formatAppList(names: string[]): string {
-  if (names.length === 0) return '';
-  if (names.length === 1) return names[0] ?? '';
-  if (names.length === 2) return `${names[0]} and ${names[1]}`;
-  if (names.length === 3) return `${names[0]}, ${names[1]}, and ${names[2]}`;
-
-  return `${names[0]}, ${names[1]}, and ${names.length - 2} more`;
-}
 
 interface BotStarter {
   id: string;
@@ -164,128 +155,6 @@ function WorkspacePanel({
   );
 }
 
-function ImportPanel({
-  scanning,
-  projects,
-  appNames,
-  selected,
-  busy,
-  onToggleProject,
-  onToggleAll,
-  onImport,
-  onOpenFolderTab,
-}: {
-  scanning: boolean;
-  projects: ImportItem[];
-  appNames: string;
-  selected: Set<string>;
-  busy: boolean;
-  onToggleProject: (id: string) => void;
-  onToggleAll: () => void;
-  onImport: () => void;
-  onOpenFolderTab: () => void;
-}) {
-  if (scanning) {
-    return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-2 text-[13px] text-muted-soft">
-        <Loader2Icon className="size-4 animate-spin" />
-        Scanning for workspaces…
-      </div>
-    );
-  }
-
-  if (projects.length === 0) {
-    return (
-      <div className="flex flex-1 flex-col items-center justify-center text-center">
-        <div className="text-[14px] font-medium text-ink">
-          No workspaces found to import
-        </div>
-        <p className="mt-1 max-w-[300px] text-[13px] text-muted-soft">
-          We checked Cursor, VS Code, Windsurf, Claude Code, Codex, Kiro, and
-          OpenCode on this computer.
-        </p>
-        <button
-          type="button"
-          onClick={onOpenFolderTab}
-          className="mt-4 inline-flex h-8 cursor-pointer items-center rounded-lg border border-hairline bg-surface px-3 text-[12.5px] font-medium text-ink transition-colors hover:bg-floor-hover"
-        >
-          Open a folder instead
-        </button>
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex flex-1 flex-col">
-      <div className="flex items-center justify-between gap-2">
-        <div className="text-[14px] font-medium text-ink">
-          Found {projects.length}{' '}
-          {projects.length === 1 ? 'workspace' : 'workspaces'}
-          {appNames ? ` in ${appNames}` : ''}
-        </div>
-        <button
-          type="button"
-          onClick={onToggleAll}
-          className="shrink-0 cursor-pointer whitespace-nowrap text-[12px] text-muted-soft transition-colors hover:text-ink"
-        >
-          {selected.size === projects.length ? 'Clear' : 'Select all'}
-        </button>
-      </div>
-      <div className="mt-3 max-h-[220px] divide-y divide-hairline-soft overflow-y-auto border-y border-hairline-soft">
-        {projects.map(p => {
-          const on = selected.has(p.id);
-          const shortPath = p.path?.replace(/^\/Users\/[^/]+/, '~');
-
-          return (
-            <button
-              key={p.id}
-              type="button"
-              onClick={() => onToggleProject(p.id)}
-              className="flex w-full cursor-pointer items-center gap-3 py-2.5 text-left"
-            >
-              <span
-                className={cn(
-                  'flex size-4 shrink-0 items-center justify-center rounded border transition-colors',
-                  on
-                    ? 'border-ink bg-ink text-canvas'
-                    : 'border-hairline-strong bg-transparent',
-                )}
-              >
-                {on && <CheckIcon className="size-3" />}
-              </span>
-              <span className="text-[13px] font-medium text-ink">{p.name}</span>
-              <span className="min-w-0 flex-1 truncate text-[12px] text-muted-soft">
-                {shortPath}
-              </span>
-              <span className="flex shrink-0 items-center gap-1.5 text-muted-soft">
-                {p.from.map(app => (
-                  <AppLogo key={app} app={app} />
-                ))}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-      <div className="mt-4 flex items-center justify-between">
-        <span className="text-[12px] text-muted-soft">
-          Nothing in your other tools changes.
-        </span>
-        <button
-          type="button"
-          disabled={busy || selected.size === 0}
-          onClick={onImport}
-          className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg bg-ink px-4 text-[13px] font-medium text-canvas transition-opacity hover:opacity-90 disabled:opacity-40"
-        >
-          {busy && <Loader2Icon className="size-3.5 animate-spin" />}
-          {busy
-            ? 'Importing…'
-            : `Import ${selected.size} ${selected.size === 1 ? 'workspace' : 'workspaces'}`}
-        </button>
-      </div>
-    </div>
-  );
-}
-
 function BotPanel({onCreateBot}: {onCreateBot: (draft?: BotInput) => void}) {
   return (
     <div className="flex flex-1 flex-col">
@@ -344,41 +213,6 @@ export function Welcome({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [scan, setScan] = useState<ImportScan | null>(null);
-  const [scanning, setScanning] = useState(isLocal);
-  const [selected, setSelected] = useState<Set<string>>(() => new Set());
-
-  useEffect(() => {
-    const api = local();
-    if (!api) return;
-    let live = true;
-    void api
-      .scanImports()
-      .then(result => {
-        if (!live) return;
-        setScan(result);
-        const fresh = result.projects.filter(p => !p.existing);
-        setSelected(new Set(fresh.slice(0, 2).map(p => p.id)));
-      })
-      .catch(() => {
-        if (live)
-          setScan({apps: [], connections: [], projects: [], skills: []});
-      })
-      .finally(() => {
-        if (live) setScanning(false);
-      });
-
-    return () => {
-      live = false;
-    };
-  }, []);
-
-  const freshProjects = (scan?.projects ?? []).filter(p => !p.existing);
-  const projectApps = new Set(freshProjects.flatMap(p => p.from));
-  const appNames = formatAppList(
-    (scan?.apps ?? []).filter(a => projectApps.has(a.id)).map(a => a.name),
-  );
-
   const openFolder = async () => {
     setError(null);
     const api = local();
@@ -407,54 +241,18 @@ export function Welcome({
     }
   };
 
-  const toggleProject = (id: string) =>
-    setSelected(prev => {
-      const next = new Set(prev);
-      if (!next.delete(id)) next.add(id);
+  /** Starts a thread in an imported workspace, the way opening a folder does. */
+  const openImported = async ({selection, result}: FinishedImport) => {
+    if (result.projects === 0) return;
+    const ws = await host.getWorkspace();
+    const imported =
+      ws.projects.find(p =>
+        p.sources.some(
+          s => s.kind === 'folder' && selection.projects.includes(s.path),
+        ),
+      ) ?? ws.projects[0];
 
-      return next;
-    });
-
-  const toggleAll = () => {
-    if (selected.size === freshProjects.length) setSelected(new Set());
-    else setSelected(new Set(freshProjects.map(p => p.id)));
-  };
-
-  const importSelected = async () => {
-    const api = local();
-    if (!api || selected.size === 0) return;
-    setError(null);
-    setBusy(true);
-
-    try {
-      const result = await api.runImport({
-        connections: [],
-        projects: [...selected],
-        skills: [],
-      });
-
-      if (result.problems.length > 0 && result.projects === 0) {
-        setError(result.problems[0] ?? 'Import failed.');
-
-        return;
-      }
-
-      if (result.projects > 0) {
-        const ws = await host.getWorkspace();
-        const imported =
-          ws.projects.find(p =>
-            p.sources.some(s => s.kind === 'folder' && selected.has(s.path)),
-          ) ?? ws.projects[0];
-
-        if (!ws.activeProjectId && imported) {
-          await host.newThread(imported.id);
-        }
-      }
-    } catch (err) {
-      setError(ipcErrorMessage(err));
-    } finally {
-      setBusy(false);
-    }
+    if (!ws.activeProjectId && imported) await host.newThread(imported.id);
   };
 
   const tabs: {id: TabId; label: string; icon: typeof FolderOpenIcon}[] = [
@@ -463,7 +261,7 @@ export function Welcome({
       ? [
           {
             id: 'import' as const,
-            label: 'Import workspace',
+            label: 'Import from other tools',
             icon: DownloadIcon,
           },
         ]
@@ -554,15 +352,12 @@ export function Welcome({
 
             {tab === 'import' && (
               <ImportPanel
-                scanning={scanning}
-                projects={freshProjects}
-                appNames={appNames}
-                selected={selected}
-                busy={busy}
-                onToggleProject={toggleProject}
-                onToggleAll={toggleAll}
-                onImport={() => void importSelected()}
-                onOpenFolderTab={() => setTab('workspace')}
+                onImported={openImported}
+                emptyAction={
+                  <Button variant="outline" onClick={() => setTab('workspace')}>
+                    Open a folder instead
+                  </Button>
+                }
               />
             )}
 

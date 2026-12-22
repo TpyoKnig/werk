@@ -78,6 +78,7 @@ export class WorkspaceFile implements DataBackend {
         draftWorktreeId: s.draftWorktreeId,
       }),
       ...(s.draftPlacement !== undefined && {draftPlacement: s.draftPlacement}),
+      ...(s.draftGroupId && {draftGroupId: s.draftGroupId}),
       ...(s.draftParentId !== undefined && {draftParentId: s.draftParentId}),
       ...(s.overview !== undefined && {overview: s.overview}),
       ...(s.board !== undefined && {board: s.board}),
@@ -104,6 +105,7 @@ export class WorkspaceFile implements DataBackend {
       delete s.draftWorktreeId;
       delete s.draftPlacement;
       delete s.draftParentId;
+      delete s.draftGroupId;
       delete s.overview;
       delete s.board;
       Object.assign(s, rest);
@@ -154,6 +156,7 @@ export class WorkspaceFile implements DataBackend {
     let stored: StoredWorkspace = {...this.stored, version: 1, ...parsed};
     const old = stored.version < WORKSPACE_VERSION;
     if (old) stored = migrateWorkspace(stored);
+
     this.stored = stored;
     if (old) this.save();
 

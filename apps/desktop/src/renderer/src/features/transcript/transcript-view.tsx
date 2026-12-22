@@ -1,4 +1,8 @@
-import type {MemoryLearned, RecalledEntry} from '@n8n-werk/protocol';
+import {
+  type MemoryLearned,
+  memoryScopeKey,
+  type RecalledEntry,
+} from '@n8n-werk/protocol';
 import {stripHandoff} from '@n8n-werk/protocol/host-api/bots';
 import type {
   ModelPricing,
@@ -31,6 +35,7 @@ import {
 import type {ReactNode} from 'react';
 
 import {BOT_GUTTER, BOT_ROW, COLUMN_GUTTER} from '@/components/bot-row';
+import {CopyButton} from '@/components/copy-button';
 import {CostTag} from '@/components/cost-tag';
 import {ChevronRightIcon, ForkIcon, SpinnerIcon} from '@/components/icons';
 import {Markdown} from '@/components/markdown';
@@ -92,11 +97,13 @@ import {LiveProposals, liveProposalIds} from './live-proposals';
 import {McpUpdate} from './mcp-update';
 import {MemoryChip, MemoryDivider} from './memory-chips';
 import {MemoryMarks} from './memory-marks';
+import {memoryProposalsIn, projectMemorySaves} from './memory-proposals';
 import {type MemoryItem, memorySummary} from './memory-summary';
 import {learnedByTurn} from './memory-turns';
 import {PageCommentsRequestCard} from './page-comments-request';
 import {parseBoardStageMessage} from './parse-board-stage-message';
 import {PreviewErrorRequestCard} from './preview-error-request';
+import {ProjectMemoryCard, ProjectMemorySaved} from './project-memory-card';
 import {ProposalCard} from './proposal-card';
 import {QuestionCard} from './question-card';
 import {type ResolveOutcome, resolveOutcomes} from './resolve-outcomes';
@@ -1718,6 +1725,10 @@ function TurnRowBody({
   const rowRef = useRef<HTMLDivElement>(null);
   const [unmountedHeight, setUnmountedHeight] = useState<number | null>(null);
   const keepMounted = isLatest || hasLastWorked;
+  // Memory the turn proposed for its named project: cards after its last words, which don't hold the turn.
+  const proposed = useMemo(() => memoryProposalsIn(seg.items), [seg.items]);
+  // What it saved there without asking: one line, not a card.
+  const saved = useMemo(() => projectMemorySaves(learned), [learned]);
   const collapsed = !keepMounted && unmountedHeight !== null;
 
   useEffect(() => {
@@ -1784,11 +1795,17 @@ function TurnRowBody({
 
   const footerMemory = activityId ? null : memory;
 
-  const footer = ((seg.fork && (onFork || seg.at !== undefined)) ||
+  // The last visible reply (possibly partial after Stop), never text folded into the work block.
+  const reply = seg.fork
+    ? seg.items.findLast(item => item.kind === 'assistant')?.text
+    : undefined;
+
+  const footer = ((seg.fork && (reply || onFork || seg.at !== undefined)) ||
     footerMemory ||
     footerMarks) && (
     <TurnFooter
       inline={botWorked !== undefined}
+      reply={reply}
       at={seg.fork ? seg.at : undefined}
       memory={footerMemory}
       marks={footerMarks ? marks : undefined}
@@ -1881,6 +1898,12 @@ function TurnRowBody({
           />
         ),
       )}
+      {proposed.map(id => (
+        <ProjectMemoryCard key={id} proposalId={id} />
+      ))}
+      {saved.map(s => (
+        <ProjectMemorySaved key={memoryScopeKey(s.scope)} {...s} />
+      ))}
       {!botWorked &&
         footer &&
         // A bot's tucks into the space before the next message, as its "Show work" does.
@@ -3171,7 +3194,7 @@ function ContextFullNotice({text, offer}: {text: string; offer: boolean}) {
 }
 
 /**
- * Sits under a finished reply: the fork button and when the turn finished, hidden until the turn is hovered so they
+ * Sits under a finished reply: its actions and when the turn finished, hidden until the turn is hovered so they
  * don't compete with the conversation. A turn without a work block also shows its memory marks here, which stay in
  * view: seeing them is how the user knows what the agent knows about them.
  *
@@ -3179,6 +3202,7 @@ function ContextFullNotice({text, offer}: {text: string; offer: boolean}) {
  * whether or not the fork and time are there.
  */
 function TurnFooter({
+  reply,
   at,
   onFork,
   memory,
@@ -3188,6 +3212,7 @@ function TurnFooter({
 }: {
   /** Sits in another row (a bot's "Show work" line) instead of a line of its own. */
   inline?: boolean;
+  reply?: string;
   at?: number;
   onFork?: () => void;
   memory: ReturnType<typeof memorySummary>;
@@ -3198,7 +3223,7 @@ function TurnFooter({
 }) {
   // Always-visible memory states (saving or failed) sit flush left so they don't float past invisible hover-only items.
   const memoryAlwaysVisible = Boolean(memory?.pending);
-  const hasMeta = Boolean(onFork || at !== undefined);
+  const hasMeta = Boolean(reply || onFork || at !== undefined);
 
   return (
     <div
@@ -3216,6 +3241,13 @@ function TurnFooter({
         </span>
       )}
       {onFork && <ForkButton onClick={onFork} />}
+      {reply && (
+        <CopyButton
+          text={reply}
+          label="Copy as Markdown"
+          className="-my-1 text-muted-soft group-hover/turn:opacity-100 [&_svg]:size-3"
+        />
+      )}
       {at !== undefined && (
         <time
           dateTime={new Date(at).toISOString()}

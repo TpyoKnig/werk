@@ -193,6 +193,8 @@ export function threadProjectHost(
   function here() {
     const t = store.thread(threadId);
     if (!t) throw new Error('Thread not found.');
+    if (t.orchestratorGroupId)
+      throw new Error('A project orchestrator cannot move to a checkout.');
     const p = store.project(t.projectId);
     if (!p) throw new Error("This thread's workspace is gone.");
 
@@ -1203,6 +1205,7 @@ export function threadProjectHost(
           });
 
           if (sourcesChanged) {
+            void ctx.mcp?.closeProject?.(target.id);
             ctx.threads.invalidateAll?.(target.id);
             void refreshRepoIdentities(store, target.id).catch(err =>
               console.error('Repo identity refresh failed:', err),

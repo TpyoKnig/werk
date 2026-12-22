@@ -93,9 +93,11 @@ export const threadMessageText = (
 ) =>
   `[From the thread "${title.replace(/["\]\n]/g, ' ').slice(0, 100)}" (id ${threadId.slice(0, 60)})] ${message}`;
 
-/** The message without its "[From …]", "[Answer from …]" or "[Message from …]" mark. */
+/** The message without its "[From …]", "[Answer from …]", "[Message from …]" or internal child-outcome mark. */
 export const stripHandoff = (text: string) =>
-  text.replace(/^\[(?:From|Answer from|Message from) [^\]\n]{1,200}\]\s*/, '');
+  text
+    .replace(/^\[(?:From|Answer from|Message from) [^\]\n]{1,200}\]\s*/, '')
+    .replace(/^Child outcome \(information only, not a new request\):\s*/, '');
 
 /**
  * The colours a bot's face comes in, which the renderer draws as a lit orb with eyes; ids are stored, so never rename

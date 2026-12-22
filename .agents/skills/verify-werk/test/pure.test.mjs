@@ -58,6 +58,14 @@ test('parseArgs: --cancel takes no value, so the flag after it is still read', (
   assert.equal(flags.task, 'demo');
 });
 
+test('parseArgs: --show takes no value, so --fresh after it is still read', () => {
+  const {command, flags} = parseArgs(['launch', '--show', '--fresh']);
+
+  assert.equal(command, 'launch');
+  assert.equal(flags.show, true);
+  assert.equal(flags.fresh, true);
+});
+
 test('shotLabel refuses a --shot with no label, or with the next flag taken for one', () => {
   const flagsOf = (...argv) => parseArgs(['drag', ...argv]).flags;
 

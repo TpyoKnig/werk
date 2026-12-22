@@ -32,6 +32,7 @@ export const HOST_FLAG_DEFAULTS: Record<FeatureFlagId, boolean> = {
   todos: false,
   voiceControl: false,
   mods: false,
+  projects: false,
 };
 
 /** The signed-in account a host keeps its data with. */

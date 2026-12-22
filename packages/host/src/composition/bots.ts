@@ -40,7 +40,7 @@ function syncBotProjectSources(
   bot: Pick<StoredBot, 'id' | 'name' | 'projectId' | 'folders' | 'icon'>,
 ) {
   const project = store.project(bot.projectId);
-  if (!project) return;
+  if (!project) return false;
 
   const own = botFolder(env.dataDir, bot.id);
   mkdirSync(own, {recursive: true});
@@ -57,7 +57,7 @@ function syncBotProjectSources(
     folderSources.find(s => s.name === bot.id && s.path)?.id ??
     folderSources.find(s => s.name === bot.id)?.id;
 
-  store.updateProject(bot.projectId, {
+  return store.updateProject(bot.projectId, {
     name: bot.name,
     // The folders it works in, then its own; a folder it already had keeps its id.
     sources: placeSources(own, env.cloudOnly ? [] : bot.folders).map(s => {
@@ -102,11 +102,14 @@ export async function composeBots(ctx: AppContext): Promise<Bots> {
       mkdirSync(folder, {recursive: true});
       // On cloud-only hosts a bot never mounts arbitrary server folders, only its own scratch folder.
       const folders = env.cloudOnly ? [] : input.folders;
-      const project = store.createProject({
-        name,
-        sources: placeSources(folder, folders),
-        ...(input.icon && {icon: input.icon}),
-      });
+      const project = store.createProject(
+        {
+          name,
+          sources: placeSources(folder, folders),
+          ...(input.icon && {icon: input.icon}),
+        },
+        {botId: id},
+      );
 
       // Bots answer quick questions, so they start on the subagent model when there is one, not the big default.
       const model =
@@ -124,6 +127,7 @@ export async function composeBots(ctx: AppContext): Promise<Bots> {
           ...threadOwnSettings(settings, model?.id),
           policy: input.policy,
           mcpServers: input.mcpServers,
+          source: 'bot',
         },
       );
 
@@ -138,7 +142,8 @@ export async function composeBots(ctx: AppContext): Promise<Bots> {
       };
     },
     syncPlace: (bot, previous) => {
-      syncBotProjectSources(store, env, bot);
+      const sourcesChanged = syncBotProjectSources(store, env, bot);
+      if (sourcesChanged) void ctx.mcp?.closeProject?.(bot.projectId);
 
       const thread = store.thread(bot.threadId);
       const policyChanged = Boolean(
@@ -204,6 +209,7 @@ export async function composeBots(ctx: AppContext): Promise<Bots> {
         ctx.threads.liveSession(bot.threadId)?.cancel();
 
       if (store.project(bot.projectId)) {
+        void ctx.mcp?.closeProject?.(bot.projectId);
         for (const threadId of store.deleteProject(bot.projectId))
           ctx.threads.discard(threadId);
       }
@@ -307,6 +313,17 @@ export async function composeBots(ctx: AppContext): Promise<Bots> {
         : null;
     },
   });
+
+  // Backfill botId on existing bot projects so clients never mistake them for user workspaces before bots load.
+  const allBots = bots.all();
+
+  if (allBots.some(b => store.project(b.projectId)?.botId !== b.id)) {
+    store.file.batch(() => {
+      for (const bot of allBots) {
+        store.setProjectBotId(bot.projectId, bot.id);
+      }
+    });
+  }
 
   // Self-heal any bot project that accumulated duplicate folder sources or lacks a local binding for its own folder.
   if (!env.cloudOnly) {

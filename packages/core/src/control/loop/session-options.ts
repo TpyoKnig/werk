@@ -145,6 +145,16 @@ export interface SessionOptions {
    * `FIRST_RESPONSE_TIMEOUT_MS` (90s). Mostly overridden in tests.
    */
   firstResponseTimeoutMs?: number;
+  /**
+   * Max ms a stream may stay silent after output has started arriving before aborting and recovering. Defaults to
+   * `STREAM_STALL_TIMEOUT_MS` (120s); 0 disables. Mostly overridden in tests.
+   */
+  streamStallTimeoutMs?: number;
+  /**
+   * Backoff delays (ms) between automatic model retries when the provider does not send a Retry-After header.
+   * Mostly overridden in tests.
+   */
+  retryBackoffMs?: readonly number[];
   onEvent: (event: CoreEvent) => void;
   /**
    * Called each time the conversation moves on: the user's message, each model reply, each tool result. A host that

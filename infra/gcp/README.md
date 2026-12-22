@@ -17,7 +17,7 @@ Terraform configuration for deploying `apps/server` on **Cloud Run** + **Cloud S
    ```
 4. Create a **Google OAuth 2.0 Web Application** client in **APIs & Services → Credentials** in `loop-515720`:
    - Consent screen app name: `n8n Werk` (Internal to `n8n.io`)
-   - Authorized redirect URIs: `https://n8n-loop-804240560056.europe-west1.run.app/auth/google/callback` (and `https://werk.n8n.io/auth/google/callback` once custom domain DNS is mapped)
+   - Authorized redirect URIs: `https://n8n-loop-804240560056.europe-west1.run.app/auth/google/callback` (and `https://n8n-werk.app/auth/google/callback` once custom domain DNS is mapped)
 
 ## First-time bootstrap (two-phase apply)
 
@@ -48,15 +48,14 @@ terraform apply -var="deploy_server=true" -var="container_image=$IMAGE"
 
 ## Ongoing releases
 
-After Phase 2, Cloud Run image rollouts are handled directly by the release scripts without touching Terraform:
+After Phase 2, [Release](../../docs/releases.md#cloud-run) deploys Cloud Run images from tested commits on `main`. Nightly and on-demand desktop releases leave Cloud Run unchanged. The `release-cloud` environment gates production access. Use the repository root to preview or dispatch a cloud-only deployment.
 
 ```bash
-# Deploy cloud server + web to Cloud Run on loop-515720:
+pnpm release:cloud --dry-run
 pnpm release:cloud
-
-# Or full cloud + Mac release:
-pnpm release
 ```
+
+The job records the previous serving revision and digest, deploys by image digest and checks traffic, health, OAuth metadata and API compatibility. Check database compatibility before restoring a previous revision. For a combined desktop and cloud release, follow [the preparation and promotion steps](../../docs/releases.md#prepare-a-reviewed-release).
 
 `google_cloud_run_v2_service.server` ignores `image` and `annotations` drift so subsequent Terraform applies never roll back a deployed release.
 

@@ -6,13 +6,13 @@
   <p>An open-source agent workspace for work.</p>
 
   <p>
-    <a href="https://github.com/n8n-io/werk/releases/latest/download/n8n-Werk-mac.dmg">
-      <img src="docs/assets/readme-download.svg" alt="Download for Mac" height="40">
-    </a>
+    <a href="https://github.com/n8n-io/werk/releases/latest/download/n8n-Werk-mac.dmg"><img src="docs/assets/readme-download.svg" alt="Download for Mac" height="40"></a>
+    &nbsp;
+    <a href="https://github.com/n8n-io/werk/releases/latest/download/n8n-Werk-linux-x86_64.AppImage"><img src="docs/assets/readme-download-linux.svg" alt="Download for Linux" height="40"></a>
   </p>
 
   <p>
-    <sub>Apple Silicon · macOS 12 or later · Apache 2.0 · Research preview from n8n Labs</sub>
+    <sub>Apple Silicon (macOS 12+) · Linux (x86_64 AppImage) · Apache 2.0 · Research preview from n8n Labs</sub>
   </p>
 </div>
 
@@ -55,11 +55,23 @@ Step one of that journey is building n8n Werk and that's where we are.
 2. Open it and drag **n8n Werk** into Applications.
 3. Open it from Applications. n8n Werk keeps itself up to date from then on.
 
+### Linux (x86_64)
+
+1. Download the [latest Linux AppImage](https://github.com/n8n-io/werk/releases/latest/download/n8n-Werk-linux-x86_64.AppImage).
+2. Make it executable and run it:
+
+   ```sh
+   chmod +x n8n-Werk-linux-x86_64.AppImage
+   ./n8n-Werk-linux-x86_64.AppImage
+   ```
+
+3. n8n Werk keeps itself up to date from then on.
+
 ## Getting started
 
 It's very easy to get started with n8n Werk:
 
-1. [Install n8n Werk](#install) for macOS
+1. [Install n8n Werk](#install) for macOS or Linux
 2. Connect a model provider
 3. Import from existing ADEs
 4. You're good to go!

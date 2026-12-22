@@ -6,5 +6,7 @@
 .rokura
 .n8n-loop
 .git
+.context
+gha-creds-*.json
 apps/server/.env
 apps/server/.data

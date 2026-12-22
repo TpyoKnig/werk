@@ -166,3 +166,80 @@ export function setAskDraft(key: string, text: string): void {
   if (text) askDrafts.set(key, text);
   else askDrafts.delete(key);
 }
+
+export interface CommentEdits {
+  get: (id: string) => string | undefined;
+  subscribe: (listener: () => void) => () => void;
+  start: (comment: Pick<ReviewComment, 'id' | 'text'>) => void;
+  change: (id: string, text: string) => void;
+  cancel: (id: string) => void;
+  retain: (comments: Pick<ReviewComment, 'id'>[]) => void;
+}
+
+/** Edits outlive a diff editor and thread switches, but never change the pending comment until Save.
+ * Only opening and closing an editor needs to re-render the review. */
+export function createCommentEdits(refresh: () => void) {
+  const byThread = new Map<string, Map<string, string>>();
+  const listeners = new Set<() => void>();
+
+  const threadMap = (threadId: string) => {
+    let map = byThread.get(threadId);
+
+    if (!map) {
+      map = new Map();
+      byThread.set(threadId, map);
+    }
+
+    return map;
+  };
+
+  return {
+    forThread(threadId: string | null): CommentEdits {
+      return {
+        get: (id: string) =>
+          threadId ? byThread.get(threadId)?.get(id) : undefined,
+        // Only mounted editors need keystrokes, not the entire review.
+        subscribe(listener: () => void) {
+          listeners.add(listener);
+
+          return () => {
+            listeners.delete(listener);
+          };
+        },
+        start(comment: Pick<ReviewComment, 'id' | 'text'>) {
+          if (!threadId) return;
+          const edits = threadMap(threadId);
+          if (edits.has(comment.id)) return;
+          edits.set(comment.id, comment.text);
+          refresh();
+        },
+        change(id: string, text: string) {
+          if (!threadId) return;
+          const edits = byThread.get(threadId);
+          if (!edits?.has(id)) return;
+          edits.set(id, text);
+          for (const listener of listeners) listener();
+        },
+        cancel(id: string) {
+          if (!threadId) return;
+          const edits = byThread.get(threadId);
+          if (!edits?.delete(id)) return;
+          if (edits.size === 0) byThread.delete(threadId);
+          refresh();
+        },
+        retain(comments: Pick<ReviewComment, 'id'>[]) {
+          if (!threadId) return;
+          const edits = byThread.get(threadId);
+          if (!edits) return;
+          const ids = new Set(comments.map(c => c.id));
+
+          for (const id of edits.keys()) {
+            if (!ids.has(id)) edits.delete(id);
+          }
+
+          if (edits.size === 0) byThread.delete(threadId);
+        },
+      };
+    },
+  };
+}

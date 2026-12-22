@@ -481,6 +481,8 @@ export function FileView({
             onChangeDraft={review?.changeDraft}
             onCancelDraft={review?.cancelDraft}
             onAddComment={review?.addComment}
+            commentEdits={review?.commentEdits}
+            onEditComment={review?.updateComment}
             onDeleteComment={review?.removeComment}
             original={diff.original}
             modified={diff.modified}

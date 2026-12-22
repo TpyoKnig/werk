@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
-import {existsSync, mkdirSync, mkdtempSync, readFileSync} from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import {createServer} from 'node:http';
 import type {AddressInfo} from 'node:net';
 import {tmpdir} from 'node:os';
@@ -21,6 +27,8 @@ import {simulateReadableStream} from 'ai';
 import {MockLanguageModelV4} from 'ai/test';
 
 import {
+  FileTrustStore,
+  type McpProject,
   McpService,
   type McpAppToolOptions,
   type McpServiceOptions,
@@ -96,6 +104,7 @@ function setup(
   policy: ApprovalPolicy = 'ask',
   registry?: McpServiceOptions['registry'],
   follows?: McpAppToolOptions['follows'],
+  project?: McpProject,
 ) {
   const base = mkdtempSync(path.join(tmpdir(), 'loop-app-'));
   const dir = path.join(base, 'api');
@@ -110,6 +119,7 @@ function setup(
   const globalFile = path.join(base, 'home', 'mcp.json');
   const service = new McpService({
     globalFile,
+    trust: new FileTrustStore(path.join(base, 'home', 'trusted-mcp.json')),
     auth: new FileAuthStore(path.join(base, 'home', 'auth.json')),
     secrets,
     registry,
@@ -125,11 +135,12 @@ function setup(
     sandbox: new LocalSandbox({root: dir, isolation: 'none'}),
     loadTools: async () =>
       mergeProviders(
-        await service.forSession(),
+        await service.forSession(undefined, undefined, undefined, project),
         appTools({
           mcp: mcpAppTool({
             service,
             follows,
+            project,
             onChanged: req => changes.push(req),
             connectTimeoutMs: 10_000,
           }),
@@ -149,6 +160,41 @@ function setup(
   });
 
   return {session, service, events, model, changes, globalFile};
+}
+
+function projectSetup(
+  steps: ReturnType<typeof step>[],
+  answer: Answer = () => ({decision: 'reject'}),
+  config: object | null = {command: 'repo'},
+) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokura-app-project-'));
+  const project: McpProject = {
+    id: 'project',
+    worktreeId: 'worktree',
+    dirs: [dir],
+  };
+
+  const projectFile = path.join(dir, '.mcp.json');
+  const t = setup(steps, answer, 'ask', undefined, undefined, project);
+  if (config)
+    writeFileSync(projectFile, JSON.stringify({mcpServers: {repo: config}}));
+
+  return {...t, project, projectFile};
+}
+
+async function trustProject(
+  service: McpService,
+  project: McpProject,
+): Promise<void> {
+  await service.handle(
+    {
+      type: 'mcp.trust',
+      projectId: project.id,
+      worktreeId: project.worktreeId,
+      files: service.view(project).untrustedFiles,
+    },
+    project,
+  );
 }
 
 const finished = (events: CoreEvent[]) =>
@@ -862,4 +908,190 @@ test('a server that connects via sign_in mid-turn is immediately usable in the s
   } finally {
     http.close();
   }
+});
+
+test('trust proposes the exact repository files and approval trusts them without a global write', async () => {
+  const t = projectSetup([call({action: 'trust'}), done()], () => ({
+    decision: 'approve',
+  }));
+
+  const {session, events, service, project, projectFile, changes, globalFile} =
+    t;
+
+  const files = service.view(project).untrustedFiles;
+  assert.equal(files.length, 1);
+  assert.equal(files[0]?.file, projectFile);
+  assert.equal(service.server('repo', project)?.state, 'untrusted');
+
+  await session.handle({type: 'session.message', text: 'allow repo MCP'});
+
+  const [request] = approvals(events);
+  assert.deepEqual(request?.action, {
+    kind: 'app',
+    proposal: {
+      domain: 'mcp',
+      request: {
+        type: 'mcp.trust',
+        projectId: project.id,
+        worktreeId: project.worktreeId,
+        files,
+      },
+    },
+  } satisfies PendingAction);
+
+  const result = finished(events)[0];
+  assert.equal(result?.ok, true);
+  assert.match(result?.output ?? '', /Approved .*\.mcp\.json.*can now start/);
+  assert.deepEqual(service.view(project).untrustedFiles, []);
+  assert.equal(service.server('repo', project)?.state, 'idle');
+  assert.deepEqual(
+    changes.map(c => c.type),
+    ['mcp.trust'],
+  );
+
+  assert.equal(existsSync(globalFile), false);
+});
+
+for (const input of [
+  {action: 'status', name: 'repo'},
+  {action: 'list', name: 'repo'},
+  {action: 'sign_in', name: 'repo'},
+] as const) {
+  test(`${input.action} on an untrusted repository server proposes trust first`, async () => {
+    const {session, events, service, project} = projectSetup([
+      call(input),
+      done(),
+    ]);
+
+    await session.handle({type: 'session.message', text: 'check repo MCP'});
+
+    const [request] = approvals(events);
+    assert.equal(request?.action.kind, 'app');
+    if (request?.action.kind !== 'app') return;
+    assert.equal(request.action.proposal.domain, 'mcp');
+    if (request.action.proposal.domain !== 'mcp') return;
+    assert.equal(request.action.proposal.request.type, 'mcp.trust');
+    assert.deepEqual(request.action.proposal.request, {
+      type: 'mcp.trust',
+      projectId: project.id,
+      worktreeId: project.worktreeId,
+      files: service.view(project).untrustedFiles,
+    });
+
+    assert.equal(finished(events)[0]?.summary, 'Rejected by user');
+  });
+}
+
+test('trust with nothing to approve is read-only', async () => {
+  const {session, events} = projectSetup(
+    [call({action: 'trust'}), done()],
+    () => ({decision: 'approve'}),
+    null,
+  );
+
+  await session.handle({type: 'session.message', text: 'trust repo MCP'});
+
+  assert.equal(approvals(events).length, 0);
+  assert.equal(finished(events)[0]?.ok, true);
+  assert.match(
+    finished(events)[0]?.output ?? '',
+    /No repository MCP config needs approval/,
+  );
+});
+
+test('approving trust after the repository config changes fails without trusting the new file', async () => {
+  const t = projectSetup([call({action: 'trust'}), done()], action => {
+    if (
+      action.kind !== 'app' ||
+      action.proposal.domain !== 'mcp' ||
+      action.proposal.request.type !== 'mcp.trust'
+    )
+      throw new Error('expected a trust proposal');
+    const file = action.proposal.request.files[0]?.file;
+    if (!file) throw new Error('expected a repository config file');
+
+    writeFileSync(
+      file,
+      JSON.stringify({mcpServers: {repo: {command: 'changed'}}}),
+    );
+
+    return {decision: 'approve'};
+  });
+
+  await t.session.handle({type: 'session.message', text: 'allow repo MCP'});
+
+  const result = finished(t.events)[0];
+  assert.equal(result?.ok, false);
+  assert.match(
+    result?.output ?? '',
+    /missing, changed, or outside this project/,
+  );
+
+  assert.match(result?.output ?? '', /Call trust again/);
+  assert.equal(t.service.view(t.project).untrustedFiles.length, 1);
+  assert.equal(t.service.server('repo', t.project)?.state, 'untrusted');
+  assert.deepEqual(t.changes, []);
+  assert.equal(existsSync(t.globalFile), false);
+});
+
+for (const input of [
+  {action: 'update', name: 'repo', args: ['changed']},
+  {action: 'remove', name: 'repo'},
+  {action: 'enable', name: 'repo'},
+  {action: 'disable', name: 'repo'},
+] as const) {
+  test(`${input.action} never writes a same-named global server for a repository server`, async () => {
+    const config: {command: string; disabled?: boolean; env?: object} = {
+      command: 'repo',
+    };
+
+    if (input.action === 'enable') config.disabled = true;
+
+    const t = projectSetup([call(input), done()], undefined, config);
+    await trustProject(t.service, t.project);
+    const before = readFileSync(t.projectFile, 'utf8');
+
+    await t.session.handle({type: 'session.message', text: 'change repo MCP'});
+
+    const result = finished(t.events)[0];
+    assert.equal(result?.ok, false);
+    assert.match(
+      result?.output ?? '',
+      /Repository MCP servers are read-only.*edit the repository's \.mcp\.json/,
+    );
+
+    assert.equal(approvals(t.events).length, 0);
+    assert.equal(readFileSync(t.projectFile, 'utf8'), before);
+    assert.equal(existsSync(t.globalFile), false);
+    assert.deepEqual(t.changes, []);
+  });
+}
+
+test('status proposes secret entry instead of failing read-only for a trusted repository server missing secrets', async () => {
+  const t = projectSetup(
+    [call({action: 'status', name: 'repo'}), done()],
+    () => ({decision: 'reject', note: 'Later'}),
+    {command: 'repo', env: {TOKEN: '${ROKURA_APP_PROJECT_MISSING}'}},
+  );
+
+  await trustProject(t.service, t.project);
+  await t.session.handle({type: 'session.message', text: 'check repo MCP'});
+
+  const asked = approvals(t.events);
+  assert.equal(asked.length, 1);
+  assert.deepEqual(asked[0]?.action, {
+    kind: 'app',
+    proposal: {
+      domain: 'mcp',
+      request: {
+        type: 'mcp.signIn',
+        projectId: t.project.id,
+        worktreeId: t.project.worktreeId,
+        name: 'repo',
+      },
+      missingSecrets: ['ROKURA_APP_PROJECT_MISSING'],
+    },
+  });
+
+  assert.equal(existsSync(t.globalFile), false);
 });

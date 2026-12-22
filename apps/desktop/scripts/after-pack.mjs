@@ -10,8 +10,10 @@ import {createHash} from 'node:crypto';
 import {
   chmodSync,
   closeSync,
+  cpSync,
   existsSync,
   lstatSync,
+  mkdirSync,
   openSync,
   readdirSync,
   readFileSync,
@@ -236,23 +238,42 @@ export default async function afterPack(context) {
       new URL('./bubblewrap.Dockerfile', import.meta.url),
     );
 
-    execFileSync(
-      'docker',
-      [
-        'build',
-        '--platform',
-        'linux/amd64',
-        '--output',
-        'type=local,dest=' + dest,
-        '-',
-      ],
-      {
-        input: recipe,
-        stdio: ['pipe', 'inherit', 'inherit'],
-      },
-    );
+    const cacheDir = process.env.WERK_BWRAP_CACHE_DIR;
+    const cacheValid =
+      Boolean(cacheDir) &&
+      existsSync(join(cacheDir, 'bwrap')) &&
+      existsSync(join(cacheDir, 'COPYING')) &&
+      existsSync(join(cacheDir, 'Dockerfile')) &&
+      readFileSync(join(cacheDir, 'Dockerfile')).equals(recipe);
 
-    writeFileSync(join(dest, 'Dockerfile'), recipe);
+    if (cacheValid) {
+      cpSync(cacheDir, dest, {recursive: true});
+      ensureExecutable(join(dest, 'bwrap'));
+    } else {
+      execFileSync(
+        'docker',
+        [
+          'build',
+          '--platform',
+          'linux/amd64',
+          '--output',
+          'type=local,dest=' + dest,
+          '-',
+        ],
+        {
+          input: recipe,
+          stdio: ['pipe', 'inherit', 'inherit'],
+        },
+      );
+
+      writeFileSync(join(dest, 'Dockerfile'), recipe);
+
+      if (cacheDir) {
+        rmSync(cacheDir, {recursive: true, force: true});
+        mkdirSync(cacheDir, {recursive: true});
+        cpSync(dest, cacheDir, {recursive: true});
+      }
+    }
   }
 
   const unpackedModules = join(resources, 'app.asar.unpacked', 'node_modules');
@@ -307,6 +328,11 @@ export default async function afterPack(context) {
         chmodCount += 1;
       }
     }
+  }
+
+  // 4. Ensure the `werk` launcher (Resources/bin/werk, electron-builder.yml) is executable before signing.
+  if (mac && ensureExecutable(join(resources, 'bin', 'werk'))) {
+    chmodCount += 1;
   }
 
   if (chmodCount > 0) {

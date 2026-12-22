@@ -18,6 +18,7 @@ import {pathToFileURL} from 'node:url';
 import type {Attachment, ClientMsg, CoreEvent} from '@n8n-werk/protocol';
 import {
   type ModCommandContribution,
+  type ModComposerBannerContribution,
   type ModEventPayload,
   type ModFile,
   ModManifest,
@@ -29,7 +30,7 @@ import {
   type ModStatus,
   type ModStatusPillContribution,
   type ModThreadBadgeContribution,
-  type ModThreadMenuContribution,
+  type ModMenuContribution,
   type ModUiActionInput,
   type ModUiRenderInput,
   type ModUiRenderResult,
@@ -40,6 +41,17 @@ import {
 import type {ShowViewInput} from '@n8n-werk/protocol/host-api/views';
 
 import {DEFAULT_GROUP_ID, ModStore} from './mod-store';
+import {
+  cleanCommand,
+  cleanComposerBanner,
+  cleanPanel,
+  cleanRailPage,
+  cleanStatusPill,
+  cleanThreadBadge,
+  cleanMenu,
+  MOD_UI_LIMITS,
+  modUiId,
+} from './mod-ui-input';
 import type {
   BotModEvent,
   BotPromptAddition,
@@ -47,6 +59,7 @@ import type {
   HostModDefinition,
   ModBotInfo,
   ModCommandDef,
+  ModComposerBannerInput,
   ModDeliverMessage,
   ModPanelDef,
   ModProjectInfo,
@@ -55,12 +68,19 @@ import type {
   ModStatusPillInput,
   ModThreadBadgeInput,
   ModThreadInfo,
-  ModThreadMenuDef,
+  ModMenuDef,
   ModThreadOwner,
   ModWorkspaceDir,
 } from './types';
 
+/** Failures in a row of the same thing (one panel, one method, one handler) before a mod is turned off. */
 const MAX_RUNTIME_ERRORS = 3;
+const MAX_WARNINGS = 20;
+/** How long a mod gets to draw a panel or page, and to answer a click or call. */
+const RENDER_TIMEOUT_MS = 5_000;
+const ACTION_TIMEOUT_MS = 30_000;
+/** However often mods update their UI, the window hears about it at most this often. */
+const UI_PUSH_MS = 100;
 const MAX_VIEW_FILES = 12;
 const MAX_FILE_BYTES = 64 * 1024;
 const VIEWABLE_EXTS = new Set([
@@ -114,6 +134,8 @@ export interface ModManagerDeps {
     input: ModSaveAttachmentInput,
   ): Promise<Attachment>;
   workspaceDirs(threadId: string): ModWorkspaceDir[];
+  /** Shorter waits for tests. */
+  timeouts?: {renderMs?: number; actionMs?: number};
 }
 
 interface DiscoveredMod {
@@ -128,6 +150,7 @@ interface DiscoveredMod {
 }
 
 interface ActiveMod {
+  canOpenBrowserTab: boolean;
   def: HostModDefinition;
   fingerprint: string;
   threadEventHandlers: Set<
@@ -142,13 +165,28 @@ interface ActiveMod {
   panels: Map<string, ModPanelDef>;
   railPages: Map<string, ModRailPageDef>;
   commands: Map<string, ModCommandDef>;
-  threadMenus: Map<string, ModThreadMenuDef>;
+  threadMenus: Map<string, ModMenuDef>;
+  workspaceMenus: Map<string, ModMenuDef>;
+  sourceControlMenus: Map<string, ModMenuDef>;
   threadBadges: Map<string, Map<string, ModThreadBadgeInput>>;
   statusPills: Map<string, ModStatusPillInput>;
+  composerBanners: Map<string, ModComposerBannerInput>;
   starting: boolean;
-  errorCount: number;
-  lastError?: string;
+  /** Changes when the mod starts or is reloaded, so its open panels draw again. */
+  version: number;
+  /** What is failing now, by what failed; cleared once the same thing works again. */
+  failures: Map<unknown, {count: number; error: string}>;
+  /** Ends each action the mod is still running, so nobody waits on a mod that has stopped. */
+  running: Set<() => void>;
+  /** Items the mod asked to show that couldn't be, by item. */
+  warnings: Map<string, string>;
 }
+
+/** The mod didn't answer in time. What it was doing may still finish. */
+class ModTimeoutError extends Error {}
+
+/** The mod was turned off or reloaded while it was working. */
+class ModStoppedError extends Error {}
 
 function errorMessage(err: unknown): string {
   if (err instanceof Error) return err.message;
@@ -208,10 +246,11 @@ function withTimeout<T>(
   promise: Promise<T>,
   ms: number,
   label: string,
+  message = `${label} timed out after ${ms}ms.`,
 ): Promise<T> {
   return new Promise<T>((resolvePromise, rejectPromise) => {
     const timer = setTimeout(() => {
-      rejectPromise(new Error(`${label} timed out after ${ms}ms.`));
+      rejectPromise(new ModTimeoutError(message));
     }, ms);
 
     timer.unref?.();
@@ -255,7 +294,11 @@ function safeResolveEntry(folderPath: string, rel: string): string {
 /**
  * Discovers, persists, loads, isolates, and dispatches hooks to host mods.
  */
-function wrapModSlotHtml(rawHtml: string, context: ModRenderContext): string {
+function wrapModSlotHtml(
+  rawHtml: string,
+  context: ModRenderContext,
+  canOpenBrowserTab: boolean,
+): string {
   const safeCtx = JSON.stringify(context).replace(/</g, '\\u003c');
   const injected = `<style id="n8n-werk-mod-theme">html,body{margin:0;padding:0;background:var(--color-canvas,transparent);color:var(--color-ink,inherit);font-family:var(--font-sans,system-ui,sans-serif);font-size:13px;line-height:1.45;}*{box-sizing:border-box;}</style>
 <script>
@@ -296,14 +339,18 @@ function wrapModSlotHtml(rawHtml: string, context: ModRenderContext): string {
       });
     }
   });
+  function request(type, method, payload) {
+    return new Promise(function(resolve, reject) {
+      var reqId = ++seq;
+      pending.set(reqId, { resolve: resolve, reject: reject });
+      window.parent.postMessage({ __loopModNonce: NONCE, type: type, reqId: reqId, method: method, payload: payload }, '*');
+    });
+  }
   window.n8nWerkMod = {
     context: ${safeCtx},
+    ${canOpenBrowserTab ? "openBrowserTab: function(url) { return request('open-browser-tab', null, url); }," : ''}
     rpc: function(method, payload) {
-      return new Promise(function(resolve, reject) {
-        var reqId = ++seq;
-        pending.set(reqId, { resolve: resolve, reject: reject });
-        window.parent.postMessage({ __loopModNonce: NONCE, type: 'rpc', reqId: reqId, method: method, payload: payload }, '*');
-      });
+      return request('rpc', method, payload);
     },
     onEvent: function(fn) {
       listeners.add(fn);
@@ -347,6 +394,10 @@ export class ModManager {
     }
   >();
   private loadSeq = 0;
+  // From the clock, so a window that outlives the host doesn't see an old number again.
+  private uiVersion = Date.now();
+  private uiPushTimer: ReturnType<typeof setTimeout> | null = null;
+  private uiPushWaiting = false;
   private started = false;
 
   constructor(
@@ -378,6 +429,28 @@ export class ModManager {
     await Promise.allSettled(ids.map(id => this.stopMod(id)));
     await this.store.flush();
     this.deps.changed();
+    if (this.uiPushTimer) clearTimeout(this.uiPushTimer);
+    this.uiPushTimer = null;
+    this.uiPushWaiting = false;
+    this.deps.uiChanged?.();
+  }
+
+  /** Tells the window mod UI changed: at once, then at most every `UI_PUSH_MS` while updates keep coming. */
+  private pushUi(): void {
+    if (this.uiPushTimer) {
+      this.uiPushWaiting = true;
+
+      return;
+    }
+
+    this.uiPushTimer = setTimeout(() => {
+      this.uiPushTimer = null;
+      if (!this.uiPushWaiting) return;
+      this.uiPushWaiting = false;
+      this.pushUi();
+    }, UI_PUSH_MS);
+
+    this.uiPushTimer.unref?.();
     this.deps.uiChanged?.();
   }
 
@@ -387,6 +460,13 @@ export class ModManager {
 
     if (this.started) {
       await this.syncAllActive();
+
+      // A panel's HTML file isn't part of what restarts a mod, so a reload redraws them all.
+      for (const active of this.active.values()) {
+        active.version = ++this.uiVersion;
+      }
+
+      this.pushUi();
     }
 
     this.deps.changed();
@@ -423,10 +503,13 @@ export class ModManager {
       } else if (enabled && !this.store.paused) {
         status = 'active';
 
-        if (active && active.errorCount > 0) {
-          errorCount = active.errorCount;
-          error = active.lastError;
+        // The latest failure still standing, or else something it couldn't show.
+        for (const failure of active?.failures.values() ?? []) {
+          errorCount = Math.max(errorCount, failure.count);
+          error = failure.error;
         }
+
+        error ??= active?.warnings.values().next().value;
       } else {
         status = 'disabled';
       }
@@ -682,14 +765,23 @@ export class ModManager {
 
   /** Returns all UI contributions currently registered by active mods. */
   uiSnapshot(): ModUiSnapshot {
+    const browserOpenModIds: string[] = [];
     const panels: ModPanelContribution[] = [];
     const railPages: ModRailContribution[] = [];
     const commands: ModCommandContribution[] = [];
     const threadBadges: ModThreadBadgeContribution[] = [];
-    const threadMenus: ModThreadMenuContribution[] = [];
+    const threadMenus: ModMenuContribution[] = [];
+    const workspaceMenus: ModMenuContribution[] = [];
+    const sourceControlMenus: ModMenuContribution[] = [];
     const statusPills: ModStatusPillContribution[] = [];
+    const composerBanners: ModComposerBannerContribution[] = [];
 
-    for (const [modId, active] of this.active) {
+    // By id rather than by when each started, so nothing moves around when one restarts.
+    const mods = [...this.active].sort(([a], [b]) => (a < b ? -1 : 1));
+
+    for (const [modId, active] of mods) {
+      if (active.canOpenBrowserTab) browserOpenModIds.push(modId);
+
       const modName = this.discovered.get(modId)?.manifest.name ?? modId;
 
       for (const panel of active.panels.values()) {
@@ -703,6 +795,7 @@ export class ModManager {
           order: panel.order,
           mode: panel.render ? 'view' : 'html',
           when: panel.when ?? 'always',
+          version: active.version,
         });
       }
 
@@ -716,6 +809,7 @@ export class ModManager {
           badge: page.badge,
           order: page.order,
           mode: page.render ? 'view' : 'html',
+          version: active.version,
         });
       }
 
@@ -745,14 +839,20 @@ export class ModManager {
         }
       }
 
-      for (const menu of active.threadMenus.values()) {
-        threadMenus.push({
-          id: menu.id,
-          modId,
-          modName,
-          label: menu.label,
-          icon: menu.icon,
-        });
+      for (const [from, to] of [
+        [active.threadMenus, threadMenus],
+        [active.workspaceMenus, workspaceMenus],
+        [active.sourceControlMenus, sourceControlMenus],
+      ] as const) {
+        for (const menu of from.values()) {
+          to.push({
+            id: menu.id,
+            modId,
+            modName,
+            label: menu.label,
+            icon: menu.icon,
+          });
+        }
       }
 
       for (const [pillId, pill] of active.statusPills) {
@@ -769,6 +869,16 @@ export class ModManager {
           rpcPayload: pill.rpcPayload,
         });
       }
+
+      for (const [bannerId, banner] of active.composerBanners) {
+        composerBanners.push({
+          ...banner,
+          id: bannerId,
+          modId,
+          modName,
+          tone: banner.tone ?? 'neutral',
+        });
+      }
     }
 
     const byOrder = (
@@ -779,15 +889,22 @@ export class ModManager {
     panels.sort(byOrder);
     railPages.sort(byOrder);
     commands.sort((a, b) => a.title.localeCompare(b.title));
-    threadMenus.sort((a, b) => a.label.localeCompare(b.label));
+
+    for (const menu of [threadMenus, workspaceMenus, sourceControlMenus]) {
+      menu.sort((a, b) => a.label.localeCompare(b.label));
+    }
 
     return {
+      browserOpenModIds,
       panels,
       railPages,
       commands,
       threadBadges,
       threadMenus,
+      workspaceMenus,
+      sourceControlMenus,
       statusPills,
+      composerBanners,
     };
   }
 
@@ -811,99 +928,120 @@ export class ModManager {
       );
     }
 
-    const context: ModRenderContext = input.context ?? {};
+    const key = `${input.kind}:${input.slotId}`;
 
     try {
-      if (def.render) {
-        const out = (await def.render(context)) as
-          | ShowViewInput
-          | {kind: 'view'; view: ShowViewInput}
-          | {kind: 'html'; html: string};
-
-        if (out && typeof out === 'object' && 'kind' in out) {
-          if (out.kind === 'html') {
-            if (typeof out.html !== 'string') {
-              throw new Error(
-                `Mod "${input.modId}" ${input.kind} "${input.slotId}" returned an HTML result without a string html field.`,
-              );
-            }
-
-            const wrapped = wrapModSlotHtml(out.html, context);
-
-            return {
-              kind: 'html',
-              html: wrapped,
-              url: this.deps.stageHtml?.(wrapped),
-            };
-          }
-
-          if (
-            !out.view ||
-            typeof out.view !== 'object' ||
-            !('spec' in out.view)
-          ) {
-            throw new Error(
-              `Mod "${input.modId}" ${input.kind} "${input.slotId}" returned a view result without a valid view.spec.`,
-            );
-          }
-
-          return {kind: 'view', view: out.view};
-        }
-
-        if (!out || typeof out !== 'object' || !('spec' in out)) {
-          throw new Error(
-            `Mod "${input.modId}" ${input.kind} "${input.slotId}" returned an invalid render result.`,
-          );
-        }
-
-        return {kind: 'view', view: out};
-      }
-
-      if (def.renderHtml) {
-        const raw = await def.renderHtml(context);
-
-        if (typeof raw !== 'string') {
-          throw new Error(
-            `Mod "${input.modId}" ${input.kind} "${input.slotId}" renderHtml did not return a string.`,
-          );
-        }
-
-        const wrapped = wrapModSlotHtml(raw, context);
-
-        return {
-          kind: 'html',
-          html: wrapped,
-          url: this.deps.stageHtml?.(wrapped),
-        };
-      }
-
-      if (def.htmlFile) {
-        const full = safeResolveEntry(item.folderPath, def.htmlFile);
-
-        if (!existsSync(full)) {
-          throw new Error(`HTML file "${def.htmlFile}" was not found.`);
-        }
-
-        const raw = readFileSync(full, 'utf8');
-        const wrapped = wrapModSlotHtml(raw, context);
-
-        return {
-          kind: 'html',
-          html: wrapped,
-          url: this.deps.stageHtml?.(wrapped),
-        };
-      }
-
-      throw new Error(
-        `Mod "${input.modId}" ${input.kind} "${input.slotId}" defines neither render, renderHtml, nor htmlFile.`,
+      const ms = this.deps.timeouts?.renderMs ?? RENDER_TIMEOUT_MS;
+      const result = await withTimeout(
+        this.renderSlot(input, item, def, active.canOpenBrowserTab),
+        ms,
+        key,
+        `${item.manifest.name} didn't answer within ${ms / 1000} seconds.`,
       );
+
+      this.recordSuccess(input.modId, active, key);
+
+      return result;
     } catch (err) {
-      this.recordRuntimeError(input.modId, active, err);
+      this.recordRuntimeError(input.modId, active, err, key);
       throw err;
     }
   }
 
-  /** Runs a mod-registered Command Palette or thread context-menu action. */
+  private async renderSlot(
+    input: ModUiRenderInput,
+    item: DiscoveredMod,
+    def: ModPanelDef | ModRailPageDef,
+    canOpenBrowserTab: boolean,
+  ): Promise<ModUiRenderResult> {
+    const context: ModRenderContext = input.context ?? {};
+
+    if (def.render) {
+      const out = (await def.render(context)) as
+        | ShowViewInput
+        | {kind: 'view'; view: ShowViewInput}
+        | {kind: 'html'; html: string};
+
+      if (out && typeof out === 'object' && 'kind' in out) {
+        if (out.kind === 'html') {
+          if (typeof out.html !== 'string') {
+            throw new Error(
+              `Mod "${input.modId}" ${input.kind} "${input.slotId}" returned an HTML result without a string html field.`,
+            );
+          }
+
+          const wrapped = wrapModSlotHtml(out.html, context, canOpenBrowserTab);
+
+          return {
+            kind: 'html',
+            html: wrapped,
+            url: this.deps.stageHtml?.(wrapped),
+          };
+        }
+
+        if (
+          !out.view ||
+          typeof out.view !== 'object' ||
+          !('spec' in out.view)
+        ) {
+          throw new Error(
+            `Mod "${input.modId}" ${input.kind} "${input.slotId}" returned a view result without a valid view.spec.`,
+          );
+        }
+
+        return {kind: 'view', view: out.view};
+      }
+
+      if (!out || typeof out !== 'object' || !('spec' in out)) {
+        throw new Error(
+          `Mod "${input.modId}" ${input.kind} "${input.slotId}" returned an invalid render result.`,
+        );
+      }
+
+      return {kind: 'view', view: out};
+    }
+
+    if (def.renderHtml) {
+      const raw = await def.renderHtml(context);
+
+      if (typeof raw !== 'string') {
+        throw new Error(
+          `Mod "${input.modId}" ${input.kind} "${input.slotId}" renderHtml did not return a string.`,
+        );
+      }
+
+      const wrapped = wrapModSlotHtml(raw, context, canOpenBrowserTab);
+
+      return {
+        kind: 'html',
+        html: wrapped,
+        url: this.deps.stageHtml?.(wrapped),
+      };
+    }
+
+    if (def.htmlFile) {
+      const full = safeResolveEntry(item.folderPath, def.htmlFile);
+
+      if (!existsSync(full)) {
+        throw new Error(`HTML file "${def.htmlFile}" was not found.`);
+      }
+
+      const raw = readFileSync(full, 'utf8');
+      const wrapped = wrapModSlotHtml(raw, context, canOpenBrowserTab);
+
+      return {
+        kind: 'html',
+        html: wrapped,
+        url: this.deps.stageHtml?.(wrapped),
+      };
+    }
+
+    throw new Error(
+      `Mod "${input.modId}" ${input.kind} "${input.slotId}" defines neither render, renderHtml, nor htmlFile.`,
+    );
+  }
+
+  /** Runs a mod's command or menu item. */
   async runUiAction(input: ModUiActionInput): Promise<unknown> {
     const active = this.active.get(input.modId);
 
@@ -912,10 +1050,12 @@ export class ModManager {
     }
 
     const context: ModRenderContext = input.context ?? {};
-    const target =
-      input.kind === 'command'
-        ? active.commands.get(input.itemId)
-        : active.threadMenus.get(input.itemId);
+    const target = {
+      command: active.commands,
+      'thread-menu': active.threadMenus,
+      'workspace-menu': active.workspaceMenus,
+      'source-control-menu': active.sourceControlMenus,
+    }[input.kind].get(input.itemId);
 
     if (!target) {
       throw new Error(
@@ -923,11 +1063,56 @@ export class ModManager {
       );
     }
 
+    return this.answer(
+      input.modId,
+      active,
+      `${input.kind}:${input.itemId}`,
+      () => target.run(context),
+    );
+  }
+
+  /** Runs something the user or an agent asked a mod for, without waiting on it forever. */
+  private async answer(
+    modId: string,
+    active: ActiveMod,
+    key: string,
+    run: () => unknown,
+  ): Promise<unknown> {
+    const name = this.discovered.get(modId)?.manifest.name ?? modId;
+    const ms = this.deps.timeouts?.actionMs ?? ACTION_TIMEOUT_MS;
+
+    let end = () => {};
+
+    const stopped = new Promise<never>((_, reject) => {
+      end = () =>
+        reject(new ModStoppedError(`${name} stopped before this finished.`));
+    });
+
+    active.running.add(end);
+
     try {
-      return await target.run(context);
+      const result = await withTimeout(
+        Promise.race([(async () => run())(), stopped]),
+        ms,
+        key,
+        `${name} didn't answer within ${ms / 1000} seconds. It may still be running.`,
+      );
+
+      this.recordSuccess(modId, active, key);
+
+      return result;
     } catch (err) {
-      this.recordRuntimeError(input.modId, active, err);
+      // A slow action isn't a broken one: counting it could turn a mod off in the middle of its work.
+      if (
+        !(err instanceof ModTimeoutError) &&
+        !(err instanceof ModStoppedError)
+      ) {
+        this.recordRuntimeError(modId, active, err, key);
+      }
+
       throw err;
+    } finally {
+      active.running.delete(end);
     }
   }
 
@@ -945,12 +1130,7 @@ export class ModManager {
       throw new Error(`Mod "${modId}" has no RPC method "${method}".`);
     }
 
-    try {
-      return await handler(payload);
-    } catch (err) {
-      this.recordRuntimeError(modId, active, err);
-      throw err;
-    }
+    return this.answer(modId, active, `rpc:${method}`, () => handler(payload));
   }
 
   /** Forwards a live thread CoreEvent to every active mod subscribed to `onThreadEvent`. */
@@ -959,7 +1139,7 @@ export class ModManager {
 
     for (const [modId, active] of this.active) {
       for (const fn of active.threadEventHandlers) {
-        this.runSafe(modId, active, () => fn(threadId, event));
+        this.runSafe(modId, active, fn, () => fn(threadId, event));
       }
     }
   }
@@ -970,7 +1150,7 @@ export class ModManager {
 
     for (const [modId, active] of this.active) {
       for (const fn of active.turnFinishedHandlers) {
-        this.runSafe(modId, active, () => fn(threadId));
+        this.runSafe(modId, active, fn, () => fn(threadId));
       }
     }
   }
@@ -981,7 +1161,7 @@ export class ModManager {
 
     for (const [modId, active] of this.active) {
       for (const fn of active.botEventHandlers) {
-        this.runSafe(modId, active, () => fn(event));
+        this.runSafe(modId, active, fn, () => fn(event));
       }
     }
   }
@@ -1005,7 +1185,11 @@ export class ModManager {
       for (const fn of active.botPromptExtenders) {
         try {
           const result = fn(bot);
-          if (!result) continue;
+
+          if (!result) {
+            this.recordSuccess(modId, active, fn);
+            continue;
+          }
 
           if (typeof result === 'string') {
             if (result.trim()) sections.push(result.trim());
@@ -1013,8 +1197,10 @@ export class ModManager {
             if (result.text.trim()) sections.push(result.text.trim());
             if (result.externalChannel) hasExternalChannel = true;
           }
+
+          this.recordSuccess(modId, active, fn);
         } catch (err) {
-          this.recordRuntimeError(modId, active, err);
+          this.recordRuntimeError(modId, active, err, fn);
         }
       }
     }
@@ -1446,8 +1632,53 @@ export class ModManager {
     };
 
     const notifyUi = () => {
-      if (!active.starting) this.deps.uiChanged?.();
+      if (!active.starting) this.pushUi();
     };
+
+    const warn = (what: string, err: unknown) => {
+      const message = `Couldn't show ${what}: ${errorMessage(err)}.`;
+      if (active.warnings.get(what) === message) return;
+      if (active.warnings.size >= MAX_WARNINGS) return;
+      active.warnings.set(what, message);
+      console.warn(`[mod:${modId}] ${message}`);
+      if (!active.starting) this.deps.changed();
+    };
+
+    // Shows one item, or leaves just that item out when it isn't usable. An older one with its id goes too,
+    // so the user never looks at something the mod meant to replace.
+    const put = <T>(
+      map: Map<string, T>,
+      kind: string,
+      id: unknown,
+      clean: (id: string) => T,
+      full: (item: T, id: string) => string | null,
+    ): (() => void) => {
+      const what = `${kind}${typeof id === 'string' ? ` "${id.slice(0, 80)}"` : ''}`;
+
+      try {
+        const key = modUiId(id);
+        const value = clean(key);
+        const problem = map.has(key) ? null : full(value, key);
+        if (problem) throw new Error(problem);
+        map.set(key, value);
+        active.warnings.delete(what);
+        notifyUi();
+
+        return () => {
+          if (map.get(key) !== value) return;
+          map.delete(key);
+          notifyUi();
+        };
+      } catch (err) {
+        if (typeof id === 'string' && map.delete(id)) notifyUi();
+        warn(what, err);
+
+        return () => {};
+      }
+    };
+
+    const atMost = (map: Map<string, unknown>, max: number) => () =>
+      map.size >= max ? `a mod can have ${max} at most` : null;
 
     return {
       modId,
@@ -1558,81 +1789,169 @@ export class ModManager {
       },
       emit: (event, data) => {
         if (this.active.get(modId) !== active) return;
+
+        try {
+          // Checked here because data the window can't receive would fail far from the mod that sent it.
+          structuredClone(data);
+        } catch {
+          warn(
+            `event "${String(event).slice(0, 80)}"`,
+            'its data must be plain data',
+          );
+
+          return;
+        }
+
         this.deps.emitEvent?.({modId, event, data});
       },
       ui: {
         registerPanel: def => {
           requirePerm('ui.slots');
-          active.panels.set(def.id, def);
-          notifyUi();
 
-          return () => {
-            if (active.panels.get(def.id) === def) {
-              active.panels.delete(def.id);
-              notifyUi();
-            }
-          };
+          return put(
+            active.panels,
+            'panel',
+            def?.id,
+            () => cleanPanel(def),
+            atMost(active.panels, MOD_UI_LIMITS.panels),
+          );
         },
         registerRailPage: def => {
           requirePerm('ui.slots');
-          active.railPages.set(def.id, def);
-          notifyUi();
 
-          return () => {
-            if (active.railPages.get(def.id) === def) {
-              active.railPages.delete(def.id);
-              notifyUi();
-            }
-          };
+          return put(
+            active.railPages,
+            'page',
+            def?.id,
+            () => cleanRailPage(def),
+            atMost(active.railPages, MOD_UI_LIMITS.railPages),
+          );
         },
         registerCommand: def => {
           requirePerm('ui.slots');
-          active.commands.set(def.id, def);
-          notifyUi();
 
-          return () => {
-            if (active.commands.get(def.id) === def) {
-              active.commands.delete(def.id);
-              notifyUi();
-            }
-          };
+          return put(
+            active.commands,
+            'command',
+            def?.id,
+            () => cleanCommand(def),
+            atMost(active.commands, MOD_UI_LIMITS.commands),
+          );
         },
         registerThreadMenu: def => {
           requirePerm('ui.slots');
-          active.threadMenus.set(def.id, def);
-          notifyUi();
 
-          return () => {
-            if (active.threadMenus.get(def.id) === def) {
-              active.threadMenus.delete(def.id);
-              notifyUi();
-            }
-          };
+          return put(
+            active.threadMenus,
+            'menu item',
+            def?.id,
+            () => cleanMenu(def),
+            atMost(active.threadMenus, MOD_UI_LIMITS.menuItems),
+          );
+        },
+        registerWorkspaceMenu: def => {
+          requirePerm('ui.slots');
+
+          return put(
+            active.workspaceMenus,
+            'workspace menu item',
+            def?.id,
+            () => cleanMenu(def),
+            atMost(active.workspaceMenus, MOD_UI_LIMITS.menuItems),
+          );
+        },
+        registerSourceControlMenu: def => {
+          requirePerm('ui.slots');
+
+          return put(
+            active.sourceControlMenus,
+            'Source Control menu item',
+            def?.id,
+            () => cleanMenu(def),
+            atMost(active.sourceControlMenus, MOD_UI_LIMITS.menuItems),
+          );
         },
         setThreadBadge: (threadId, badge) => {
           requirePerm('ui.slots');
 
           if (badge === null) {
-            active.threadBadges.delete(threadId);
-          } else {
-            const badgeId = badge.id ?? `${modId}:${threadId}`;
-            let byId = active.threadBadges.get(threadId);
+            if (active.threadBadges.delete(threadId)) notifyUi();
 
-            if (!byId) {
-              byId = new Map();
-              active.threadBadges.set(threadId, byId);
-            }
-
-            byId.set(badgeId, badge);
+            return;
           }
 
-          notifyUi();
+          const byId = active.threadBadges.get(threadId) ?? new Map();
+          put(
+            byId,
+            'thread badge',
+            badge?.id ?? 'default',
+            () => cleanThreadBadge(badge),
+            () => {
+              if (typeof threadId !== 'string') return 'no thread was given';
+
+              if (byId.size >= MOD_UI_LIMITS.badgesPerThread) {
+                return `a thread can have ${MOD_UI_LIMITS.badgesPerThread} at most`;
+              }
+
+              return !active.threadBadges.has(threadId) &&
+                active.threadBadges.size >= MOD_UI_LIMITS.badgedThreads
+                ? `a mod can mark ${MOD_UI_LIMITS.badgedThreads} threads at most`
+                : null;
+            },
+          );
+
+          if (byId.size > 0) active.threadBadges.set(threadId, byId);
+          else active.threadBadges.delete(threadId);
         },
         setStatusPill: (id, pill) => {
           requirePerm('ui.slots');
-          if (pill === null) active.statusPills.delete(id);
-          else active.statusPills.set(id, pill);
-          notifyUi();
+
+          if (pill === null) {
+            if (active.statusPills.delete(id)) notifyUi();
+
+            return;
+          }
+
+          const inSlot = (clean: ModStatusPillInput, own: string) =>
+            [...active.statusPills].filter(
+              ([other, p]) => other !== own && p.slot === clean.slot,
+            ).length;
+
+          put(
+            active.statusPills,
+            'status pill',
+            id,
+            own => {
+              const clean = cleanStatusPill(pill);
+
+              // Checked for an existing pill too, which can move to another slot.
+              if (inSlot(clean, own) >= MOD_UI_LIMITS.pillsPerSlot) {
+                throw new Error(
+                  `a mod can have ${MOD_UI_LIMITS.pillsPerSlot} at most in "${clean.slot}"`,
+                );
+              }
+
+              return clean;
+            },
+            () => null,
+          );
+        },
+        setComposerBanner: (id, banner) => {
+          requirePerm('ui.slots');
+
+          if (banner === null) {
+            if (active.composerBanners.delete(id)) notifyUi();
+
+            return;
+          }
+
+          put(
+            active.composerBanners,
+            'composer banner',
+            id,
+            () => cleanComposerBanner(banner),
+            atMost(active.composerBanners, MOD_UI_LIMITS.banners),
+          );
         },
       },
       workspace: {
@@ -1666,6 +1985,8 @@ export class ModManager {
       const def = await this.loadHostModule(item);
       loadedDef = def;
       const active: ActiveMod = {
+        canOpenBrowserTab:
+          item.manifest.permissions?.includes('browser.open') ?? false,
         def,
         fingerprint,
         threadEventHandlers: new Set(),
@@ -1677,10 +1998,16 @@ export class ModManager {
         railPages: new Map(),
         commands: new Map(),
         threadMenus: new Map(),
+        workspaceMenus: new Map(),
+        sourceControlMenus: new Map(),
         threadBadges: new Map(),
         statusPills: new Map(),
+        composerBanners: new Map(),
         starting: true,
-        errorCount: 0,
+        version: ++this.uiVersion,
+        failures: new Map(),
+        running: new Set(),
+        warnings: new Map(),
       };
 
       const ctx = this.createContext(item, active);
@@ -1696,7 +2023,7 @@ export class ModManager {
 
       active.starting = false;
       this.runtimeErrors.delete(item.id);
-      this.deps.uiChanged?.();
+      this.pushUi();
     } catch (err) {
       if (loadedDef?.onStop) {
         try {
@@ -1710,7 +2037,7 @@ export class ModManager {
       }
 
       this.active.delete(item.id);
-      this.deps.uiChanged?.();
+      this.pushUi();
       const msg = errorMessage(err);
       this.runtimeErrors.set(item.id, {
         error: msg,
@@ -1729,6 +2056,7 @@ export class ModManager {
     if (!active) return;
 
     this.active.delete(modId);
+    for (const end of active.running) end();
     active.threadEventHandlers.clear();
     active.turnFinishedHandlers.clear();
     active.botEventHandlers.clear();
@@ -1738,18 +2066,24 @@ export class ModManager {
       active.railPages.size > 0 ||
       active.commands.size > 0 ||
       active.threadMenus.size > 0 ||
+      active.workspaceMenus.size > 0 ||
+      active.sourceControlMenus.size > 0 ||
       active.threadBadges.size > 0 ||
-      active.statusPills.size > 0;
+      active.statusPills.size > 0 ||
+      active.composerBanners.size > 0;
 
     active.rpcHandlers.clear();
     active.panels.clear();
     active.railPages.clear();
     active.commands.clear();
     active.threadMenus.clear();
+    active.workspaceMenus.clear();
+    active.sourceControlMenus.clear();
     active.threadBadges.clear();
     active.statusPills.clear();
+    active.composerBanners.clear();
 
-    if (hadUi) this.deps.uiChanged?.();
+    if (hadUi) this.pushUi();
 
     try {
       await active.def.onStop?.();
@@ -1761,35 +2095,51 @@ export class ModManager {
   private runSafe(
     modId: string,
     active: ActiveMod,
+    handler: unknown,
     fn: () => void | Promise<void>,
   ): void {
     try {
       const out = fn();
 
       if (out && typeof (out as Promise<void>).then === 'function') {
-        void (out as Promise<void>).catch(err =>
-          this.recordRuntimeError(modId, active, err),
+        void (out as Promise<void>).then(
+          () => this.recordSuccess(modId, active, handler),
+          err => this.recordRuntimeError(modId, active, err, handler),
         );
+      } else {
+        this.recordSuccess(modId, active, handler);
       }
     } catch (err) {
-      this.recordRuntimeError(modId, active, err);
+      this.recordRuntimeError(modId, active, err, handler);
     }
+  }
+
+  /** The same thing works again, so its earlier failures no longer count against the mod. */
+  private recordSuccess(modId: string, active: ActiveMod, key: unknown): void {
+    if (!active.failures.delete(key)) return;
+    if (this.active.get(modId) === active) this.deps.changed();
   }
 
   private recordRuntimeError(
     modId: string,
     active: ActiveMod,
     err: unknown,
+    key: unknown,
   ): void {
-    const msg = errorMessage(err);
-    active.errorCount += 1;
-    active.lastError = msg;
-    console.error(`[mod:${modId}] runtime error (${active.errorCount}):`, err);
+    // Late news from a run that was stopped or reloaded says nothing about the one that replaced it.
+    if (this.active.get(modId) !== active) return;
 
-    if (active.errorCount >= MAX_RUNTIME_ERRORS) {
+    const msg = errorMessage(err);
+    const count = (active.failures.get(key)?.count ?? 0) + 1;
+    // Deleted first so the latest failure is the last one in the map.
+    active.failures.delete(key);
+    active.failures.set(key, {count, error: msg});
+    console.error(`[mod:${modId}] runtime error (${count}):`, err);
+
+    if (count >= MAX_RUNTIME_ERRORS) {
       this.runtimeErrors.set(modId, {
-        error: `Stopped working after ${active.errorCount} errors: ${msg}`,
-        count: active.errorCount,
+        error: `Stopped working after ${count} errors in a row: ${msg}`,
+        count,
         fingerprint: active.fingerprint,
         wasAutoDisabled: true,
       });

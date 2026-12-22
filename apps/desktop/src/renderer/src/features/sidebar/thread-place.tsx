@@ -7,11 +7,16 @@ import type {ReactNode} from 'react';
  * checked out. Returns null for a project without git (`localBranch` null) so Home shows only the project name.
  */
 export function threadPlace(
-  thread: Pick<ThreadSummary, 'worktreeId' | 'placement'>,
+  thread: Pick<
+    ThreadSummary,
+    'worktreeId' | 'placement' | 'orchestratorGroupId'
+  >,
   project: Project | undefined,
   localBranch: string | null,
   cloudBranch: string | null = null,
 ): {icon: ReactNode; label: string} | null {
+  if (thread.orchestratorGroupId) return null;
+
   if (thread.worktreeId) {
     const w = project?.worktrees.find(x => x.id === thread.worktreeId);
 

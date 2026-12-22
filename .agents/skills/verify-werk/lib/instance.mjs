@@ -229,7 +229,7 @@ function wipe() {
 }
 
 /** Starts the fake model and the dev build, waits for the window. Seeding is done by the caller. */
-export async function launch({fresh = false} = {}) {
+export async function launch({fresh = false, show = false} = {}) {
   const previous = readState();
 
   if (previous?.app?.pid && alive(previous.app.pid)) {
@@ -309,6 +309,9 @@ export async function launch({fresh = false} = {}) {
   env.TELEMETRY_DISABLED = '1';
   env.DO_NOT_TRACK = '1';
   env.WERK_TEST = '1';
+  // The window stays hidden unless asked for, so a test run never pops up over the user's work.
+  if (show) delete env.WERK_HIDE_WINDOW;
+  else env.WERK_HIDE_WINDOW = '1';
   env.VITE_TELEMETRY_DISABLED = '1';
 
   const log = openSync(paths.appLog, 'w');

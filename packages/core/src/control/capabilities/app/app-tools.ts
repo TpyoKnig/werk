@@ -51,6 +51,8 @@ export interface AppToolsOptions {
   mods?: Tool;
   /** A bot's conversation: the threads it starts are its tasks, which report back to it. */
   threadsReportBack?: boolean;
+  /** Whether workspace projects are on; the agent hears nothing of them when absent or false. */
+  projects?: boolean;
   /** Which of these changes the user lets run without a card; each asks when absent or false. */
   autoApprove?: {worktree?: () => boolean; threads?: () => boolean};
 }
@@ -69,6 +71,7 @@ export function appTools(opts: AppToolsOptions): ToolProvider {
       ...(opts.autoApprove?.worktree && {
         autoApprove: opts.autoApprove.worktree,
       }),
+      ...(opts.projects && {projects: true}),
     });
   if (opts.project) deferred[APP_TOOLS.project] = projectAppTool(opts.project);
   if (opts.threads)
@@ -80,6 +83,7 @@ export function appTools(opts: AppToolsOptions): ToolProvider {
       ...(opts.autoApprove?.worktree && {
         autoApproveWorktree: opts.autoApprove.worktree,
       }),
+      ...(opts.projects && {projects: true}),
     });
   if (opts.bots) deferred[APP_TOOLS.bot] = opts.bots;
   if (opts.board) deferred[APP_TOOLS.board] = opts.board;
@@ -94,8 +98,12 @@ export function appTools(opts: AppToolsOptions): ToolProvider {
     ? `${setupTools.join(' and ')} (in the tool catalog's ${WERK_NAMESPACE} namespace)`
     : '';
 
+  const projectMoves = opts.projects
+    ? ` To move a whole worktree between projects in this workspace, use ${APP_TOOLS.worktree} show then move_to_project, not switch or ${APP_TOOLS.project}. This changes project membership only.`
+    : '';
+
   const worktree = opts.worktree
-    ? `\n\nWhen work needs its own branch, e.g. a ticket, use a worktree by default unless the user asks for a different Git workflow or has a saved preference. Follow the user's current request first, then their saved preference: if either calls for working directly in the existing checkout, use git switch or git checkout there instead of creating a worktree. Check the checkout's status first and preserve uncommitted work; don't force a switch or discard changes. When using a worktree, move this thread with ${APP_TOOLS.worktree} (in the ${WERK_NAMESPACE} namespace) instead of running git worktree add yourself. Name the branch from what you know about the task. The user approves the worktree move on a card, unless they chose to allow moves without asking.`
+    ? `\n\nWhen work needs its own branch, e.g. a ticket, use a worktree by default unless the user asks for a different Git workflow or has a saved preference. Follow the user's current request first, then their saved preference: if either calls for working directly in the existing checkout, use git switch or git checkout there instead of creating a worktree. Check the checkout's status first and preserve uncommitted work; don't force a switch or discard changes. When using a worktree, move this thread with ${APP_TOOLS.worktree} (in the ${WERK_NAMESPACE} namespace) instead of running git worktree add yourself. Name the branch from what you know about the task. The user approves the worktree move on a card, unless they chose to allow moves without asking.${projectMoves}`
     : '';
 
   const threads = opts.threadsReportBack
@@ -127,7 +135,12 @@ export function appTools(opts: AppToolsOptions): ToolProvider {
           "n8n Werk's settings: this thread's model, reasoning effort, approval policy, internet access, context limit, subagent model/effort, enabled models and API keys",
         ]
       : []),
-    ...(opts.worktree ? ['moving this thread into a git worktree'] : []),
+    ...(opts.worktree
+      ? [
+          'moving this thread into a git worktree' +
+            (opts.projects ? ' or moving a worktree between projects' : ''),
+        ]
+      : []),
     ...(opts.project
       ? [
           'managing workspaces, their settings, scripts, and hooks, and moving this thread between them',

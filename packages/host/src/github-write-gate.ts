@@ -1,10 +1,11 @@
 import type {Middleware} from '@n8n-werk/core';
+import type {McpSignInClient} from '@n8n-werk/protocol';
 
 export interface GithubWriteGateDeps {
   /** Whether this thread belongs to a bot (botGate owns MCP permissions for bots). */
   isBot: () => boolean;
-  /** Whether the MCP server with this name is GitHub's, whatever the user called it. */
-  isGithub: (server: string) => boolean;
+  /** Whether the MCP server for this call is GitHub's, identified from the live connection's provider when present. */
+  isGithub: (server: string, client?: McpSignInClient) => boolean;
 }
 
 /**
@@ -20,7 +21,7 @@ export function createGithubWriteGate(deps: GithubWriteGateDeps): Middleware {
         gate?.decision !== 'allow' ||
         gate.readOnly ||
         gate.action.kind !== 'mcp' ||
-        !deps.isGithub(gate.action.server) ||
+        !deps.isGithub(gate.action.server, gate.action.client) ||
         deps.isBot()
       )
         return gate;

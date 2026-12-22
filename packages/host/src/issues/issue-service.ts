@@ -1,4 +1,5 @@
 import type {McpService} from '@n8n-werk/mcp';
+import type {InvokeArgs, InvokeResult} from '@n8n-werk/protocol/host-api/ipc';
 import type {
   BranchPr,
   IssueLinkSource,
@@ -6,6 +7,7 @@ import type {
   LinearStatus,
   Placement,
   ProjectIssues,
+  ProjectTicketPlan,
 } from '@n8n-werk/protocol/host-api/types';
 
 import type {AppContext} from '../app-context';
@@ -28,6 +30,12 @@ import {
 } from '../todos/adapters';
 import {placementOf, projectGitHubSlug} from '../worktrees/worktree-service';
 import {couldReplace, issueIdsIn, nextLink, parseIssueRef} from './issue-link';
+import {
+  orderTickets,
+  revisionJson,
+  ticketDetail,
+  type TicketDetail,
+} from './ticket-plan';
 
 /** The user's teams change rarely. */
 const TEAMS_MS = 10 * 60_000;
@@ -70,7 +78,76 @@ type IssueContext = Pick<
   'store' | 'threads' | 'mcpService' | 'todos' | 'broadcastWorkspace'
 >;
 
+type PlanContext = Pick<IssueContext, 'store' | 'mcpService' | 'todos'>;
+
+function linearReader(ctx: PlanContext) {
+  const server = () => ctx.todos?.linearServer() ?? 'linear';
+
+  /**
+   * The MCP service when the Linear server is connected, by the rule Todos uses. Asking one that's absent, signed out
+   * or failing would restart it on every poll and still get nothing.
+   */
+  function linear(): McpService | undefined {
+    const mcp = ctx.mcpService;
+    if (!mcp || mcpConnectionState(mcp, server()) !== 'connected')
+      return undefined;
+
+    return mcp;
+  }
+
+  async function call(
+    mcp: McpService,
+    tool: string,
+    args: Record<string, unknown>,
+  ): Promise<unknown> {
+    const res = await mcp.callToolRaw(server(), tool, args);
+    // Cached background reads catch failures in Expiring; interactive group reads surface them.
+    if (res.needsAuth)
+      throw new Error('Sign in to Linear to load issues and projects.');
+    if (!res.ok)
+      throw new Error(
+        `Linear ${tool} failed: ${res.error || 'Check your connection.'}`,
+      );
+    const parsed = parseJsonLoose(res.text, res.structuredContent);
+    if (parsed == null)
+      throw new Error('Could not read the response from Linear.');
+
+    return parsed;
+  }
+
+  async function* projectPages(mcp: McpService, id: string) {
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+
+    do {
+      const page = await call(mcp, 'list_issues', {
+        project: id,
+        limit: 100,
+        ...(cursor && {cursor}),
+      });
+
+      const data = asRecord(page);
+      const rows = Array.isArray(page)
+        ? page
+        : (data?.issues ?? data?.nodes ?? data?.items);
+
+      if (!Array.isArray(rows)) throw new Error('Invalid Linear issue list.');
+      yield rows;
+      if (!data?.hasNextPage) break;
+      cursor = asString(data.cursor);
+      if (!cursor || seen.has(cursor))
+        throw new Error('Linear returned an invalid page cursor.');
+      seen.add(cursor);
+    } while (cursor);
+  }
+
+  return {linear, call, projectPages, server};
+}
+
 export interface IssueService {
+  groupLinearIssues(
+    ...args: InvokeArgs<'groupLinearIssues'>
+  ): Promise<InvokeResult<'groupLinearIssues'>>;
   getProjectIssues(
     projectId: string,
     placement?: Placement,
@@ -133,30 +210,7 @@ export function issueService(
   /** Candidate issue IDs in the first message of threads already read, so each is read once per run of the host. */
   const firstMessageIds = new Map<string, readonly string[]>();
 
-  const server = () => ctx.todos?.linearServer() ?? 'linear';
-
-  /**
-   * The MCP service when the Linear server is connected, by the rule Todos uses. Asking one that's absent, signed out
-   * or failing would restart it on every poll and still get nothing.
-   */
-  function linear(): McpService | undefined {
-    const mcp = ctx.mcpService;
-    if (!mcp || mcpConnectionState(mcp, server()) !== 'connected')
-      return undefined;
-
-    return mcp;
-  }
-
-  async function call(
-    mcp: McpService,
-    tool: string,
-    args: Record<string, unknown>,
-  ): Promise<unknown> {
-    const res = await mcp.callToolRaw(server(), tool, args);
-    if (!res.ok) return undefined;
-
-    return parseJsonLoose(res.text, res.structuredContent) ?? undefined;
-  }
+  const {linear, call, projectPages, server} = linearReader(ctx);
 
   /** The keys of the user's teams, like `CET`; undefined when Linear couldn't be asked. */
   const teamKeys = (mcp: McpService) =>
@@ -190,7 +244,7 @@ export function issueService(
     statuses.get(team, async () => {
       const raw = await call(mcp, 'list_issue_statuses', {team});
 
-      return raw === undefined ? undefined : parseStatuses(raw);
+      return parseStatuses(raw);
     });
 
   /** Candidate issue IDs in the thread's first message, read from its events once per run of the host. */
@@ -422,20 +476,439 @@ export function issueService(
           : {assignee: 'me', limit: 20};
 
         const raw = await call(mcp, 'list_issues', args);
-        if (raw === undefined) return undefined;
 
-        const list = Array.isArray(raw)
-          ? raw
-          : extractArray(asRecord(raw) ?? {}, ['issues', 'nodes', 'items']);
-
-        return list
-          .map(item => parseIssue(item, ''))
-          .filter((i): i is LinearIssue => Boolean(i));
+        return parseIssues(raw);
       })) ?? []
     );
   };
 
-  return {getProjectIssues, setThreadIssue, listRecentIssues};
+  const groupLinearIssues: IssueService['groupLinearIssues'] = async (
+    projectId,
+    input,
+  ) => {
+    if (!ctx.store.project(projectId)) throw new ProjectNotFoundError();
+    const mcp = linear();
+    if (!mcp)
+      throw new Error(
+        'Connect to Linear and sign in to load issues and projects.',
+      );
+
+    if (input.query !== undefined) {
+      const args = input.query ? {query: input.query, limit: 20} : {limit: 20};
+      const [tickets, projects] = await Promise.all([
+        call(mcp, 'list_issues', args),
+        call(mcp, 'list_projects', {
+          ...args,
+          fields: ['id', 'name', 'summary'],
+        }),
+      ]);
+
+      return {
+        issues: parseIssues(tickets),
+        projects: extractArray(projects, ['projects', 'nodes', 'items']).map(
+          parseProject,
+        ),
+      };
+    }
+
+    const selected = await mapLimit(
+      [...new Set(input.issueIds)],
+      CONCURRENCY,
+      async id => {
+        const ticket = parseIssue(await call(mcp, 'get_issue', {id}), id);
+        if (!ticket) throw new Error(`Could not read Linear issue ${id}.`);
+
+        return ticket;
+      },
+    );
+
+    const linked = await mapLimit(
+      [...new Set(input.linearProjectIds)],
+      CONCURRENCY,
+      async id => {
+        const project = parseProject(
+          await call(mcp, 'get_project', {query: id}),
+        );
+
+        const tickets: LinearIssue[] = [];
+        for await (const rows of projectPages(mcp, id))
+          tickets.push(...parseIssues(rows));
+
+        return {project: {...project, id}, tickets};
+      },
+    );
+    // Keep the full get_issue result when a project also lists that issue.
+
+    const all = new Map(selected.map(ticket => [ticket.id, ticket]));
+
+    for (const {tickets} of linked) {
+      for (const ticket of tickets) {
+        if (!all.has(ticket.id)) all.set(ticket.id, ticket);
+      }
+    }
+
+    return {
+      issues: [...all.values()],
+      projects: linked.map(({project, tickets}) => ({
+        ...project,
+        issueIds: [...new Set(tickets.map(t => t.id))],
+      })),
+    };
+  };
+
+  return {
+    getProjectIssues,
+    setThreadIssue,
+    listRecentIssues,
+    groupLinearIssues,
+  };
+}
+
+const MAX_PROJECTS = 8;
+const MAX_TICKETS = 50;
+const MAX_EXTERNAL_BLOCKERS = 25;
+
+export interface LinearSnapshot {
+  projects: (ProjectTicketPlan['projects'][number] & {
+    summary?: string;
+    issueIds: string[];
+  })[];
+  details: TicketDetail[];
+  extraIssues: LinearIssue[];
+  aliases: [string, string][];
+  statuses: [string, string][];
+  /** Projects whose issue listing failed: their `issueIds` are not the full list. */
+  unlisted: string[];
+  /** Linked projects whose own row could not be read, with the tickets their listing gave. */
+  unread: {id: string; issueIds: string[]}[];
+  warnings: string[];
+  complete: boolean;
+}
+
+export function snapshotComplete(snapshot: LinearSnapshot): boolean {
+  return snapshot.complete;
+}
+
+function planGroup(
+  ctx: Pick<PlanContext, 'store'>,
+  projectId: string,
+  groupId: string,
+) {
+  const workspace = ctx.store.project(projectId);
+  if (!workspace) throw new ProjectNotFoundError();
+  const group = workspace.groups?.find(g => g.id === groupId);
+  if (!group && groupId !== 'default')
+    throw new Error('Project not found in this workspace.');
+
+  return group;
+}
+
+/** Deliberately bypass background caches and thread reconciliation on launch. */
+export async function ticketPlan(
+  ctx: PlanContext,
+  projectId: string,
+  groupId: string,
+  selectedIds?: string[],
+): Promise<ProjectTicketPlan> {
+  const snapshot = await fetchLinearSnapshot(
+    ctx,
+    projectId,
+    groupId,
+    selectedIds,
+  );
+
+  return planFromSnapshot(ctx, projectId, groupId, snapshot);
+}
+
+export async function validateProjectTicket(
+  ctx: PlanContext,
+  projectId: string,
+  groupId: string,
+  id: string,
+): Promise<LinearIssue> {
+  const snapshot = await fetchLinearSnapshot(ctx, projectId, groupId, [id]);
+  const ticket = planFromSnapshot(
+    ctx,
+    projectId,
+    groupId,
+    snapshot,
+  ).tickets.find(t => t.issue.id === id);
+
+  if (!ticket)
+    throw new Error(
+      'Could not verify this ticket in Linear. Refresh and try again.',
+    );
+  if (ticket.state !== 'ready')
+    throw new Error('Ticket is not ready. ' + ticket.reason);
+
+  return ticket.issue;
+}
+
+export async function fetchLinearSnapshot(
+  ctx: PlanContext,
+  projectId: string,
+  groupId: string,
+  selectedIds?: string[],
+): Promise<LinearSnapshot> {
+  const group = planGroup(ctx, projectId, groupId);
+  const snapshot: LinearSnapshot = {
+    projects: [],
+    details: [],
+    extraIssues: [],
+    aliases: [],
+    statuses: [],
+    unlisted: [],
+    unread: [],
+    warnings: [],
+    complete: true,
+  };
+
+  if (!group?.issueIds.length && !group?.linearProjectIds.length)
+    return snapshot;
+  const {warnings} = snapshot;
+
+  // Intentional planning limits aren't a failed refresh of the Linear tab.
+  function failed(message: string) {
+    snapshot.complete = false;
+    warnings.push(message);
+  }
+
+  const {linear, call, projectPages} = linearReader(ctx);
+  const mcp = linear();
+
+  if (!mcp) {
+    failed('Connect to Linear and sign in to load this plan.');
+
+    return snapshot;
+  }
+
+  const projectIds = [...new Set(group.linearProjectIds)];
+  if (projectIds.length > MAX_PROJECTS)
+    warnings.push(
+      `Only the first ${MAX_PROJECTS} Linear projects were checked.`,
+    );
+  const linked = await mapLimit(projectIds, CONCURRENCY, async id => {
+    const project = await call(mcp, 'get_project', {query: id})
+      .then(raw => {
+        const row = asRecord(raw);
+        const description = [
+          asString(row?.summary) ?? asString(row?.goal),
+          asString(row?.description),
+        ]
+          .filter(Boolean)
+          .join('\n\n');
+
+        return {...parseProject(raw), id, ...(description && {description})};
+      })
+      .catch(() => {
+        failed(`Could not read Linear project ${id}.`);
+      });
+
+    const issues: LinearIssue[] = [];
+
+    try {
+      for await (const rows of projectPages(mcp, id)) {
+        const parsed = parseIssues(rows);
+        if (parsed.length !== rows.length)
+          failed(`Some issues in ${id} could not be read.`);
+        issues.push(...parsed);
+      }
+    } catch {
+      snapshot.unlisted.push(id);
+      failed(`Could not list issues for ${id}.`);
+    }
+
+    return {id, project, issues};
+  });
+
+  const listed = new Map(linked.flatMap(p => p.issues).map(i => [i.id, i]));
+  const direct = [...new Set(group.issueIds)];
+  const ids = [
+    ...new Set([
+      ...direct,
+      ...linked.slice(0, MAX_PROJECTS).flatMap(p => p.issues.map(i => i.id)),
+    ]),
+  ];
+
+  // Verify membership against the live lists. Fetch details only for the approved tickets and their blockers.
+  if (selectedIds) {
+    const member = (id: string) => direct.includes(id) || listed.has(id);
+    // A direct link Linear moved to another team is shown, and so selected, by its new ID.
+    const moved = new Map<string, string>();
+
+    if (!selectedIds.every(member))
+      await mapLimit(
+        direct.filter(id => !selectedIds.includes(id)),
+        CONCURRENCY,
+        async id => {
+          const now = await call(mcp, 'get_issue', {id})
+            .then(raw => parseIssue(raw, '')?.id)
+            .catch(() => undefined);
+
+          if (now && selectedIds.includes(now) && !member(now))
+            moved.set(now, id);
+        },
+      );
+
+    const members = selectedIds.flatMap(id =>
+      member(id) ? id : (moved.get(id) ?? []),
+    );
+
+    ids.splice(0, ids.length, ...members);
+  }
+
+  if (ids.length > MAX_TICKETS)
+    warnings.push(`Only the first ${MAX_TICKETS} tickets were checked.`);
+  const details = new Map<string, TicketDetail>();
+  const aliases = new Map<string, string>();
+  const statuses = new Map<string, string>();
+
+  const readIssue = async (id: string) => {
+    const raw = asRecord(
+      await call(mcp, 'get_issue', {id, includeRelations: true}),
+    );
+
+    const issue = parseIssue(raw, '');
+    if (!raw || !issue || parseIssueRef(issue.id) !== issue.id)
+      throw new Error('Invalid issue');
+    // parseIssue defaults a missing type to unstarted for display. Never infer readiness from that.
+    issue.status = issueStatus(raw, 'unknown');
+    statuses.set(id, issue.status.type);
+    statuses.set(issue.id, issue.status.type);
+
+    if (issue.status.type === 'unknown') snapshot.complete = false;
+
+    return ticketDetail(issue, raw);
+  };
+
+  // Direct links beyond the planning budget still need their own display rows.
+  const records = await mapLimit(
+    ids.slice(0, Math.max(MAX_TICKETS, direct.length)),
+    CONCURRENCY,
+    async id => {
+      try {
+        return await readIssue(id);
+      } catch {
+        failed(`Could not read details for ${id}.`);
+        const issue = listed.get(id);
+        if (!issue || parseIssueRef(issue.id) !== issue.id) return undefined;
+
+        return ticketDetail(
+          {...issue, status: {name: 'Unknown', type: 'unknown'}},
+          {},
+        );
+      }
+    },
+  );
+
+  const extra = new Map<string, LinearIssue>();
+  records.forEach((record, index) => {
+    const id = ids[index];
+    if (!record || !id) return;
+    const canonical = record.issue.id;
+    if (canonical !== id) aliases.set(id, canonical);
+    if (index < MAX_TICKETS) {
+      if (!record.blockers) snapshot.complete = false;
+      if (!details.has(canonical)) details.set(canonical, record);
+    } else if (!details.has(canonical)) extra.set(canonical, record.issue);
+  });
+
+  for (const [id, issue] of listed) {
+    if (!details.has(id) && !aliases.has(id) && !extra.has(id))
+      extra.set(id, issue);
+  }
+
+  for (const {id, project, issues} of linked) {
+    const issueIds = [...new Set(issues.map(i => aliases.get(i.id) ?? i.id))];
+
+    if (project) snapshot.projects.push({...project, issueIds});
+    else snapshot.unread.push({id, issueIds});
+  }
+
+  const external = [
+    ...new Set([...details.values()].flatMap(d => d.blockers ?? [])),
+  ].filter(id => !statuses.has(id));
+
+  if (external.length > MAX_EXTERNAL_BLOCKERS)
+    warnings.push('Too many external blockers to verify them all.');
+  await mapLimit(
+    external.slice(0, MAX_EXTERNAL_BLOCKERS),
+    CONCURRENCY,
+    async id => {
+      try {
+        await readIssue(id);
+      } catch {
+        failed(`Could not verify blocker ${id}.`);
+      }
+    },
+  );
+
+  snapshot.aliases = [...aliases];
+  snapshot.details = [...details.values()];
+  snapshot.extraIssues = [...extra.values()];
+  snapshot.statuses = [...statuses];
+
+  return snapshot;
+}
+
+export function linksFromSnapshot(
+  snapshot: LinearSnapshot,
+): InvokeResult<'groupLinearIssues'> {
+  return {
+    projects: snapshot.projects.map(
+      ({description: _description, ...project}) => project,
+    ),
+    issues: [...snapshot.details.map(d => d.issue), ...snapshot.extraIssues],
+    ...(snapshot.aliases.length > 0 && {aliases: snapshot.aliases}),
+  };
+}
+
+export function planFromSnapshot(
+  ctx: Pick<PlanContext, 'store'>,
+  projectId: string,
+  groupId: string,
+  snapshot: LinearSnapshot,
+): ProjectTicketPlan {
+  const group = planGroup(ctx, projectId, groupId);
+  if (!group) return {projects: [], tickets: [], warnings: []};
+  const {details} = snapshot;
+  const warnings = [...snapshot.warnings];
+  const projects = snapshot.projects
+    .slice(0, MAX_PROJECTS)
+    .map(({issueIds: _issueIds, ...project}) => project);
+
+  // Revalidate the exact project context the launcher will include alongside the ticket.
+  const scope = revisionJson({
+    projectId,
+    groupId,
+    name: group.name,
+    goal: group.description,
+    projects,
+  });
+
+  const tickets = orderTickets(details, new Map(snapshot.statuses), scope);
+
+  if (tickets.some(t => t.state === 'unknown'))
+    warnings.push('Some tickets have unverified status or dependencies.');
+
+  return {projects, tickets, warnings: warnings.sort()};
+}
+
+function parseProject(raw: unknown) {
+  const row = asRecord(raw);
+  const id = asString(row?.id);
+  const name = asString(row?.name);
+  if (!id || !name) throw new Error('Could not read a Linear project.');
+
+  const summary = asString(row?.summary);
+
+  return {id, name, ...(summary && {summary})};
+}
+
+function parseIssues(raw: unknown): LinearIssue[] {
+  return extractArray(raw, ['issues', 'nodes', 'items'])
+    .map(item => parseIssue(item, ''))
+    .filter((i): i is LinearIssue => Boolean(i));
 }
 
 /** The PR lookup the sidebar last made for the worktree's branch: through `gh` here, or GitHub's API for Cloud. */
@@ -487,12 +960,15 @@ export function parseIssue(raw: unknown, asked: string): LinearIssue | null {
   };
 }
 
-function issueStatus(r: Record<string, unknown>): LinearStatus {
+function issueStatus(
+  r: Record<string, unknown>,
+  fallback = 'unstarted',
+): LinearStatus {
   const state = asRecord(r.state) ?? asRecord(r.status);
 
   return {
     name: asString(state?.name) ?? asString(r.status) ?? 'Unknown',
-    type: asString(state?.type) ?? asString(r.statusType) ?? 'unstarted',
+    type: asString(state?.type) ?? asString(r.statusType) ?? fallback,
   };
 }
 

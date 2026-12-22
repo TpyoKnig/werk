@@ -1,5 +1,6 @@
 export {FollowReplyCard} from './follow-card';
 export {McpLogo} from './mcp-icons';
+export {useMcpInstallListener} from './mcp-install-store';
 export {McpPanel} from './mcp-panel';
 export {McpProposalCard} from './mcp-proposal-card';
 export {OpenMcpSettingsContext} from './open-mcp-settings';
@@ -8,3 +9,4 @@ export {serverRowActions} from './server-status';
 export {signInFileOf} from './sign-in-clients';
 export {McpIconsContext, useMcpIcons} from './use-mcp-icons';
 export {useMcpView} from './use-mcp-view';
+export {WorkspaceMcpSection} from './workspace-mcp-section';

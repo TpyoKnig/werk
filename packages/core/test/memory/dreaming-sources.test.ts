@@ -431,3 +431,145 @@ test('in the user’s own memory, filing is done directly and what changes an en
     {kind: 'update', entryId: 'b', fields: {}, status: 'stale'},
   ]);
 });
+
+// A named project's memory (a group scope): a flat list, and what the user pinned is theirs
+
+const group: MemoryScope = {kind: 'group', projectId: 'p', groupId: 'g'};
+const inGroup = (id: string, over: Partial<MemoryEntry> = {}) =>
+  entry(id, {scope: group, topic: 'project', ...over});
+
+test("a named project's memory is never filed under topics, added to or moved out of; merges and stale marks stay", async () => {
+  const entries = [
+    inGroup('a', {text: 'The launch is on the 3rd of March'}),
+    inGroup('b', {text: 'Launch date: 3 March'}),
+    inGroup('c', {text: 'The staging database is called loft'}),
+    inGroup('d', {text: 'Hex dashboards refresh nightly'}),
+    inGroup('e', {text: 'Billing moved to Stripe last year'}),
+    inGroup('f', {text: 'QA signs off on Thursdays'}),
+  ];
+
+  const t = tidy(entries, [
+    'RETOPIC c | architecture',
+    'MOVE d | system:hex',
+    'PROFILE Works in small steps and likes short answers.',
+    'ADD workflow | Always asks for a plan first | t1',
+    'MERGE a, b | releases | The launch is on 3 March',
+    'STALE e | superseded',
+    'REWRITE f | pr-process | On Thursdays QA signs off',
+  ]);
+
+  const result = await dream({
+    store: t.store,
+    scope: group,
+    model: {model: t.model},
+    runId: 'x',
+    transcript: async () => 'a conversation',
+    recentThreads: async () => ['t1'],
+  });
+
+  // Only the rewording that keeps its words is made directly, and without the topic the model named.
+  assert.deepEqual(t.applied, [
+    {
+      kind: 'update',
+      entryId: 'f',
+      fields: {text: 'On Thursdays QA signs off'},
+    },
+  ]);
+
+  // The merge and the stale mark wait for the user; nothing else was taken.
+  assert.deepEqual(t.proposed, [
+    {
+      kind: 'update',
+      entryId: 'a',
+      fields: {text: 'The launch is on 3 March'},
+    },
+    {kind: 'remove', entryId: 'b'},
+    {kind: 'update', entryId: 'e', fields: {}, status: 'stale'},
+  ]);
+
+  assert.equal(result.applied, 1);
+  assert.equal(result.proposed, 3);
+
+  // And it isn't asked to: no topics to pick from, no RETOPIC, MOVE, PROFILE or ADD in what it's told.
+  assert.match(t.asked(), /scope: group/);
+  assert.doesNotMatch(t.asked(), /topics: architecture/);
+  assert.doesNotMatch(t.asked(), /RETOPIC|MOVE <id>|PROFILE|ADD <topic>/);
+  assert.match(t.asked(), /MERGE entries that say the same thing/);
+
+  // Elsewhere the same answer still files and moves.
+  const elsewhere = parseDream(
+    'RETOPIC c | architecture\nMOVE d | system:hex',
+    entries,
+    {kind: 'project', projectId: 'p'},
+    'dream:x',
+  );
+
+  assert.equal(elsewhere.length, 3);
+  assert.deepEqual(
+    parseDream(
+      'RETOPIC c | architecture\nMOVE d | system:hex',
+      entries,
+      group,
+      'dream:x',
+    ),
+    [],
+  );
+});
+
+test("in a named project's memory, a change to what a pinned entry says waits for the user; elsewhere it is made directly", async () => {
+  const lines = [
+    'REWRITE a | project | In packages/host, run host tests with pnpm test',
+    'REWRITE b | project | In packages/core, run core tests with pnpm test',
+    'CUES a | host, tests, pnpm',
+  ];
+
+  const pair = (scope: MemoryScope) => [
+    entry('a', {
+      scope,
+      text: 'Run host tests with pnpm test in packages/host',
+      pinned: true,
+    }),
+    entry('b', {scope, text: 'Run core tests with pnpm test in packages/core'}),
+  ];
+
+  const g = tidy(pair(group), lines);
+  await dream({
+    store: g.store,
+    scope: group,
+    model: {model: g.model},
+    runId: 'x',
+  });
+
+  // The pinned entry's rewording waits; its cues (bookkeeping) and the other entry's rewording don't.
+  assert.deepEqual(
+    g.proposed.map(ch => ch.kind !== 'add' && ch.entryId),
+    ['a'],
+  );
+
+  assert.deepEqual(
+    g.applied.map(ch => [
+      ch.kind !== 'add' && ch.entryId,
+      ch.kind === 'update' && Object.keys(ch.fields).join(),
+    ]),
+    [
+      ['b', 'text'],
+      ['a', 'cues'],
+    ],
+  );
+
+  assert.match(g.asked(), /\[pinned by the user\]/);
+
+  // As before in a workspace's memory: pinned or not, a rewording that keeps the words is made directly.
+  const workspace: MemoryScope = {kind: 'project', projectId: 'p'};
+  const w = tidy(pair(workspace), lines);
+  await dream({
+    store: w.store,
+    scope: workspace,
+    model: {model: w.model},
+    runId: 'x',
+  });
+
+  assert.deepEqual(w.proposed, []);
+  assert.equal(w.applied.length, 3);
+  assert.doesNotMatch(w.asked(), /\[pinned by the user\]/);
+});

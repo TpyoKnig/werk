@@ -362,6 +362,33 @@ export async function revokeGithubSignIn(
   }
 }
 
+/**
+ * Revokes the user's Google authorization, which needs no client secret. Returns whether Google access is gone; never
+ * throws.
+ */
+export async function revokeGoogleSignIn(
+  tokens: OAuthTokens,
+): Promise<boolean> {
+  try {
+    const res = await fetch('https://oauth2.googleapis.com/revoke', {
+      method: 'POST',
+      // Revoking the refresh token ends its access tokens too.
+      body: new URLSearchParams({
+        token: tokens.refresh_token ?? tokens.access_token,
+      }),
+      signal: AbortSignal.timeout(REVOKE_TIMEOUT_MS),
+    });
+
+    if (res.ok) return true;
+    const body = (await res.json()) as {error?: string};
+
+    // Already expired or revoked.
+    return body.error === 'invalid_token';
+  } catch {
+    return false;
+  }
+}
+
 const normalizedUrl = (raw: string): string | undefined => {
   try {
     const u = new URL(raw);

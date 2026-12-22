@@ -1,0 +1,38 @@
+/**
+ * What Vim-style navigation finds on the page, and how. It reads other features' DOM rather than their state, so the
+ * attributes below are a contract: what renders a part the keyboard moves to marks it with the props here, and the
+ * navigation looks for it with the selectors here. Changing one side means changing this file.
+ */
+
+/** The chat's transcript: where normal mode puts the keyboard, and what `j` and `k` scroll. */
+export const TRANSCRIPT_TARGET = {'data-nav-region': 'transcript'} as const;
+
+/** The right or bottom panel, and the side it's on, for moving between panes by direction. */
+export const panelTarget = (dock: 'bottom' | 'right') =>
+  ({'data-nav-region': 'panel', 'data-dock': dock}) as const;
+
+/** A row of the sidebar that `j` and `k` move between. */
+export const ROW_TARGET = {'data-nav-row': true} as const;
+
+/**
+ * The selectors for those, and for the marks other features already put on the page for their own reasons: the
+ * sidebar's chrome (themes), a thread's row (archiving), a pane's content and the composer (focus).
+ */
+export const NAV = {
+  sidebar: '[data-chrome="sidebar"]',
+  transcript: '[data-nav-region="transcript"]',
+  panel: '[data-nav-region="panel"]',
+  composer: '[data-composer-input]',
+  row: '[data-nav-row]',
+  /** A thread's row in the sidebar, among the rows of other kinds (a branch, a bot). */
+  threadRow: '[data-archive-row] [data-nav-row]',
+  /** Inside a thread's row, so a row in it is a thread's. */
+  inThreadRow: '[data-archive-row]',
+  /** The row of the thread that's open. */
+  activeRow: '[data-active] [data-nav-row]',
+  active: '[data-active]',
+  paneContent: '[data-pane-content]',
+  pane: (id: string) => `[data-pane-content="${CSS.escape(id)}"]`,
+  /** A menu open over the window (`components/app-context-menu.tsx` leaves the keyboard where it was). */
+  openMenu: '[role="menu"]',
+} as const;

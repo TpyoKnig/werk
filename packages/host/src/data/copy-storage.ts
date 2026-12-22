@@ -81,6 +81,7 @@ export async function copyStorage(
   ]);
 
   for (const name of names) {
+    if (name.startsWith('linear-cache/')) continue;
     let text = await from.documents.read(name);
 
     // When copying out of Postgres (`memories` table is authoritative), export the table snapshot as `memory/memory.json`.
