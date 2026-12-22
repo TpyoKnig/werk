@@ -146,7 +146,8 @@ test('comments on the same lines of different Git comparisons keep separate draf
 test('inline edits survive reopening without changing the pending comment', async () => {
   const {createCommentEdits} = await load();
   let refreshes = 0;
-  const edits = createCommentEdits(() => refreshes++);
+  const store = createCommentEdits(() => refreshes++);
+  const edits = store.forThread('thread-1');
   const original = {id: 'a', text: 'original'};
   edits.start(original);
   edits.change('a', 'revised');
@@ -168,7 +169,7 @@ test('inline edits survive reopening without changing the pending comment', asyn
 test('mounted diff views share revisions without refreshing the whole review', async () => {
   const {createCommentEdits} = await load();
   let refreshes = 0;
-  const edits = createCommentEdits(() => refreshes++);
+  const edits = createCommentEdits(() => refreshes++).forThread('thread-1');
   edits.start({id: 'a', text: 'original'});
   const staged: (string | undefined)[] = [];
   const unstaged: (string | undefined)[] = [];
@@ -180,4 +181,24 @@ test('mounted diff views share revisions without refreshing the whole review', a
   assert.deepEqual(staged, ['revision']);
   assert.deepEqual(unstaged, ['revision', '']);
   assert.equal(refreshes, 1);
+});
+
+test('inline edits are scoped per thread so switching threads preserves unsaved text', async () => {
+  const {createCommentEdits} = await load();
+  const store = createCommentEdits(() => {});
+  const threadA = store.forThread('thread-a');
+  const threadB = store.forThread('thread-b');
+
+  threadA.start({id: 'c1', text: 'original'});
+  threadA.change('c1', 'unsaved revision');
+
+  // Switching to thread B and retaining thread B's comments leaves thread A's edits intact.
+  assert.equal(threadB.get('c1'), undefined);
+  threadB.retain([{id: 'c2'}]);
+  assert.equal(threadA.get('c1'), 'unsaved revision');
+
+  // Returning to thread A and retaining its loaded comments keeps the edit.
+  const threadAAgain = store.forThread('thread-a');
+  threadAAgain.retain([{id: 'c1'}]);
+  assert.equal(threadAAgain.get('c1'), 'unsaved revision');
 });

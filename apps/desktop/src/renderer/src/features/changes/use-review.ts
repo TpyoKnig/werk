@@ -25,6 +25,7 @@ import {telemetry} from '@/lib/telemetry';
 
 import type {ReviewComment} from './review';
 import {
+  type CommentEdits,
   type Draft,
   type ReviewDraft,
   createCommentEdits,
@@ -51,7 +52,7 @@ export interface ReviewApi {
   addComment(key: string, text: string): void;
   /** New comments in it get the time they were made, for their place in the thread's tray. */
   setComments: (comments: ReviewComment[]) => void;
-  commentEdits: ReturnType<typeof createCommentEdits>;
+  commentEdits: CommentEdits;
   updateComment: (id: string, text: string) => void;
   removeComment: (id: string) => void;
   /** Drops these comments, e.g. once they were posted, keeping any made since. */
@@ -132,8 +133,13 @@ export function useReview(
   // All mounted tabs share the same drafts. Typing stays local to the editor.
   const [, refreshDrafts] = useState(0);
 
-  const [commentEdits] = useState(() =>
+  const [commentEditStore] = useState(() =>
     createCommentEdits(() => refreshDrafts(n => n + 1)),
+  );
+
+  const commentEdits = useMemo(
+    () => commentEditStore.forThread(threadId),
+    [commentEditStore, threadId],
   );
 
   const cancelDraft = (key: string) => {
@@ -186,11 +192,13 @@ export function useReview(
   );
 
   const [asking, setAsking] = useState<Set<string>>(() => new Set());
-  const {review, setState, latest, update, flush} = useReviewStore(threadId);
+  const {review, reviewLoaded, setState, latest, update, flush} =
+    useReviewStore(threadId);
+
   // Comments may also disappear when the review is sent or cleared from the tray.
   useEffect(() => {
-    commentEdits.retain(review.comments);
-  }, [commentEdits, review.comments]);
+    if (reviewLoaded) commentEdits.retain(review.comments);
+  }, [commentEdits, reviewLoaded, review.comments]);
 
   const viewed = useMemo(() => new Set(review.viewed), [review.viewed]);
   // Hashing every diff takes tens of milliseconds in a thread that changed many files, so it's worked out only when a
@@ -546,7 +554,8 @@ function useReviewStore(threadId: string | null) {
     review: ReviewState;
   }>({threadId: null, review: EMPTY_REVIEW});
 
-  const review = state.threadId === threadId ? state.review : EMPTY_REVIEW;
+  const reviewLoaded = threadId !== null && state.threadId === threadId;
+  const review = reviewLoaded ? state.review : EMPTY_REVIEW;
   const latest = useRef(review);
   const current = useRef(threadId);
   useLayoutEffect(() => {
@@ -636,5 +645,5 @@ function useReviewStore(threadId: string | null) {
     [threadId, flush],
   );
 
-  return {threadId, review, setState, latest, update, flush};
+  return {threadId, review, reviewLoaded, setState, latest, update, flush};
 }
