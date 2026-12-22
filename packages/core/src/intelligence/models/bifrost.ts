@@ -139,6 +139,24 @@ export function bifrostModelLookup(
   catalog: Catalog,
   modelId: string,
 ): {model?: CatalogModel; lab?: string} {
+  const found = lookupModel(catalog, modelId);
+  // Route variants models.dev doesn't list (e.g. `…/claude-opus-5.6:batch`) take the base model's metadata.
+  const variant = /^(.+):([\w-]+)$/.exec(modelId);
+  if (found.model || !variant) return found;
+  const base = lookupModel(catalog, variant[1]!);
+  if (!base.model) return found;
+  const model = {...base.model, name: `${base.model.name} (${variant[2]})`};
+  // A variant has its own prices and modes, which the base model's don't describe.
+  delete model.cost;
+  delete model.fastMode;
+
+  return {model, lab: base.lab};
+}
+
+function lookupModel(
+  catalog: Catalog,
+  modelId: string,
+): {model?: CatalogModel; lab?: string} {
   const parts = modelId.split('/').filter(Boolean);
   const leaf = parts[parts.length - 1] ?? modelId;
 
@@ -173,8 +191,20 @@ export function bifrostModelLookup(
 
   // 3. Fallback search across pinned labs by trailing model segment
   for (const lab of ['anthropic', 'openai', 'google', 'openrouter']) {
-    const found = findInProvider(catalog, lab, leaf);
-    if (found)
+    const match = findInProvider(catalog, lab, leaf);
+
+    if (match) {
+      // models.dev lists Vertex's fast mode under `google-vertex`, where Claude IDs end in `@default`.
+      const vertexFast =
+        !match.fastMode && parts[0]?.toLowerCase() === 'vertex'
+          ? (
+              findInProvider(catalog, 'google-vertex', leaf) ??
+              findInProvider(catalog, 'google-vertex', `${leaf}@default`)
+            )?.fastMode
+          : undefined;
+
+      const found = vertexFast ? {...match, fastMode: vertexFast} : match;
+
       return {
         model: found,
         lab:
@@ -182,6 +212,7 @@ export function bifrostModelLookup(
           inferLab(parts, leaf) ??
           (lab === 'openrouter' ? undefined : lab),
       };
+    }
   }
 
   // 4. Infer lab from prefix or model name even if not in catalog yet

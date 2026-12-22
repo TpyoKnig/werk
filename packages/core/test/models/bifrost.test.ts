@@ -177,6 +177,52 @@ describe('Bifrost gateway helpers', () => {
     assert.equal(unknown.contextWindow, 200_000);
   });
 
+  it("gives a route variant the base model's metadata, without its prices", () => {
+    const catalog = snapshotCatalog();
+    const base = configFromBifrostModel(
+      'openrouter/anthropic/claude-opus-5.5',
+      catalog,
+    );
+
+    const batch = configFromBifrostModel(
+      'openrouter/anthropic/claude-opus-5.5:batch',
+      catalog,
+    );
+
+    assert.equal(batch.name, `${base.name} (batch)`);
+    assert.equal(batch.contextWindow, base.contextWindow);
+    assert.deepEqual(batch.reasoning, base.reasoning);
+    assert.equal(
+      bifrostModelLookup(catalog, 'openrouter/anthropic/claude-opus-5.5:batch')
+        .model?.cost,
+      undefined,
+    );
+  });
+
+  it('takes fast mode for a Vertex route from the google-vertex catalog entry', () => {
+    const catalog = structuredClone(snapshotCatalog());
+    const direct = catalog.anthropic!.models.find(
+      m => m.id === 'claude-opus-5-5',
+    )!;
+
+    const vertex = catalog['google-vertex']!.models.find(
+      m => m.id === 'claude-opus-5-5@default',
+    )!;
+
+    delete direct.fastMode;
+    vertex.fastMode = {body: {speed: 'fast'}};
+
+    assert.deepEqual(
+      configFromBifrostModel('vertex/claude-opus-5-5', catalog).fastMode,
+      {body: {speed: 'fast'}},
+    );
+
+    assert.equal(
+      configFromBifrostModel('anthropic/claude-opus-5-5', catalog).fastMode,
+      undefined,
+    );
+  });
+
   it('uses offline OpenRouter metadata and keeps the dotted Claude ID on the wire', () => {
     const catalog = snapshotCatalog();
     const id = 'openrouter/anthropic/claude-opus-5.5';
