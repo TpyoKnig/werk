@@ -7,6 +7,7 @@ import {setTimeout as sleep} from 'node:timers/promises';
 import {
   filenames,
   hashStream,
+  mapLimit,
   sha256,
   verifyMetadata,
 } from './release-assets.mjs';
@@ -68,22 +69,26 @@ async function checkBridge({tag, names, hashes, metadata, notesHash, request}) {
 
     const base = `https://github.com/${repo}/releases`;
 
-    for (const [name, bytes] of Object.entries(metadata)) {
+    await mapLimit(Object.entries(metadata), 4, async ([name, bytes]) => {
       const url = `${base}/download/${tag}/${name}`;
       assert.equal(await (await download(request, url)).text(), bytes);
-    }
+    });
 
     // Exercise the payload an installed Mac actually requests, as well as
     // the fixed installer link used under each historical repository name.
     const installer = repo === legacyRepository ? names.installer : names.loop;
 
-    for (const [path, name] of [
-      [`download/${tag}`, names.zip],
-      ['latest/download', installer],
-    ]) {
-      const res = await download(request, `${base}/${path}/${name}`);
-      assert.deepEqual(await hashStream(res.body), hashes[name]);
-    }
+    await mapLimit(
+      [
+        [`download/${tag}`, names.zip],
+        ['latest/download', installer],
+      ],
+      2,
+      async ([path, name]) => {
+        const res = await download(request, `${base}/${path}/${name}`);
+        assert.deepEqual(await hashStream(res.body), hashes[name]);
+      },
+    );
   }
 }
 
@@ -113,7 +118,7 @@ export async function verifyDelivery({
   const hashes = {};
   const metadata = {};
 
-  for (const name of Object.values(names)) {
+  await mapLimit(Object.values(names), 4, async name => {
     const alias = [names.installer, names.loop, names.appImage].includes(name);
     const path = alias ? 'latest/download' : `download/${tag}`;
     const response = await download(request, `${base}/${path}/${name}`);
@@ -124,7 +129,7 @@ export async function verifyDelivery({
     } else {
       hashes[name] = await hashStream(response.body);
     }
-  }
+  });
 
   checkAssets(release.assets, hashes);
   await verifyMetadata(version, hashes, name => metadata[name]);

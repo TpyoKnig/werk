@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {
   filenames,
   hashStream,
+  mapLimit,
   releaseContext,
   sha256,
   stagedHashes,
@@ -198,12 +199,12 @@ export async function publish({
     release.draft ? operation : undefined,
   );
 
-  for (const asset of starters) {
+  await mapLimit(starters, 4, async asset => {
     await api.deleteAsset(asset.id);
     missing.add(asset.name);
-  }
+  });
 
-  for (const name of missing) await api.upload(id, name, join(dir, name));
+  await mapLimit(missing, 4, name => api.upload(id, name, join(dir, name)));
 
   if (missing.size) {
     release = await api.get(`/releases/${id}`);
@@ -216,14 +217,14 @@ export async function publish({
   // Download every byte after staging and again before the cloud rollout.
   // After approval, recheck the server digests and identity before publishing.
   if (!promote) {
-    for (const asset of release.assets) {
+    await mapLimit(release.assets, 4, async asset => {
       const bytes = await api.download(asset.id);
       assert.deepEqual(
         await hashStream(bytes),
         evidence.hashes[asset.name],
         `Download mismatch: ${asset.name}`,
       );
-    }
+    });
   }
 
   if (promote && release.draft) {

@@ -100,12 +100,12 @@ async function checkJobs(api, run, required) {
   }
 }
 
-export async function requireCI(api, source, attempts = 90, cwd) {
+export async function requireCI(api, source, attempts = 180, cwd) {
   const runs = `/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=${source}&per_page=1`;
   const required = requiredCiJobs(cwd, source);
 
   for (let i = 0; i < attempts; i++) {
-    if (i) await sleep(20_000);
+    if (i) await sleep(10_000);
     const [run] = (await api.get(runs)).workflow_runs;
     if (!run) continue;
     checkRun(run, 'ci');
@@ -320,7 +320,7 @@ export async function planRelease(api, env, cwd, legacy) {
   // also checks the current workflow commit before using old artifacts.
   const [ci] = await Promise.all(
     [...new Set(nightly ? [source] : [source, head])].map(sha =>
-      requireCI(api, sha, 90, cwd),
+      requireCI(api, sha, 180, cwd),
     ),
   );
 

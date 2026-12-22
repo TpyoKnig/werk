@@ -38,7 +38,7 @@ runs:
       shell: bash
       run: |
         sudo apt-get update
-        sudo apt-get install -y libfuse2t64 xvfb xauth libgtk-3-0t64 libnss3 libasound2t64
+        sudo apt-get install -y --no-install-recommends libfuse2t64 xvfb xauth libgtk-3-0t64 libnss3 libasound2t64
         # Allow Chromium and Bubblewrap user namespaces only for this disposable runner's smoke test.
         original=$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)
         trap 'sudo sysctl -w "kernel.apparmor_restrict_unprivileged_userns=$original"' EXIT

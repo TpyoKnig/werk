@@ -17,6 +17,33 @@ import {versionOf} from './release-version.mjs';
 
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
+export async function mapLimit(items, concurrency, fn) {
+  const list = [...items];
+  const results = Array.from({length: list.length});
+  let next = 0;
+  let error;
+
+  async function worker() {
+    while (error === undefined && next < list.length) {
+      const index = next++;
+
+      try {
+        results[index] = await fn(list[index], index);
+      } catch (err) {
+        if (error === undefined) error = err;
+      }
+    }
+  }
+
+  await Promise.all(
+    Array.from({length: Math.min(concurrency, list.length)}, worker),
+  );
+
+  if (error !== undefined) throw error;
+
+  return results;
+}
+
 export function filenames(version) {
   assert(versionOf(`v${version}`), 'Invalid asset version.');
   const mac = `n8n-Werk-${version}-mac`;
@@ -126,15 +153,14 @@ export async function stagedHashes(dir, version) {
     'Unexpected release files.',
   );
 
-  const hashes = {};
-
-  for (const name of Object.values(names)) {
+  const entries = await mapLimit(Object.values(names), 4, async name => {
     const file = join(dir, name);
     assert(lstatSync(file).isFile(), `Expected a regular file: ${name}`);
-    hashes[name] = await hashStream(createReadStream(file));
-  }
 
-  return hashes;
+    return [name, await hashStream(createReadStream(file))];
+  });
+
+  return Object.fromEntries(entries);
 }
 
 export function releaseContext(env, plan) {

@@ -140,6 +140,15 @@ jobs:
           HAS_GCP_RELEASE_SERVICE_ACCOUNT: ${{ vars.GCP_RELEASE_SERVICE_ACCOUNT != '' }}
         run: node scripts/release-preflight.mjs
       - uses: ./.github/actions/setup
+      - name: Cache Electron and electron-builder downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+          key: electron-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            electron-${{ runner.os }}-
       - &set-version
         name: Set the version in this build checkout
         env:
@@ -176,6 +185,8 @@ jobs:
     steps:
       - *checkout
       - uses: ./.github/actions/setup
+        with:
+          workspace: '@n8n-werk/desktop'
       - *set-version
       - uses: ./.github/actions/appimage
         with:
