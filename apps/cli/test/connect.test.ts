@@ -273,6 +273,26 @@ test('without the app, keychain-encrypted secrets fail clearly and are left as t
   assert.equal(existsSync(join(dataDir, 'host.sock')), false);
 });
 
+test('without the app, keychain-encrypted mod secrets fail clearly too and are left as they were', async () => {
+  const dataDir = tempDir();
+  const cipher = keychainCipher(Buffer.alloc(32, 7));
+  // No API keys: only a mod's secret, which its mod would otherwise get as unset.
+  const secrets = JSON.stringify({mod: {TOKEN: cipher.encrypt('t')}});
+  writeFileSync(join(dataDir, 'mod-secrets.json'), secrets);
+
+  await assert.rejects(
+    connectHost({dataDir, env, loadCatalog: false}),
+    /a saved secret \(API keys, sign-ins, mod secrets\) that n8n Werk encrypted with the system keychain/,
+  );
+
+  assert.equal(
+    readFileSync(join(dataDir, 'mod-secrets.json'), 'utf8'),
+    secrets,
+  );
+
+  assert.equal(existsSync(join(dataDir, 'host.lock')), false);
+});
+
 test('with the app running, werk uses its host and so its keychain-encrypted secrets', async () => {
   const {dataDir, cipher} = keychainFolder();
   // The app, another process holding the folder: reads secrets with its keychain key and serves host.sock.

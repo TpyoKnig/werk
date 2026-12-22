@@ -2,6 +2,7 @@ import type {ModGroup} from '@n8n-werk/protocol/host-api/mods';
 
 import type {DocumentStore} from '../data/storage';
 import type {SecretCipher} from '../env';
+import {isKeychainSecret} from '../key-cipher';
 
 const MODS_DOC = 'mods.json';
 const SECRETS_DOC = 'mod-secrets.json';
@@ -306,6 +307,14 @@ export class ModStore {
     if (!raw) return undefined;
 
     return this.cipher.decrypt(raw);
+  }
+
+  /** How many saved mod secrets the desktop app encrypted with its keychain key that this host can't read. */
+  keychainLockedSecrets(): number {
+    return Object.values(this.secrets)
+      .flatMap(bucket => Object.values(bucket))
+      .filter(v => isKeychainSecret(v) && this.cipher.decrypt(v) === undefined)
+      .length;
   }
 
   hasSecret(modId: string, key: string): boolean {

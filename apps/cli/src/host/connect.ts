@@ -198,13 +198,21 @@ export async function connectHost({
  */
 function assertSecretsReadable(
   dataDir: string,
-  host: {context: {settings: {keychainLockedSecrets(): number}}},
+  host: {
+    context: {
+      settings: {keychainLockedSecrets(): number};
+      mods: {keychainLockedSecrets(): number};
+    };
+  },
 ): void {
-  const locked = host.context.settings.keychainLockedSecrets();
+  const locked =
+    host.context.settings.keychainLockedSecrets() +
+    host.context.mods.keychainLockedSecrets();
+
   if (locked === 0) return;
 
   throw new Error(
-    `${dataDir} has ${locked === 1 ? 'a saved secret' : `${locked} saved secrets`} (API keys, sign-ins) that n8n Werk encrypted with the system keychain, which only the app can unlock. Open n8n Werk and run werk again to use its host, or run with --ephemeral and pass keys in the environment (see docs/cli-ci-contract.md).`,
+    `${dataDir} has ${locked === 1 ? 'a saved secret' : `${locked} saved secrets`} (API keys, sign-ins, mod secrets) that n8n Werk encrypted with the system keychain, which only the app can unlock. Open n8n Werk and run werk again to use its host, or run with --ephemeral and pass keys in the environment (see docs/cli-ci-contract.md).`,
   );
 }
 
