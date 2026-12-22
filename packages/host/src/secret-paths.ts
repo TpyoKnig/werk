@@ -3,6 +3,7 @@ import {join} from 'node:path';
 import {
   APP_DATA_DIR,
   LEGACY_APP_DATA_DIR,
+  ROKURA_APP_DATA_DIR,
   SECRET_DATA_ENTRIES,
   SECRET_HOME_ENTRIES,
 } from '@n8n-werk/protocol/constants';
@@ -11,7 +12,7 @@ import type {HostEnv} from './env';
 
 /**
  * Where this host keeps secrets an agent must never read: the secret files of its data folder and of any earlier data
- * folder still in use, and those of the user-wide folder (`~/.n8n-werk`, its legacy `~/.n8n-loop`, or where
+ * folder still in use, and those of the user-wide folder (`~/.n8n-werk`, its legacy `~/.n8n-loop` and `~/.rokura`, or where
  * `N8N_WERK_HOME` points). Only the secrets: worktrees, skills and attachments in the same folders stay reachable.
  */
 export function secretPaths(
@@ -28,6 +29,7 @@ export function secretPaths(
     ...(moved ? [moved] : []),
     join(env.homeDir, APP_DATA_DIR),
     join(env.homeDir, LEGACY_APP_DATA_DIR),
+    join(env.homeDir, ROKURA_APP_DATA_DIR),
   ];
 
   return [

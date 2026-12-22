@@ -49,7 +49,11 @@ test('secret paths name the secret files of every data folder and the user-wide 
       assert.ok(paths.includes(join(dir, entry)), join(dir, entry));
   }
 
-  for (const dir of ['/home/u/.n8n-werk', '/home/u/.n8n-loop']) {
+  for (const dir of [
+    '/home/u/.n8n-werk',
+    '/home/u/.n8n-loop',
+    '/home/u/.rokura',
+  ]) {
     assert.ok(paths.includes(join(dir, 'mcp-auth.json')));
     assert.ok(paths.includes(join(dir, 'mcp.json')));
   }
