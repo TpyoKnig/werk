@@ -171,12 +171,12 @@ describe('notion todo sync', () => {
     assert.equal(res.error, undefined);
     assert.deepEqual(
       res.items.map(i => i.title),
-      ['Mine in progress', 'Mine done', 'Mine blocked'],
+      ['Mine in progress', 'Mine blocked', 'Mine done'],
     );
 
     assert.deepEqual(
       res.items.map(i => i.externalId),
-      ['1'.repeat(32), '3'.repeat(32), '4'.repeat(32)],
+      ['1'.repeat(32), '4'.repeat(32), '3'.repeat(32)],
     );
 
     assert.equal(res.items[0]!.url, pageUrl(1));
@@ -230,7 +230,7 @@ describe('notion todo sync', () => {
 
     assert.deepEqual(
       res.items.map(i => i.title),
-      ['Mine in progress', 'Mine done', 'Mine blocked'],
+      ['Mine in progress', 'Mine blocked', 'Mine done'],
     );
   });
 

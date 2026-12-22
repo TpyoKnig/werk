@@ -527,9 +527,14 @@ const todoistAdapter: TodoAdapter = {
   },
 };
 
-/** The workspace search that finds candidate task databases for the default scope. */
-const NOTION_TASK_DATABASE_QUERY = 'tasks';
+/**
+ * The workspace search that finds candidate task databases for the default scope. Only databases
+ * are kept from it; their rows are read whole, so a row needn't mention the word.
+ */
+const NOTION_TASK_DATABASE_QUERY = 'task';
 const NOTION_MAX_DATABASES = 5;
+/** Rows mode is metered per workspace on most plans, and sync runs every few minutes. */
+const NOTION_MAX_SOURCES = 3;
 const NOTION_ROW_LIMIT = 100;
 const NOTION_MAX_ITEMS = 50;
 const NOTION_PEOPLE_TYPES = new Set(['person', 'people']);
@@ -537,6 +542,9 @@ const NOTION_STATUS_TYPES = new Set(['status', 'select', 'checkbox']);
 const NOTION_ASSIGNEE_NAME = /assign|owner|responsible|person|people/i;
 const NOTION_STATUS_NAME = /status|stage|state/i;
 const NOTION_DATABASE_TYPE = /database|data_source|data-source/i;
+const NOTION_DATA_SOURCE_TAG =
+  /<data-source\s+url="(collection:\/\/[0-9a-z-]+)"/gi;
+
 const NOTION_TITLE_NAMES = ['name', 'title', 'task', 'task name'];
 
 type NotionSchema = Map<string, string>;
@@ -640,12 +648,51 @@ function notionSchema(
   return out;
 }
 
-function notionDataSources(text: string, structured: unknown) {
-  const raw = `${text}\n${structured === undefined ? '' : JSON.stringify(structured)}`;
-  const urls = new Set(raw.match(/collection:\/\/[0-9a-z-]+/gi) ?? []);
-  const schema = notionSchema(parseJsonLoose(text, structured) ?? text);
+function notionSource(url: string, value: unknown): NotionDataSource {
+  const schema = notionSchema(value);
 
-  return [...urls].map(url => ({url, schema: schema.size > 0 ? schema : null}));
+  return {url, schema: schema.size > 0 ? schema : null};
+}
+
+/**
+ * The data sources a notion-fetch result lists, each with the schema in its own `<data-source>`
+ * tag or object. Collection URLs elsewhere, such as a relation's target, aren't sources of this
+ * database.
+ */
+function notionDataSources(text: string, structured: unknown) {
+  const out = new Map<string, NotionDataSource>();
+
+  const visit = (value: unknown, depth: number) => {
+    if (depth > 6) return;
+
+    if (typeof value === 'string') {
+      const tags = [...value.matchAll(NOTION_DATA_SOURCE_TAG)];
+
+      tags.forEach(([, url = ''], i) => {
+        const block = value.slice(tags[i]?.index, tags[i + 1]?.index);
+        out.set(url, notionSource(url, block));
+      });
+
+      return;
+    }
+
+    if (Array.isArray(value)) {
+      for (const v of value) visit(v, depth + 1);
+
+      return;
+    }
+
+    const obj = asRecord(value);
+    if (!obj) return;
+    const url = asString(obj.url);
+    if (url?.startsWith('collection://')) out.set(url, notionSource(url, obj));
+    for (const v of Object.values(obj)) visit(v, depth + 1);
+  };
+
+  visit(parseJsonLoose(text) ?? text, 0);
+  visit(structured, 0);
+
+  return [...out.values()];
 }
 
 function notionPeopleProps(
@@ -806,14 +853,16 @@ async function syncNotionAssigned(
     }),
   );
 
-  const sources = [
-    ...new Map(fetched.flat().map(s => [s.url, s])).values(),
-  ].filter(
-    s =>
-      !s.schema ||
-      ([...s.schema.values()].some(t => NOTION_PEOPLE_TYPES.has(t)) &&
-        [...s.schema.values()].some(t => NOTION_STATUS_TYPES.has(t))),
-  );
+  const sources = [...new Map(fetched.flat().map(s => [s.url, s])).values()]
+    .filter(
+      s =>
+        !s.schema ||
+        ([...s.schema.values()].some(t => NOTION_PEOPLE_TYPES.has(t)) &&
+          [...s.schema.values()].some(t => NOTION_STATUS_TYPES.has(t))),
+    )
+    // Sources whose schema shows they hold tasks go first.
+    .sort((a, b) => Number(!a.schema) - Number(!b.schema))
+    .slice(0, NOTION_MAX_SOURCES);
 
   if (sources.length === 0) {
     return notionEmpty(
@@ -854,8 +903,12 @@ async function syncNotionAssigned(
   if (items.size === 0 && failure) return failure;
 
   return {
-    items: [...items.values()].slice(0, NOTION_MAX_ITEMS),
+    // Open tasks first, so done ones are what the cap leaves out.
+    items: [...items.values()]
+      .sort((a, b) => Number(a.completed) - Number(b.completed))
+      .slice(0, NOTION_MAX_ITEMS),
     connectionState: 'connected',
+    error: failure?.error,
   };
 }
 
