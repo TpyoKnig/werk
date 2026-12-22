@@ -1095,8 +1095,9 @@ export class SettingsStore {
         const effort =
           fav.effort != null ? validEffort(model.reasoning, fav.effort) : null;
 
+        // The full window is kept as a number: dropped, the favorite would fall back to the model's lower default cap.
         const contextLimit =
-          fav.contextLimit != null && fav.contextLimit < model.contextWindow
+          fav.contextLimit != null
             ? Math.max(1000, Math.min(fav.contextLimit, model.contextWindow))
             : null;
 
