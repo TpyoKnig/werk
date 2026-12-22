@@ -85,6 +85,7 @@ win:
 nsis:
   artifactName: n8n-Werk-${version}-setup.exe
   oneClick: false
+  perMachine: true
   allowToChangeInstallationDirectory: true
 linux:
   executableName: n8n-werk
