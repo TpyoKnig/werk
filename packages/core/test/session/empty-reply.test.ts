@@ -116,25 +116,38 @@ test('Session fails cleanly when a partial reply is cut off by length, error, or
 
     try {
       const events: CoreEvent[] = [];
+      let attempt = 0;
       const model = new MockLanguageModelV4({
-        doStream: async () => ({
-          stream: simulateReadableStream<LanguageModelV4StreamPart>({
-            chunks: [
-              {type: 'text-start', id: 't1'},
-              {
-                type: 'text-delta',
-                id: 't1',
-                delta: 'The second issue is that the release workflow',
-              },
-              {type: 'text-end', id: 't1'},
-              {
-                type: 'finish',
-                usage,
-                finishReason: {unified: c.unified, raw: c.raw},
-              },
-            ],
-          }),
-        }),
+        doStream: async () => {
+          attempt++;
+          const chunks: LanguageModelV4StreamPart[] =
+            attempt === 1
+              ? [
+                  {type: 'text-start', id: 't1'},
+                  {
+                    type: 'text-delta',
+                    id: 't1',
+                    delta: 'The second issue is that the release workflow',
+                  },
+                  {type: 'text-end', id: 't1'},
+                  {
+                    type: 'finish',
+                    usage,
+                    finishReason: {unified: c.unified, raw: c.raw},
+                  },
+                ]
+              : [
+                  {
+                    type: 'finish',
+                    usage,
+                    finishReason: {unified: c.unified, raw: c.raw},
+                  },
+                ];
+
+          return {
+            stream: simulateReadableStream<LanguageModelV4StreamPart>({chunks}),
+          };
+        },
       });
 
       const session = new Session({
@@ -143,6 +156,7 @@ test('Session fails cleanly when a partial reply is cut off by length, error, or
         sandbox: sb.sandbox,
         tools: {},
         policy: 'auto',
+        retryBackoffMs: [0, 0],
         onEvent: e => events.push(e),
       });
 

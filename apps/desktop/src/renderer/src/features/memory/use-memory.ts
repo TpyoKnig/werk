@@ -4,20 +4,45 @@ import {
   type MemoryScope,
   memoryScopeKey,
 } from '@n8n-werk/protocol';
-import type {Project} from '@n8n-werk/protocol/host-api/types';
+import type {Project, WorkspaceGroup} from '@n8n-werk/protocol/host-api/types';
 import {useCallback, useEffect, useMemo, useState} from 'react';
 
 import {host} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 
-/** A place memory is kept: yours, one project's (by its id), or an outside system's. */
+/**
+ * A place memory is kept: yours, one workspace's (a `Project`, by its id), one named project's inside a workspace
+ * (a `WorkspaceGroup`), or an outside system's.
+ */
 export interface MemoryPlace {
   key: string;
   scope: MemoryScope;
-  /** "You", or the project's name. */
+  /** "You", the workspace's name, or "<project> · <workspace>" for a named project. */
   name: string;
-  /** The project it's named after; absent for yours. */
+  /** The workspace it's named after or sits in; absent for yours. */
   project?: Project;
+  /** The named project it belongs to, for a `group` scope. */
+  group?: Pick<WorkspaceGroup, 'id' | 'name'>;
+}
+
+/** The memory of one named project: read only by the threads that belong to it. */
+export function groupPlace(
+  project: Project,
+  group: Pick<WorkspaceGroup, 'id' | 'name'>,
+): MemoryPlace {
+  const scope: MemoryScope = {
+    kind: 'group',
+    projectId: project.id,
+    groupId: group.id,
+  };
+
+  return {
+    key: memoryScopeKey(scope),
+    scope,
+    name: `${group.name} · ${project.name}`,
+    project,
+    group: {id: group.id, name: group.name},
+  };
 }
 
 /** What the Memory page shows: what waits for approval, or one place's entries. */
@@ -26,8 +51,8 @@ export type MemoryView = 'pending' | `scope:${string}`;
 export const placeView = (key: string): MemoryView => `scope:${key}`;
 
 /**
- * Yours, then each project's, in sidebar order, then each outside system's shared memory. Projects with memory off
- * have none.
+ * Yours, then each workspace's in sidebar order, each followed by its named projects', then each outside system's
+ * shared memory. Workspaces with memory off have none, and neither does "No project" (the group `default`).
  */
 export function placesOf(
   projects: Project[],
@@ -42,6 +67,12 @@ export function placesOf(
     const scope: MemoryScope = {kind: 'project', projectId: p.id};
     const key = memoryScopeKey(scope);
     out.set(key, {key, scope, name: p.name, project: p});
+
+    for (const g of p.groups ?? []) {
+      if (g.id === 'default') continue;
+      const place = groupPlace(p, g);
+      out.set(place.key, place);
+    }
   }
 
   for (const name of [...systems].sort()) {

@@ -178,9 +178,9 @@ export function decideMcp(
 }
 
 /**
- * Changes to n8n Werk itself are always asked about, even under "auto" and "yolo" (the card is also where the user
- * enters keys and signs in): a server started with a command runs outside
- * the sandbox. They don't touch the workspace, so "read-only" asks too rather than refusing.
+ * Changes to n8n Werk itself are asked about under every policy: a server started with a command runs outside the
+ * sandbox. The host lets the user's own "yolo" threads skip the card, unless it's where they enter a key or sign in.
+ * They don't touch the workspace, so "read-only" asks too rather than refusing.
  */
 export function decideApp(): Decision {
   return 'ask';

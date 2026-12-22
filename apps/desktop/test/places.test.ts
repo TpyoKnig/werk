@@ -10,15 +10,25 @@ import type {
 import {
   cloudFallbackThreads,
   cloudSidebarView,
+  emptyLast,
+  groupPlaces,
+  groupThreadWorktree,
   isPlainProject,
   showMainPlaceHeader,
+  sidebarThreads,
 } from '../src/renderer/src/features/sidebar/project-places.ts';
 import {
+  usesLocalCheckout,
   latestThreadIn,
   MAX_PLACE_VIEWS,
   MAX_PROJECT_PLACES,
+  newThreadKey,
+  parseNewThreadKey,
   openPlace,
+  rememberOrchestrator,
   rememberPlaceView,
+  returnToPlace,
+  returnToProject,
   samePlace,
 } from '../src/renderer/src/lib/places.ts';
 import {viewState} from '../src/renderer/src/lib/view-state.ts';
@@ -41,6 +51,51 @@ const t = (
   interrupted: false,
   failed: false,
   ...extra,
+});
+
+test('plain projects keep separate blank pages that Recent can reopen', () => {
+  const a = newThreadKey('p', null, 'local', null, 'a');
+  const b = newThreadKey('p', null, 'local', null, 'b');
+  const main = newThreadKey('p', null, 'local', null, 'default');
+  assert.equal(main, 'new:p:local');
+  assert.equal(main, newThreadKey('p', null, 'local'));
+  assert.equal(new Set([a, b, main]).size, 3);
+  assert.notEqual(a, newThreadKey('p', null, 'cloud', null, 'a'));
+  assert.deepEqual(parseNewThreadKey(a), {
+    projectId: 'p',
+    place: 'local',
+    parentId: null,
+    groupId: 'a',
+  });
+
+  assert.equal(parseNewThreadKey(main)?.groupId, undefined);
+});
+
+test('worktrees and parents already determine the page, even in a named project', () => {
+  assert.equal(newThreadKey('p', 'w', 'local', null, 'a'), 'new:p:w');
+  const sub = newThreadKey('p', null, 'cloud', 'parent', 'a');
+  assert.equal(sub, 'new:p:cloud/parent');
+  assert.equal(parseNewThreadKey(sub)?.parentId, 'parent');
+  assert.equal(parseNewThreadKey(sub)?.groupId, undefined);
+  assert.equal(
+    newThreadKey('p', 'w', 'local', 'parent', 'a'),
+    'new:p:w/parent',
+  );
+});
+
+test('a project orchestrator is not a main checkout conversation', () => {
+  const main = t('main', 1);
+  const orchestrator = t('orchestrator', 2, {orchestratorGroupId: 'group'});
+  const threads = [main, orchestrator];
+  assert.equal(usesLocalCheckout(main), true);
+  assert.equal(usesLocalCheckout(orchestrator), false);
+  assert.equal(usesLocalCheckout(t('cloud', 3, {placement: 'cloud'})), false);
+
+  assert.deepEqual(sidebarThreads(threads, 'p'), [main]);
+  assert.equal(
+    latestThreadIn(threads, {projectId: 'p', worktreeId: null}),
+    main,
+  );
 });
 
 test('the latest thread is the newest one the sidebar lists there', () => {
@@ -133,6 +188,39 @@ test('opening a place goes to its latest thread, or starts one there', async () 
     ['open', 'a'],
     ['new', 'p', undefined, 'cloud'],
     ['new', 'p', 'w', undefined],
+  ]);
+});
+
+test('workspace return restores project chat without replacing the checkout selection', async () => {
+  const selected: string[] = [];
+  (globalThis as {window?: unknown}).window = {
+    dispatchEvent: () => true,
+    n8nWerk: {
+      openThread: async (id: string) => void selected.push(id),
+      setViewState: async () => {},
+    },
+  };
+
+  const main = {projectId: 'p', worktreeId: null};
+  const threads = [
+    t('regular', 1),
+    t('chat', 2, {orchestratorGroupId: 'group'}),
+  ];
+
+  rememberPlaceView(main, 'regular');
+  rememberOrchestrator('p', 'chat');
+  await returnToProject(threads, 'p', true);
+  await returnToProject(threads, 'p', false);
+  await returnToPlace(threads, main);
+  await returnToProject([threads[0]!], 'p', true);
+  rememberPlaceView(main, 'regular');
+  await returnToProject(threads, 'p', true);
+  assert.deepEqual(selected, [
+    'chat',
+    'regular',
+    'regular',
+    'regular',
+    'regular',
   ]);
 });
 
@@ -235,6 +323,49 @@ test('unbound synced project with a remote repo or cloud machine is not treated 
   assert.equal(isPlainProject(null, plainFolder), true);
 });
 
+test('plain folders stay plain with projects and list each thread in its own project', () => {
+  const group = {
+    id: 'notes',
+    name: 'Notes',
+    description: '',
+    notes: '',
+    issueIds: [],
+    linearProjectIds: [],
+    worktreeIds: [],
+  };
+
+  const main = {...group, id: 'default'};
+  const project = {
+    id: 'p',
+    name: 'Personal',
+    sources: [],
+    worktrees: [],
+    groups: [group],
+    createdAt: 0,
+    cloud: null,
+  } satisfies Project;
+
+  const legacy = t('legacy', 1);
+  const assigned = t('assigned', 2, {workspaceGroupId: group.id});
+  const threads = [assigned, legacy];
+  assert.equal(isPlainProject(null, project), true);
+  assert.equal(isPlainProject({git: true} as WorktreeStatus, project), false);
+  assert.deepEqual(groupPlaces(project, threads, main).visibleThreads, [
+    legacy,
+  ]);
+
+  assert.deepEqual(groupPlaces(project, threads, group).visibleThreads, [
+    assigned,
+  ]);
+
+  const linked = t('linked', 3, {worktreeId: 'wt'});
+  assert.deepEqual(
+    groupPlaces(project, [linked], {...group, worktreeIds: ['wt']})
+      .visibleThreads,
+    [linked],
+  );
+});
+
 test('main place header is hidden for non-git folders with no worktrees', () => {
   const nonGit = {git: false} as WorktreeStatus;
   const git = {git: true} as WorktreeStatus;
@@ -244,6 +375,95 @@ test('main place header is hidden for non-git folders with no worktrees', () => 
   assert.equal(showMainPlaceHeader(git, 0, 0), true);
   assert.equal(showMainPlaceHeader(nonGit, 1, 0), true);
   assert.equal(showMainPlaceHeader(nonGit, 0, 1), true);
+});
+
+test('a blank thread in a project other than Default starts in one of its worktrees', () => {
+  const wt = (id: string, extra: Record<string, unknown> = {}) =>
+    ({
+      id,
+      placement: 'local',
+      problem: null,
+      ...extra,
+    }) as Project['worktrees'][number];
+
+  const trees = [
+    wt('broken', {problem: 'gone'}),
+    wt('cloud', {placement: 'cloud'}),
+    wt('a'),
+    wt('b'),
+  ];
+
+  const both = ['local', 'cloud'] as const;
+
+  const threads = [
+    t('last', 1, {worktreeId: 'b'}),
+    t('main', 2),
+    t('lost', 3, {worktreeId: 'broken'}),
+  ];
+
+  // The worktree of the thread last opened in the project.
+  assert.equal(
+    groupThreadWorktree(trees, threads, 'last', 'local', both)?.id,
+    'b',
+  );
+
+  // Else the first on the machine shown; never the main checkout or a broken worktree.
+  assert.equal(
+    groupThreadWorktree(trees, threads, undefined, 'local', both)?.id,
+    'a',
+  );
+
+  assert.equal(
+    groupThreadWorktree(trees, threads, 'main', 'cloud', both)?.id,
+    'cloud',
+  );
+
+  assert.equal(
+    groupThreadWorktree(trees, threads, 'lost', 'local', both)?.id,
+    'a',
+  );
+
+  // Else its first anywhere.
+  assert.equal(
+    groupThreadWorktree([wt('a')], threads, undefined, 'cloud', both)?.id,
+    'a',
+  );
+
+  // None: the caller asks for a worktree first.
+  assert.equal(
+    groupThreadWorktree([], threads, 'last', 'local', both),
+    undefined,
+  );
+
+  assert.equal(
+    groupThreadWorktree(
+      [wt('broken', {problem: 'gone'})],
+      [],
+      undefined,
+      'local',
+      both,
+    ),
+    undefined,
+  );
+
+  // With cloud unavailable a cloud worktree isn't a candidate, even when the last thread was in it.
+  const inCloud = [t('cloud-last', 1, {worktreeId: 'cloud'})];
+
+  assert.equal(
+    groupThreadWorktree(trees, inCloud, 'cloud-last', 'cloud', ['local'])?.id,
+    'a',
+  );
+
+  assert.equal(
+    groupThreadWorktree(
+      [wt('cloud', {placement: 'cloud'})],
+      inCloud,
+      'cloud-last',
+      'cloud',
+      ['local'],
+    ),
+    undefined,
+  );
 });
 
 test('rememberPlaceView caps placeViews and projectPlaces as an LRU', () => {
@@ -289,4 +509,13 @@ test('rememberPlaceView caps placeViews and projectPlaces as an LRU', () => {
   assert.ok(`proj-${keepIdx}` in places);
   assert.ok(!('proj-0' in places));
   assert.ok('proj-extra' in places);
+});
+
+test('worktrees without open threads go last and both parts keep their order', () => {
+  const open = new Set(['b', 'd']);
+
+  assert.deepEqual(
+    emptyLast(['a', 'b', 'c', 'd'], id => !open.has(id)),
+    ['b', 'd', 'a', 'c'],
+  );
 });

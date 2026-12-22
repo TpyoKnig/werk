@@ -21,7 +21,7 @@ const INSTALL_SHUTDOWN_MS = 8000;
 const INSTALL_FORCE_EXIT_BACKSTOP_MS = 60_000;
 /** Where the release list and notes come from: the public repo updates are published to (electron-builder.yml). */
 const RELEASES_URL =
-  'https://api.github.com/repos/n8n-io/werk-releases/releases?per_page=10';
+  'https://api.github.com/repos/n8n-io/werk/releases?per_page=10';
 
 /** How many releases Settings › Updates lists. */
 const RELEASES_SHOWN = 5;
@@ -42,11 +42,16 @@ async function fetchReleases(): Promise<ReleaseInfo[]> {
   }[];
 
   return list
-    .filter(r => !r.draft && !r.prerelease)
+    .filter(
+      r => !r.draft && !r.prerelease && /^v\d+\.\d+\.\d+$/.test(r.tag_name),
+    )
     .slice(0, RELEASES_SHOWN)
     .map(r => ({
       version: r.tag_name.replace(/^v/, ''),
-      notes: (r.body ?? '').trim(),
+      // The release workflow appends a machine-readable receipt for recovery.
+      notes: (r.body ?? '')
+        .replace(/\r?\n\r?\n<!-- werk-release \{[^\n]*\} -->\s*$/, '')
+        .trim(),
     }));
 }
 

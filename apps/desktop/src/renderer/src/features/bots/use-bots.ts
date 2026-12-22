@@ -1,26 +1,68 @@
 import type {Bot, BotsView} from '@n8n-werk/protocol/host-api/bots';
+import type {Project} from '@n8n-werk/protocol/host-api/types';
 import {useEffect, useMemo, useState} from 'react';
 
-import {host} from '@/lib/host';
+import {host, HOST_RECONNECTED_EVENT} from '@/lib/host';
 
-/** Every bot, kept current as the host pushes changes. */
+import {collectBotProjectIds} from './bot-project-ids';
+
+const BOTS_RETRY_DELAYS_MS = [500, 1500, 3000, 5000] as const;
+
+/** Every bot, kept current as the host pushes changes, with bounded startup retry and reconnect recovery. */
 export function useBots(): BotsView | null {
   const [view, setView] = useState<BotsView | null>(null);
 
   useEffect(() => {
     let live = true;
-    const refresh = () =>
+    let attempt = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearRetry = () => {
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
+
+    const load = () => {
+      clearRetry();
+
       void host
         .listBots()
-        .then(v => live && setView(v))
-        .catch((err: unknown) => console.error(err));
+        .then(v => {
+          if (!live) return;
+          attempt = 0;
+          setView(v);
+        })
+        .catch((err: unknown) => {
+          console.error(err);
+          if (!live) return;
+          const delay = BOTS_RETRY_DELAYS_MS[attempt];
+
+          if (delay !== undefined) {
+            attempt++;
+            retryTimer = setTimeout(() => {
+              retryTimer = null;
+              if (live) load();
+            }, delay);
+          }
+        });
+    };
+
+    const refresh = () => {
+      attempt = 0;
+      load();
+    };
 
     refresh();
     const off = host.onBotsChanged(refresh);
+    window.addEventListener(HOST_RECONNECTED_EVENT, refresh);
 
     return () => {
       live = false;
+      clearRetry();
       off();
+      window.removeEventListener(HOST_RECONNECTED_EVENT, refresh);
     };
   }, []);
 
@@ -52,7 +94,12 @@ export function lastBot(view: BotsView | null, except?: string): Bot | null {
   return bots.find(b => b.id === id) ?? bots[0] ?? null;
 }
 
-/** The projects that are bots' places, which project lists leave out. Stable while the bots don't change. */
-export function useBotProjectIds(view: BotsView | null): ReadonlySet<string> {
-  return useMemo(() => new Set(view?.bots.map(b => b.projectId) ?? []), [view]);
+export {collectBotProjectIds};
+
+/** The projects that are bots' places, which project lists leave out. Stable while bots and projects don't change. */
+export function useBotProjectIds(
+  view: BotsView | null,
+  projects?: readonly Pick<Project, 'id' | 'botId'>[],
+): ReadonlySet<string> {
+  return useMemo(() => collectBotProjectIds(view, projects), [view, projects]);
 }

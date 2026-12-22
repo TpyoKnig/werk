@@ -171,7 +171,11 @@ export async function buildMemorySnapshot(
     if (e.kind === 'goal') snapshot.goal_count++;
 
     if (e.scope.kind === 'user') snapshot.by_scope_user++;
-    else if (e.scope.kind === 'project' || e.scope.kind === 'repo')
+    else if (
+      e.scope.kind === 'project' ||
+      e.scope.kind === 'repo' ||
+      e.scope.kind === 'group'
+    )
       snapshot.by_scope_project++;
     else if (e.scope.kind === 'system') snapshot.by_scope_system++;
     else snapshot.by_scope_other++;

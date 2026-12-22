@@ -1,7 +1,6 @@
-import {execFileSync} from 'node:child_process';
+import assert from 'node:assert/strict';
 
-export const releasesRepo = 'n8n-io/werk-releases';
-export const legacyReleasesRepo = 'n8n-io/loop-releases';
+import {github, legacyRepository, repository} from './release-github.mjs';
 
 const stableVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
@@ -21,7 +20,7 @@ function parts(version) {
   return numbers;
 }
 
-function compareVersions(a, b) {
+export function compareVersions(a, b) {
   const left = parts(a);
   const right = parts(b);
 
@@ -35,7 +34,6 @@ export function resolveVersion(current, input = 'patch') {
   if (input === 'minor') version = `${major}.${minor + 1}.0`;
   if (input === 'patch') version = `${major}.${minor}.${patch + 1}`;
 
-  // A combined release writes the version before passing it to the individual jobs.
   if (compareVersions(version, current) < 0) {
     throw new Error(
       `Version ${version} is older than the package version ${current}.`,
@@ -45,46 +43,118 @@ export function resolveVersion(current, input = 'patch') {
   return version;
 }
 
-function api(path, query) {
-  return execFileSync(
-    'gh',
-    ['api', `repos/${releasesRepo}${path}`, '--paginate', '--jq', query],
-    {
-      encoding: 'utf8',
-    },
-  ).trimEnd();
-}
-
-export function checkReleaseAvailable(version) {
-  // Only writers can see drafts. A failed API request must stop the release.
-  if (api('', '.permissions.push') !== 'true') {
-    throw new Error(`Write access to ${releasesRepo} is required to publish.`);
+export function versionOf(tag) {
+  if (
+    typeof tag === 'string' &&
+    tag.startsWith('v') &&
+    stableVersion.test(tag.slice(1))
+  ) {
+    return tag.slice(1);
   }
 
-  // Existing n8n Loop clients have repo: loop-releases baked into app-update.yml and rely on GitHub's 301 redirect.
-  const redirectedRepo = execFileSync(
-    'gh',
-    ['api', `repos/${legacyReleasesRepo}`, '--jq', '.full_name'],
-    {encoding: 'utf8'},
-  ).trim();
+  return undefined;
+}
 
-  if (redirectedRepo !== releasesRepo) {
-    throw new Error(
-      `Expected ${legacyReleasesRepo} to redirect to ${releasesRepo} (got "${redirectedRepo}"). Existing n8n Loop clients would not receive updates.`,
+async function catalog(api) {
+  const [releases, tags] = await Promise.all([
+    api.all('/releases'),
+    api.all('/tags'),
+  ]);
+
+  const stable = releases
+    .filter(release => !release.draft && !release.prerelease)
+    .map(release => versionOf(release.tag_name))
+    .filter(Boolean)
+    .sort(compareVersions);
+
+  return {releases, tags, latest: stable.at(-1)};
+}
+
+// The package on main can lag behind shipped clients. After the first native
+// release, the old feed is no longer a dependency of the release workflow.
+export async function history(
+  api,
+  legacy = github(legacyRepository),
+  draftTags,
+) {
+  // The read-only planner gets a separate snapshot from the protected
+  // drafts job. Local preparation and publication must see drafts directly.
+  if (draftTags === undefined) {
+    const repo = await api.get('');
+    assert.equal(
+      repo.permissions?.push,
+      true,
+      'Push access to Werk is required to see all release drafts.',
+    );
+  } else {
+    assert(
+      Array.isArray(draftTags) &&
+        draftTags.every(tag => typeof tag === 'string'),
+      'Invalid draft version list.',
     );
   }
 
-  // Drafts can exist without a tag, and tags without a GitHub release.
-  const releases = api('/releases?per_page=100', '.[].tag_name');
-  const tags = api('/tags?per_page=100', '.[].name');
+  const native = await catalog(api);
+  for (const tag_name of draftTags ?? [])
+    native.releases.push({draft: true, tag_name});
 
-  for (const tag of `${releases}\n${tags}`.split('\n')) {
-    if (!tag.startsWith('v') || !stableVersion.test(tag.slice(1))) continue;
+  const prior = native.latest ? undefined : await catalog(legacy);
+  const previous = native.latest ?? prior.latest;
+  assert(
+    previous,
+    'Could not establish the previous published desktop version.',
+  );
 
-    if (compareVersions(version, tag.slice(1)) <= 0) {
-      throw new Error(
-        `Cannot publish v${version}. ${tag} already exists on ${releasesRepo}. Choose a higher version.`,
-      );
+  return {
+    previous: {
+      repository: native.latest ? repository : legacyRepository,
+      tag: `v${previous}`,
+    },
+    native,
+    prior,
+  };
+}
+
+export function assertAvailable(version, state, resumeId) {
+  for (const catalog of [state.native, state.prior]) {
+    if (!catalog) continue;
+    const resume = catalog === state.native && resumeId !== undefined;
+    const reserved = [
+      ...catalog.releases
+        .filter(r => !resume || r.id !== resumeId)
+        .map(r => r.tag_name),
+      ...catalog.tags
+        .filter(t => !resume || t.name !== `v${version}`)
+        .map(t => t.name),
+    ];
+
+    for (const tag of reserved) {
+      const existing = versionOf(tag);
+
+      if (existing && compareVersions(version, existing) <= 0) {
+        throw new Error(
+          `Cannot publish v${version}. ${tag} already exists. Choose a higher version.`,
+        );
+      }
     }
   }
+}
+
+export function proposedVersion(current, bump, previous) {
+  const published = versionOf(previous.tag);
+  const floor = compareVersions(current, published) > 0 ? current : published;
+  const version = resolveVersion(floor, bump);
+  assert(
+    compareVersions(version, floor) > 0,
+    `Version must be greater than ${floor}.`,
+  );
+
+  return version;
+}
+
+export function nextVersion(current, bump, state) {
+  const version = proposedVersion(current, bump, state.previous);
+  assertAvailable(version, state);
+
+  return version;
 }

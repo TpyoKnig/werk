@@ -58,9 +58,16 @@ export async function copyStorage(
   };
 
   for (const {kind} of WORKSPACE_COLLECTIONS) {
-    const rows = (await from.workspace.load(kind)) as {id: string}[];
+    const [rows, existing] = (await Promise.all([
+      from.workspace.load(kind),
+      to.workspace.load(kind),
+    ])) as [{id: string}[], {id: string}[]];
+
+    const sourceIds = new Set(rows.map(r => r.id));
+    const toDelete = existing.map(r => r.id).filter(id => !sourceIds.has(id));
+
     await to.workspace.write({
-      [kind]: {put: rows, delete: [], order: rows.map(r => r.id)},
+      [kind]: {put: rows, delete: toDelete, order: rows.map(r => r.id)},
     });
 
     count.records += rows.length;
@@ -74,6 +81,7 @@ export async function copyStorage(
   ]);
 
   for (const name of names) {
+    if (name.startsWith('linear-cache/')) continue;
     let text = await from.documents.read(name);
 
     // When copying out of Postgres (`memories` table is authoritative), export the table snapshot as `memory/memory.json`.

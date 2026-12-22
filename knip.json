@@ -1,7 +1,15 @@
 {
   "$schema": "https://unpkg.com/knip@5/schema.json",
   "ignore": ["**/components/ui/**", ".agents/**"],
-  "ignoreBinaries": ["ditto", "lipo", "pgrep", "pkill", "plutil", "rg"],
+  "ignoreBinaries": [
+    "ditto",
+    "lipo",
+    "pgrep",
+    "mkfifo",
+    "pkill",
+    "plutil",
+    "rg"
+  ],
   "workspaces": {
     ".": {
       "entry": ["scripts/*.mjs"]
@@ -12,7 +20,9 @@
         "@posthog/cli",
         "@vscode/ripgrep",
         "elkjs",
-        "mermaid"
+        "mermaid",
+        "playwright-core",
+        "sharp"
       ]
     },
     "packages/core": {

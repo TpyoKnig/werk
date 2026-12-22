@@ -1,14 +1,16 @@
 import {MessageSquareIcon} from 'lucide-react';
 import {type ReactElement, useContext} from 'react';
 
+import {Markdown} from '@/components/markdown';
 import {ThreadsContext} from '@/features/threads/threads-context';
 
 import {revealIn, useRevealTarget} from './reveal';
 
 /**
  * A message another of the user's threads sent here, once the user approved it: a line saying which thread, as a
- * bot's brief reads ("From …"), then the message in full. A click on the thread's name opens it at the card where it
- * sent this, and a click on that card's row comes back here.
+ * bot's brief reads ("From …"), then the message in full, rendered, so the link a child's report ends with opens the
+ * child. A click on the thread's name opens it at the card where it sent this, and a click on that card's row comes
+ * back here.
  */
 export function ThreadMessage({
   threadId,
@@ -46,7 +48,9 @@ export function ThreadMessage({
         </span>
         <span className="h-px flex-1 border-t border-hairline" />
       </div>
-      <p className="type-small whitespace-pre-wrap text-muted-ink">{text}</p>
+      <div className="type-small wrap-break-word text-muted-ink">
+        <Markdown text={text} />
+      </div>
     </div>
   );
 }

@@ -2844,3 +2844,18 @@ test('voiceSpokenReplies defaults to false and persists when enabled', async () 
     rmSync(tmp, {recursive: true, force: true});
   }
 });
+
+test('new installs start on "auto", and a saved policy is kept', async () => {
+  const {SettingsStore, catalog} = await load();
+  const fresh = mkdtempSync(path.join(tmpdir(), 'loop-settings-policy-'));
+  const store = await SettingsStore.open(testEnv(fresh));
+  assert.equal(store.toPublic(catalog).policy, 'auto');
+
+  writeFileSync(
+    path.join(fresh, 'settings.json'),
+    JSON.stringify({version: 5, policy: 'yolo', credentials: [], models: []}),
+  );
+
+  const saved = await SettingsStore.open(testEnv(fresh));
+  assert.equal(saved.toPublic(catalog).policy, 'yolo');
+});

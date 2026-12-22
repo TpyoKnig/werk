@@ -268,6 +268,7 @@ export class AgentReviews {
         // Runs commands without asking; the risky ones ask, and nobody answers (see `refuse`).
         policy: 'auto',
         mcpServers: [],
+        source: 'agent',
       },
     );
 

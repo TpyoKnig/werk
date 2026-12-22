@@ -5,6 +5,7 @@ import {useSidebarWidth} from '../features/sidebar/use-sidebar-width';
 export const PANEL_TABS = [
   'changes',
   'issue',
+  'pulls',
   'files',
   'agents',
   'ports',
@@ -38,6 +39,7 @@ export const visiblePanelTabs = (
   schedules = false,
   issue = false,
   modPanels: readonly ModPanelContribution[] = [],
+  pulls = false,
 ): readonly PanelTab[] => {
   const matchingMods = modPanels.filter(p => {
     if (p.when === 'git') return hasGit;
@@ -46,30 +48,22 @@ export const visiblePanelTabs = (
     return true;
   });
 
-  if (matchingMods.length === 0) {
-    const key = `${hasGit}:${schedules}:${issue}`;
-    let tabs = shownTabs.get(key);
+  const key = `${hasGit}:${schedules}:${issue}:${pulls}`;
+  let base = shownTabs.get(key);
 
-    if (!tabs) {
-      tabs = PANEL_TABS.filter(
-        t =>
-          (hasGit || !GIT_ONLY.includes(t)) &&
-          (schedules || t !== 'schedules') &&
-          (issue || t !== 'issue'),
-      );
+  if (!base) {
+    base = PANEL_TABS.filter(
+      t =>
+        (hasGit || !GIT_ONLY.includes(t)) &&
+        (pulls || t !== 'pulls') &&
+        (schedules || t !== 'schedules') &&
+        (issue || t !== 'issue'),
+    );
 
-      shownTabs.set(key, tabs);
-    }
-
-    return tabs;
+    shownTabs.set(key, base);
   }
 
-  const base = PANEL_TABS.filter(
-    t =>
-      (hasGit || !GIT_ONLY.includes(t)) &&
-      (schedules || t !== 'schedules') &&
-      (issue || t !== 'issue'),
-  );
+  if (matchingMods.length === 0) return base;
 
   return [...base, ...matchingMods.map(p => modPanelTabId(p.modId, p.id))];
 };

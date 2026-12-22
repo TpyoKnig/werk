@@ -186,7 +186,7 @@ test('detectTopicShift returns cleaned title on shift and null on same topic or 
 
   assert.equal(
     await detectTopicShift({
-      model: mockJsonModel({shifted: false}),
+      model: mockJsonModel({shifted: false, title: ''}),
       currentTopic: 'Track Guardrails usage',
       message:
         'Can you also filter out self-hosted community instances from that funnel?',
@@ -205,6 +205,31 @@ test('detectTopicShift returns cleaned title on shift and null on same topic or 
         'Switching gears: check the Q4 eval dashboard p95 latency spikes since Tuesday.',
     }),
     'Q4 eval dashboard latency',
+  );
+});
+
+test('detectTopicShift requires every field, as OpenAI strict mode does', async () => {
+  const model = mockJsonModel({shifted: false, title: ''});
+
+  await detectTopicShift({
+    model,
+    currentTopic: 'Track Guardrails usage',
+    message: 'Can you also filter out self-hosted community instances?',
+  });
+
+  const format = model.doGenerateCalls[0]?.responseFormat;
+  assert.ok(format?.type === 'json');
+  assert.deepEqual(format.schema?.required, ['shifted', 'title']);
+});
+
+test('detectTopicShift reads an omitted title as empty, for providers that do not enforce the schema', async () => {
+  assert.equal(
+    await detectTopicShift({
+      model: mockJsonModel({shifted: false}),
+      currentTopic: 'Track Guardrails usage',
+      message: 'Can you also filter out self-hosted community instances?',
+    }),
+    null,
   );
 });
 

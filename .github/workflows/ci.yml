@@ -17,11 +17,16 @@ jobs:
   check:
     runs-on: blacksmith-6vcpu-macos-26
     steps:
-      - &checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/setup
+      - name: Check version, changelog and scope of release changes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PROPOSAL_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/prepare-release.mjs
       - name: Use the host's bundled ripgrep for search tests
         working-directory: packages/host
         run: node -p "require('node:path').dirname(require('@vscode/ripgrep').rgPath)" >> "$GITHUB_PATH"
@@ -33,7 +38,10 @@ jobs:
   linux-appimage:
     runs-on: ubuntu-24.04
     steps:
-      - *checkout
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/appimage
 

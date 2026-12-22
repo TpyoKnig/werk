@@ -41,6 +41,8 @@ export interface HarnessToolsOptions {
     namespaces: readonly ToolNamespace[];
     live?: () => readonly ToolNamespace[];
   };
+  /** Extra catalog namespaces reachable from the parent session's `run_script` (not given to subagents), e.g. `werk`. */
+  scriptNamespaces?: readonly ToolNamespace[];
   /** `run_script` in place of the built-in file and command tools, for the agent and its subagents. */
   scriptMode: boolean;
 }
@@ -68,6 +70,14 @@ export async function harnessTools(
 
   const namespaces = services?.namespaces ?? [];
   const live = services?.live;
+  const extraScript = opts.scriptNamespaces ?? [];
+  const scriptNamespaces = extraScript.length
+    ? [...namespaces, ...extraScript]
+    : namespaces;
+
+  const scriptLive = live
+    ? () => (extraScript.length ? [...live(), ...extraScript] : live())
+    : undefined;
 
   return mergeProviders(
     ...(subagents
@@ -84,7 +94,12 @@ export async function harnessTools(
     skills,
     ...(services ? [services.provider] : []),
     ...(opts.scriptMode
-      ? [scriptModeProvider({namespaces, ...(live && {liveNamespaces: live})})]
+      ? [
+          scriptModeProvider({
+            namespaces: scriptNamespaces,
+            ...(scriptLive && {liveNamespaces: scriptLive}),
+          }),
+        ]
       : []),
   );
 }

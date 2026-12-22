@@ -18,7 +18,9 @@ export type ThreadPatch = Partial<
     | 'subagentModelId'
     | 'subagentEffort'
     | 'archivedAt'
+    | 'startedBy'
     | 'unread'
+    | 'catchUp'
     | 'interrupted'
     | 'failed'
     | 'cloudBoxId'
@@ -33,6 +35,7 @@ export type ThreadPatch = Partial<
     | 'topics'
     | 'topicsCheckedTurns'
     | 'issue'
+    | 'linearProgress'
   >
 >;
 
@@ -110,6 +113,8 @@ export class ThreadIndex {
   ): ThreadMeta {
     this.file.refresh();
     const now = Date.now();
+    if (run?.orchestratorGroupId && worktreeId)
+      throw new Error('A project orchestrator cannot work in a checkout.');
     const line = firstMessage.trim().split('\n')[0]!.trim();
     const title =
       line.length > MAX_TITLE
@@ -126,8 +131,13 @@ export class ThreadIndex {
       placement,
       worktreeId: worktreeId || null,
       owner: this.owner(now),
+      ...(run?.workspaceGroupId && {workspaceGroupId: run.workspaceGroupId}),
+      ...(run?.orchestratorGroupId && {
+        orchestratorGroupId: run.orchestratorGroupId,
+      }),
       ...(run?.automationId && {automationId: run.automationId}),
       ...(run?.startedBy && {startedBy: run.startedBy}),
+      ...(run?.fromBot && {fromBot: true}),
       ...(run?.privateTo && {privateTo: run.privateTo}),
       ...(run?.reviewOf && {reviewOf: run.reviewOf}),
       ...(run?.policy && {policy: run.policy}),
@@ -158,6 +168,9 @@ export class ThreadIndex {
       id,
       projectId: source.projectId,
       worktreeId: source.worktreeId,
+      ...(source.workspaceGroupId && {
+        workspaceGroupId: source.workspaceGroupId,
+      }),
       // A fork in the cloud gets its own box, cloned afresh.
       placement: source.placement,
       title: title ?? source.title,
@@ -249,9 +262,14 @@ export class ThreadIndex {
   setWorktree(threadIds: readonly string[], worktreeId: string | null): void {
     this.file.refresh();
 
+    if (threadIds.some(id => this.get(id)?.orchestratorGroupId))
+      throw new Error('A project orchestrator cannot move to a checkout.');
+
     for (const id of threadIds) {
       const t = this.get(id);
-      if (t) t.worktreeId = worktreeId;
+      if (!t) continue;
+      if (worktreeId) delete t.workspaceGroupId;
+      t.worktreeId = worktreeId;
     }
 
     this.file.save({kind: 'threads', ids: threadIds});
@@ -273,6 +291,9 @@ export class ThreadIndex {
     this.file.refresh();
     const t = this.get(threadId);
     if (!t) return;
+    if (t.orchestratorGroupId)
+      throw new Error('A project orchestrator cannot move projects.');
+    if (t.projectId !== projectId) delete t.workspaceGroupId;
     t.projectId = projectId;
     t.worktreeId = null;
     delete t.board;

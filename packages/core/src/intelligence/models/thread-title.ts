@@ -176,11 +176,11 @@ export async function detectTopicShift(opts: {
             .describe(
               'True only if the message pivots to a genuinely different task or topic; false for follow-ups or refinements.',
             ),
+          // Required for OpenAI's strict mode, but providers that don't enforce the schema may leave it out.
           title: z
-            .string()
-            .optional()
+            .preprocess(title => title ?? '', z.string())
             .describe(
-              'When shifted is true, a 3 to 6 word title naming the new topic; omit or leave empty when shifted is false.',
+              'When shifted is true, a 3 to 6 word title naming the new topic; empty when shifted is false.',
             ),
         }),
       }),

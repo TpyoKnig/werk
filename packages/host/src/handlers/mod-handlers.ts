@@ -5,6 +5,7 @@ type ModHandlers = Pick<
   Handlers,
   | 'modsList'
   | 'modsRefresh'
+  | 'modsRetry'
   | 'modsSetEnabled'
   | 'modsApprove'
   | 'modsSetGroup'
@@ -45,6 +46,11 @@ export function modHandlers(
       requireMods(ctx);
 
       return ctx.mods.refresh();
+    },
+    modsRetry: id => {
+      requireMods(ctx);
+
+      return ctx.mods.retry(id);
     },
     modsSetEnabled: ({id, enabled}) => {
       requireMods(ctx);

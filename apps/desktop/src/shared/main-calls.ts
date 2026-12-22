@@ -43,6 +43,12 @@ export const MAIN_CALLS = [
   'updateInstall',
   'fullDiskAccessStatus',
   'openFullDiskAccessSettings',
+  'cliInstallStatus',
+  'installCli',
+  'uninstallCli',
+  'factoryResetWorktrees',
+  'factoryReset',
+  'takeFactoryReset',
   'keepAwake',
   'setKeepAwake',
   'accountStatus',
@@ -61,6 +67,7 @@ export const MAIN_CALLS = [
   'voiceMicStatus',
   'voiceRequestMicPermission',
   'contextMenuAction',
+  'takePendingMcpInstall',
 ] as const;
 
 export type MainCall = (typeof MAIN_CALLS)[number];

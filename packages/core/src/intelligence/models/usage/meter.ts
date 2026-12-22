@@ -378,7 +378,10 @@ function record(
   tags: UsageTags,
   status: UsageRecord['status'],
   reported: LanguageModelV4Usage | null,
+  startedAt: number,
+  firstTokenAt?: number,
 ): Metered {
+  const finishedAt = Math.max(startedAt, firstTokenAt ?? startedAt, Date.now());
   // Some adapters leave all counts undefined when no usage was reported.
   const usage =
     reported &&
@@ -403,7 +406,10 @@ function record(
   try {
     sink.record({
       v: 1,
-      at: Date.now(),
+      at: finishedAt,
+      startedAt,
+      ...(firstTokenAt !== undefined && {firstTokenAt}),
+      finishedAt,
       feature: tags.feature ?? 'other',
       ...(tags.threadId ? {threadId: tags.threadId} : {}),
       ...(tags.projectId ? {projectId: tags.projectId} : {}),
@@ -460,7 +466,7 @@ export function meteringMiddleware(
 
       try {
         const result = await doGenerate();
-        const m = record(config, tags, 'ok', result.usage);
+        const m = record(config, tags, 'ok', result.usage, startedAt);
 
         if (hasObserver) {
           emitObservation(config, tags, m, {
@@ -481,7 +487,7 @@ export function meteringMiddleware(
         };
       } catch (err) {
         const status = isAbort(err, params.abortSignal) ? 'aborted' : 'error';
-        const m = record(config, tags, status, null);
+        const m = record(config, tags, status, null, startedAt);
 
         if (hasObserver) {
           emitObservation(config, tags, m, {
@@ -537,7 +543,7 @@ export function meteringMiddleware(
         settled = true;
         signal?.removeEventListener('abort', onAbort);
 
-        const m = record(config, tags, status, usage);
+        const m = record(config, tags, status, usage, startedAt, firstTokenAt);
 
         if (hasObserver) {
           emitObservation(config, tags, m, {
@@ -588,15 +594,15 @@ export function meteringMiddleware(
               return;
             }
 
-            if (hasObserver) {
-              if (
-                firstTokenAt === undefined &&
-                (value.type === 'text-delta' ||
+            if (
+              firstTokenAt === undefined &&
+              (value.type === 'tool-call' ||
+                ((value.type === 'text-delta' ||
                   value.type === 'reasoning-delta' ||
-                  value.type === 'tool-call')
-              ) {
-                firstTokenAt = Date.now();
-              }
+                  value.type === 'tool-input-delta') &&
+                  value.delta))
+            ) {
+              firstTokenAt = Math.max(startedAt, Date.now());
             }
 
             if (withContent) {

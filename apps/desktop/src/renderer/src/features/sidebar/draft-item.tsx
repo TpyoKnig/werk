@@ -44,6 +44,7 @@ import {threadPlace} from './thread-place';
 export interface DraftPlace {
   project: Project;
   place: string;
+  groupId?: string;
   parentId?: string | null;
 }
 
@@ -62,6 +63,7 @@ function pageOf({project, place}: Omit<DraftPlace, 'parentId'>): {
 }
 
 export function DraftItem({
+  groupId,
   project,
   place,
   parentId = null,
@@ -72,6 +74,7 @@ export function DraftItem({
   onOpen,
 }: {
   project: Project;
+  groupId?: string;
   /** 'local', 'cloud' or the worktree's id. */
   place: string;
   /** The thread it's drafted as a sub-thread of; null for a thread of its own. */
@@ -87,7 +90,14 @@ export function DraftItem({
   onOpen?: () => void;
 }): ReactNode {
   const {worktreeId, placement} = pageOf({project, place});
-  const key = newThreadKey(project.id, worktreeId ?? null, placement, parentId);
+  const key = newThreadKey(
+    project.id,
+    worktreeId ?? null,
+    placement,
+    parentId,
+    groupId,
+  );
+
   const segments = useKeptDraft(key);
   const attachmentCount = useDraftAttachmentCount(key);
   const draftedAt = useKeptDraftAt(key);
@@ -149,7 +159,9 @@ export function DraftItem({
 
   const open = () => {
     onOpen?.();
-    void host.newThread(project.id, worktreeId, placement, parentId);
+    if (groupId && groupId !== 'default')
+      void host.newThread(project.id, null, placement, parentId, groupId);
+    else void host.newThread(project.id, worktreeId, placement, parentId);
   };
 
   // As archiving a thread does: the open page gives way to the row below it, and Undo brings the text back.
@@ -165,6 +177,7 @@ export function DraftItem({
               : t =>
                   t.projectId === project.id &&
                   (t.worktreeId ?? null) === wt &&
+                  (!groupId || (t.workspaceGroupId ?? 'default') === groupId) &&
                   (t.placement ?? 'local') === placement,
           )
         : undefined;
@@ -180,6 +193,7 @@ export function DraftItem({
         next.worktreeId,
         next.placement,
         below.parentId ?? null,
+        below.groupId,
       );
     } else if (nextThread) void host.openThread(nextThread);
 
@@ -203,7 +217,11 @@ export function DraftItem({
     });
   };
 
-  const rowTitle = [title, showProject ? project.name : null, where?.label]
+  const projectLabel = groupId
+    ? (project.groups?.find(g => g.id === groupId)?.name ?? project.name)
+    : project.name;
+
+  const rowTitle = [title, showProject ? projectLabel : null, where?.label]
     .filter(Boolean)
     .join(' · ');
 
@@ -231,14 +249,14 @@ export function DraftItem({
                   render={
                     <span
                       className="flex items-center justify-center"
-                      aria-label={project.name}
+                      aria-label={projectLabel}
                     />
                   }
                 >
                   <ProjectGlyph icon={project.icon} size={14} />
                 </TooltipTrigger>
                 <TooltipContent side="right" sideOffset={6}>
-                  <span>{project.name}</span>
+                  <span>{projectLabel}</span>
                   {where && (
                     <span className="ml-1.5 font-mono text-[11px] text-muted-soft">
                       {where.label}

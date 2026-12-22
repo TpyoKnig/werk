@@ -141,7 +141,7 @@ export function resolveModel(
       effort,
       ...(!fastAllowed && effectiveConfig.fast ? {fast: false} : {}),
     },
-    use,
+    {...use, direct: !baseURL && !subscription},
   );
 
   return {

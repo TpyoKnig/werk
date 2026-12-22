@@ -46,6 +46,8 @@ export interface CollectionSpec {
   scope: 'account' | 'host';
   /** Whether the order of its records is kept (projects are listed in the user's order). */
   ordered?: boolean;
+  /** Fills in, in place, what a record saved by an older copy lacks; run on every record each time the kind is loaded. */
+  upgrade?: (record: never) => void;
 }
 
 interface Row {
@@ -152,6 +154,9 @@ export class DataStore {
           : Promise.resolve(0),
       ]);
     } while (written !== this.pendingWrite);
+
+    const upgrade = this.specs.find(s => s.kind === kind)?.upgrade;
+    if (upgrade) for (const row of rows) upgrade(row as never);
 
     const before = this.saved.get(kind) ?? new Map<string, string>();
     const after = new Map<string, string>();

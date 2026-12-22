@@ -5,6 +5,7 @@ import {
   estimateTokens as estimate,
 } from '../../shared/units.ts';
 import {type DurableCandidate, parseDurable} from './long-term.ts';
+import {NEXT_SECTION, stripLeakedSections} from './sections.ts';
 import {formatTranscript} from './transcript.ts';
 import type {Memory} from './types.ts';
 
@@ -295,31 +296,42 @@ function sections(...parts: (string | false | undefined)[]): string {
   return parts.filter(Boolean).join('\n\n');
 }
 
-const OTHER_SECTIONS =
-  /<(current-task|suggested-response|durable|working-set)>[\s\S]*?(?:<\/\1>|$)/g;
-
-/**
- * The share of a reply that is its observations. The other sections aren't kept in the log, so they don't count
- * towards its size.
- */
-export function notesShare(text: string): number {
-  if (!text.length) return 1;
-  const other = [...text.matchAll(OTHER_SECTIONS)].reduce(
-    (sum, match) => sum + match[0].length,
-    0,
-  );
-
-  return 1 - other / text.length;
-}
-
 /** The sections of an Observer's or Reflector's reply. A reply without tags is taken as the observations. */
 export function parseOutput(
   text: string,
 ): Omit<Memory, 'tokens'> & {durable: DurableCandidate[]} {
-  const section = (tag: string) =>
-    text.match(new RegExp(`<${tag}>([\\s\\S]*?)(?:</${tag}>|$)`))?.[1]?.trim();
+  const section = (tag: string): string | undefined => {
+    // Prefer a tag at the start of a line so inline mentions like `<working-set>` or
+    // "the <working-set> parser" inside prose are never mistaken for the real section opener.
+    const lineOpen = `(?:^|\\n)[ \\t]*<${tag}>`;
+    const anyOpen = `(?<!\`)<${tag}>`;
+    const nextSection = `(?=${NEXT_SECTION}|$)`;
 
-  const observations =
+    const closedLine = text.match(
+      new RegExp(`${lineOpen}([\\s\\S]*?)</${tag}>`),
+    );
+
+    if (closedLine) return closedLine[1]!.trim();
+
+    const closed = text.match(new RegExp(`${anyOpen}([\\s\\S]*?)</${tag}>`));
+    if (closed) return closed[1]!.trim();
+
+    // Unclosed tag: prefer a line-start opener, stopping at the next known section opener
+    // so a missing closing tag never swallows subsequent sections.
+    const unclosedLine = text.match(
+      new RegExp(`${lineOpen}([\\s\\S]*?)${nextSection}`),
+    );
+
+    if (unclosedLine) return unclosedLine[1]!.trim();
+
+    const unclosed = text.match(
+      new RegExp(`${anyOpen}([\\s\\S]*?)${nextSection}`),
+    );
+
+    return unclosed?.[1]?.trim();
+  };
+
+  const rawObservations =
     section('observations') ??
     text
       .replace(
@@ -328,6 +340,7 @@ export function parseOutput(
       )
       .trim();
 
+  const observations = stripLeakedSections(rawObservations);
   const currentTask = section('current-task');
   const suggestedResponse = section('suggested-response');
   const durable = parseDurable(section('durable'));

@@ -602,32 +602,35 @@ export class Bots {
   async onTurnFinished(threadId: string): Promise<void> {
     const bots = this.read().bots;
     const me = bots.find(b => b.threadId === threadId);
-    const reply = me
-      ? handoffReply(me, await this.deps.events(threadId), bots)
-      : await this.taskAnswer(threadId, bots);
 
-    if (!reply) return;
+    const post = (to: string, message: OutgoingMessage) => {
+      try {
+        this.deliver(to, message);
+      } catch (err) {
+        console.error(
+          `[bots] the answer from ${me?.name ?? `thread ${threadId}`} couldn't be sent back:`,
+          err,
+        );
+      }
+    };
 
-    try {
-      this.deliver(reply.threadId, reply.message);
-    } catch (err) {
-      console.error(
-        `[bots] the answer from ${me?.name ?? `thread ${threadId}`} couldn't be sent back:`,
-        err,
-      );
-    }
+    if (!me) return this.taskAnswer(threadId, bots, post);
+    const reply = handoffReply(me, await this.deps.events(threadId), bots);
+    if (reply) post(reply.threadId, reply.message);
   }
 
-  /** The answer of a thread a bot started, or sent a message to, for that bot. */
-  private async taskAnswer(threadId: string, bots: readonly StoredBot[]) {
+  /** Sends the answer of a thread a bot started, or sent a message to, back to that bot. */
+  private async taskAnswer(
+    threadId: string,
+    bots: readonly StoredBot[],
+    post: (threadId: string, message: OutgoingMessage) => void,
+  ) {
     const task = this.deps.thread(threadId);
-    if (!task) return null;
+    if (!task) return;
     const events = await this.deps.events(threadId);
     const asker = taskAsker(events);
     const bot = asker && bots.find(b => b.id === asker);
-    if (!bot) return null;
-
-    return taskReply({id: threadId, title: task.title}, events, bot);
+    if (bot) taskReply({id: threadId, title: task.title}, events, bot, post);
   }
 
   /** The bot that lives in this project, if any. */
@@ -1112,8 +1115,14 @@ export class Bots {
       const now = this.now();
       let sent = false;
 
-      for (const bot of this.read().bots)
-        for (const routine of bot.routines) {
+      for (const bot of this.read().bots) {
+        const ordered = [...bot.routines].sort(
+          (a, b) =>
+            (a.nextRunAt ?? Number.MAX_SAFE_INTEGER) -
+            (b.nextRunAt ?? Number.MAX_SAFE_INTEGER),
+        );
+
+        for (const routine of ordered) {
           if (
             !isDue(routine, now) ||
             this.deps.busy(bot.threadId) ||
@@ -1143,7 +1152,11 @@ export class Bots {
           } catch (err) {
             console.error(`[bots] ${bot.name}'s routine failed to run:`, err);
           }
+
+          // One routine per bot per tick; any other due routine stays unclaimed until the bot is idle again.
+          break;
         }
+      }
 
       if (this.sendGathered(now)) sent = true;
       if (sent) this.deps.changed();

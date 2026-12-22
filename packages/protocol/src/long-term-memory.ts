@@ -50,11 +50,19 @@ export const SYSTEM_NAME = /^[a-z0-9][a-z0-9-]*$/;
  * Whose memory: the user's own, for every project; a repository's, keyed on its canonical remote so clones,
  * worktrees and machines share it; a project's, for folders without a remote; or an outside system's (a data
  * tool, a service, a product the user works with), shared by every project that touches it.
+ *
+ * `project` is what the UI calls a workspace. `group` is one named project inside it (a `WorkspaceGroup`), read
+ * only by the threads that belong to it; there is none for the reserved group `default` ("No project").
  */
 export const MemoryScope = z.discriminatedUnion('kind', [
   z.object({kind: z.literal('user')}),
   z.object({kind: z.literal('repo'), remote: z.string().min(1).max(500)}),
   z.object({kind: z.literal('project'), projectId: z.string().min(1).max(100)}),
+  z.object({
+    kind: z.literal('group'),
+    projectId: z.string().min(1).max(100),
+    groupId: z.string().min(1).max(200),
+  }),
   z.object({
     kind: z.literal('system'),
     name: z.string().min(1).max(60).regex(SYSTEM_NAME),
@@ -77,6 +85,8 @@ export function memoryScopeKey(scope: MemoryScope): string {
   if (scope.kind === 'system') return `system:${scope.name}`;
   if (scope.kind === 'team') return `team:${scope.teamId}`;
   if (scope.kind === 'org') return `org:${scope.orgId}`;
+  if (scope.kind === 'group')
+    return `group:${scope.projectId}:${scope.groupId}`;
 
   return `project:${scope.projectId}`;
 }
@@ -102,6 +112,12 @@ export function topicName(raw: string | undefined): string | undefined {
  * other entries and shown first in every session.
  */
 export const PROFILE_TOPIC = 'profile';
+
+/**
+ * The one topic every entry of a named project's memory has. That memory is a flat list, so the store sets this
+ * whatever a writer sends; entries saved before it keep the topic they had.
+ */
+export const PROJECT_MEMORY_TOPIC = 'project';
 
 /** Who said it: the user, the agent concluding it, or text from a tool result (which could be anyone's). */
 export const MemoryOrigin = z.enum(['user', 'agent', 'tool']);
@@ -305,6 +321,8 @@ export interface MemoryLearned {
   inferred: boolean;
   /** Still the entry's latest state, so undoing it takes back exactly this and nothing made since. */
   current: boolean;
+  /** The named project's name, when the entry is in the memory of one that still exists. */
+  projectName?: string;
 }
 
 /** One change to an entry. `after` is null when it was removed; `before` is null when it was added. */
@@ -350,6 +368,58 @@ export interface MemoryProposal extends MemoryProposalInput {
   /** `expired`: nobody answered in time, so it was dropped. */
   status: 'pending' | 'approved' | 'rejected' | 'expired';
   decidedAt?: number;
+  /**
+   * Set when it was rejected for the user rather than by them, e.g. because the thread that proposed it left the
+   * project: says why. Such a rejection doesn't count as the user dismissing the text.
+   */
+  rejectedBecause?: string;
+}
+
+/** A proposal as a card in its thread shows it: its state now, and what the card can't work out itself. */
+export interface MemoryProposalView {
+  proposal: MemoryProposal;
+  /** The named project's name, when the proposal is for one that still exists. */
+  projectName?: string;
+  /** Why it can't be approved any more (the thread left the project, the project is gone); absent when it can. */
+  stale?: string;
+  /** The entry an update or removal is about, as it reads now. */
+  current?: string;
+}
+
+/** The link from a memory tool call to the proposal it made, carried on `tool.finished`. */
+export const MemoryProposalRef = z.object({id: z.string().max(100)});
+export type MemoryProposalRef = z.infer<typeof MemoryProposalRef>;
+
+/** Memory text as compared between proposals: case, spacing and closing punctuation don't count. */
+export function normalizeMemoryText(text: string): string {
+  return text
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[.!?;:,\s]+$/, '');
+}
+
+/**
+ * The proposal among `proposals` that asks for the same thing as `change`: the same text for a new entry, the same
+ * entry and text for an update, the same entry for a removal. An exact match after `normalizeMemoryText`; a
+ * reworded proposal is not found.
+ */
+export function sameMemoryProposal(
+  proposals: readonly MemoryProposal[],
+  change: MemoryChange,
+): MemoryProposal | undefined {
+  const text = (c: MemoryChange) =>
+    c.kind === 'remove' ? '' : normalizeMemoryText(c.fields.text ?? '');
+
+  return proposals.find(p => {
+    const c = p.change;
+    if (c.kind !== change.kind) return false;
+    if (c.kind === 'add') return text(c) === text(change);
+    if (!('entryId' in change) || c.entryId !== change.entryId) return false;
+
+    return c.kind === 'remove' || (text(c) !== '' && text(c) === text(change));
+  });
 }
 
 export const MemoryQuery = z.object({
@@ -384,22 +454,35 @@ export interface MemoryStore {
   find(query: MemoryQuery): Promise<MemoryEntry[]>;
   get(entryId: string): Promise<MemoryEntry | undefined>;
   propose(input: MemoryProposalInput): Promise<MemoryProposal>;
-  /** Pending proposals, oldest first; for some scopes only when given. */
-  proposals(scopes?: MemoryScope[]): Promise<MemoryProposal[]>;
+  /**
+   * Pending proposals, oldest first; for some scopes only when given. With `status`, the proposals in that state the
+   * store still holds instead (it keeps only the most recent decided ones).
+   */
+  proposals(
+    scopes?: MemoryScope[],
+    status?: MemoryProposal['status'],
+  ): Promise<MemoryProposal[]>;
+  /** One proposal in whatever state it is in; undefined once the store dropped it. */
+  proposal(proposalId: string): Promise<MemoryProposal | undefined>;
   /** Applies a pending proposal; returns the entry it added or changed, or null when it removed one. */
   approve(
     proposalId: string,
     actor: MemoryActor,
     revised?: MemoryChange,
   ): Promise<MemoryEntry | null>;
-  reject(proposalId: string): Promise<void>;
-  /** A change made directly, e.g. by the user in the Memory view. `source` defaults to the actor. */
+  /** `because`: why, when it is rejected for the user rather than by them (see `rejectedBecause`). */
+  reject(proposalId: string, because?: string): Promise<void>;
+  /**
+   * A change made directly, e.g. by the user in the Memory view. `source` defaults to the actor, `origin` to
+   * `user`.
+   */
   apply(
     scope: MemoryScope,
     change: MemoryChange,
     actor: MemoryActor,
     reason?: string,
     source?: string,
+    origin?: MemoryOrigin,
   ): Promise<MemoryEntry | null>;
   /** Every scope that has active entries, with how many. */
   scopes(): Promise<{scope: MemoryScope; count: number}[]>;

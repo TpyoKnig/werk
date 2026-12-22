@@ -29,7 +29,7 @@ export type SettingsDeps = Pick<
   | 'broadcastSession'
   | 'broadcastSettings'
 > &
-  Partial<Pick<AppContext, 'bots' | 'telemetry'>>;
+  Partial<Pick<AppContext, 'bots' | 'telemetry' | 'env'>>;
 
 /**
  * Applies a settings change from any client: the settings page, a proposal card, or the agent's tool.
@@ -159,7 +159,7 @@ export function applySettings(
     threads.invalidateAll();
   }
 
-  if (checkSoon) startCredentialCheck(ctx, checkSoon);
+  if (checkSoon && !ctx.env?.ephemeral) startCredentialCheck(ctx, checkSoon);
 
   // Settings don't change what the thread did, so its events stay out of the push.
   ctx.broadcastSession(false);

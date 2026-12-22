@@ -225,4 +225,32 @@ describe('groupByStatus', () => {
 
     assert.deepEqual(groups[1]?.worktreeIds, ['c', 'a', 'b']);
   });
+
+  it('leaves an empty No issue out when the main checkout is not there', () => {
+    const issues = project([issue('E-1', s('Todo', 'unstarted'))]);
+
+    assert.deepEqual(
+      summary(
+        groupByStatus({
+          worktrees: [w('a', 'E-1')],
+          mainThreads: [],
+          issues,
+          emptyFallback: false,
+        }),
+      ),
+      ['status:todo:a'],
+    );
+
+    assert.deepEqual(
+      summary(
+        groupByStatus({
+          worktrees: [w('a', 'E-1'), w('b')],
+          mainThreads: [],
+          issues,
+          emptyFallback: false,
+        }),
+      ),
+      ['none:b', 'status:todo:a'],
+    );
+  });
 });

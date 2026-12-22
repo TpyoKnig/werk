@@ -1,0 +1,169 @@
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {
+  constants,
+  copyFileSync,
+  createReadStream,
+  lstatSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from 'node:fs';
+import {join} from 'node:path';
+
+import {repository} from './release-github.mjs';
+import {readPlan} from './release-plan.mjs';
+import {versionOf} from './release-version.mjs';
+
+export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+
+export function filenames(version) {
+  assert(versionOf(`v${version}`), 'Invalid asset version.');
+  const mac = `n8n-Werk-${version}-mac`;
+
+  return {
+    dmg: `${mac}.dmg`,
+    installer: 'n8n-Werk-mac.dmg',
+    loop: 'Loop-mac.dmg',
+    zip: `${mac}.zip`,
+    map: `${mac}.zip.blockmap`,
+    macFeed: 'latest-mac.yml',
+    cli: `werk-cli-${version}.tgz`,
+    loopCli: `loop-cli-${version}.tgz`,
+    linux: `n8n-Werk-${version}-linux-x86_64.AppImage`,
+    appImage: 'n8n-Werk-linux-x86_64.AppImage',
+    linuxFeed: 'latest-linux.yml',
+  };
+}
+
+export async function verifyPackagedFeed(path) {
+  const {parse} = await import('yaml');
+  const config = parse(readFileSync(path, 'utf8'));
+  assert.equal(config.provider, 'github');
+  assert.equal(`${config.owner}/${config.repo}`, repository);
+  assert(
+    !config.private &&
+      !config.token &&
+      (!config.host || config.host === 'github.com') &&
+      (!config.protocol || config.protocol === 'https'),
+    'Updates must work with anonymous access to github.com.',
+  );
+}
+
+export async function hashStream(stream) {
+  const sha256 = createHash('sha256');
+  const sha512 = createHash('sha512');
+  let size = 0;
+
+  for await (const bytes of stream) {
+    size += bytes.length;
+    sha256.update(bytes);
+    sha512.update(bytes);
+  }
+
+  assert(size, 'Empty release asset.');
+
+  return {
+    size,
+    digest: `sha256:${sha256.digest('hex')}`,
+    sha512: sha512.digest('base64'),
+  };
+}
+
+// One set of invariants for the staged files and the actual public downloads.
+export async function verifyMetadata(version, hashes, read) {
+  const {parse} = await import('yaml');
+  const names = filenames(version);
+  assert.deepEqual(Object.keys(hashes).sort(), Object.values(names).sort());
+
+  for (const [name, alias] of [
+    [names.dmg, names.installer],
+    [names.dmg, names.loop],
+    [names.cli, names.loopCli],
+    [names.linux, names.appImage],
+  ]) {
+    assert.deepEqual(
+      hashes[name],
+      hashes[alias],
+      `${alias} differs from ${name}`,
+    );
+  }
+
+  for (const [feed, payloads] of [
+    [names.macFeed, [names.zip, names.dmg]],
+    [names.linuxFeed, [names.linux]],
+  ]) {
+    const bytes = await read(feed);
+    assert.equal(
+      `sha256:${sha256(bytes)}`,
+      hashes[feed].digest,
+      `${feed} changed`,
+    );
+
+    const info = parse(bytes.toString());
+    assert.equal(info.version, version);
+    assert.equal(info.path, payloads[0]);
+    assert.equal(info.sha512, hashes[info.path].sha512);
+    assert.deepEqual(info.files.map(f => f.url).sort(), [...payloads].sort());
+
+    for (const {url, size, sha512} of info.files) {
+      assert.equal(size, hashes[url].size, `Wrong size for ${url}`);
+      assert.equal(sha512, hashes[url].sha512, `Wrong SHA-512 for ${url}`);
+    }
+  }
+}
+
+export async function stagedHashes(dir, version) {
+  const names = filenames(version);
+  // Avoid storing a duplicate AppImage in Actions.
+  const image = join(dir, names.linux);
+  assert(lstatSync(image).isFile(), 'Expected a regular AppImage.');
+  if (!readdirSync(dir).includes(names.appImage))
+    copyFileSync(image, join(dir, names.appImage), constants.COPYFILE_EXCL);
+  assert.deepEqual(
+    readdirSync(dir).sort(),
+    Object.values(names).sort(),
+    'Unexpected release files.',
+  );
+
+  const hashes = {};
+
+  for (const name of Object.values(names)) {
+    const file = join(dir, name);
+    assert(lstatSync(file).isFile(), `Expected a regular file: ${name}`);
+    hashes[name] = await hashStream(createReadStream(file));
+  }
+
+  return hashes;
+}
+
+export function releaseContext(env, plan) {
+  return {
+    repository,
+    source: env.SOURCE,
+    build: env.BUILD_RUN,
+    ci: env.CI_RUN,
+    planHash: env.PLAN_HASH,
+    version: plan.version,
+    target: plan.target,
+    notesHash: sha256(plan.notes),
+  };
+}
+
+if (import.meta.main) {
+  const {RUNNER_TEMP, VERSION, OPERATION} = process.env;
+  const dir = join(RUNNER_TEMP, 'assets');
+  const hashes = await stagedHashes(dir, VERSION);
+  await verifyMetadata(VERSION, hashes, name => readFileSync(join(dir, name)));
+
+  if (OPERATION === 'build') {
+    const plan = readPlan(process.env);
+    const context = releaseContext(process.env, plan);
+    writeFileSync(
+      join(RUNNER_TEMP, 'release-evidence.json'),
+      JSON.stringify({...context, hashes}),
+    );
+  }
+
+  console.log(`Verified every staged asset for ${VERSION}.`);
+}

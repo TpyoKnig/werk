@@ -1,9 +1,4 @@
-import type {SkillInfo} from '@n8n-werk/protocol';
-
-/** A skill name without its namespace: `create-pr` for `n8n:create-pr`. */
-function bareName(name: string): string {
-  return name.slice(name.lastIndexOf(':') + 1);
-}
+import {bareSkillName, type SkillInfo} from '@n8n-werk/protocol';
 
 /**
  * The listed skill `name` refers to. Skills from a plugin or a team's folder may be listed with a namespace
@@ -17,12 +12,12 @@ export function resolveSkill(
 ): {skill: SkillInfo} | {error: string} {
   const exact = byName.get(name);
   if (exact) return {skill: exact};
-  const bare = bareName(name);
+  const bare = bareSkillName(name);
 
   const matches =
     bare === name
       ? [...byName.values()].filter(
-          s => s.name.includes(':') && bareName(s.name) === bare,
+          s => s.name.includes(':') && bareSkillName(s.name) === bare,
         )
       : [byName.get(bare)].filter(s => s !== undefined);
 

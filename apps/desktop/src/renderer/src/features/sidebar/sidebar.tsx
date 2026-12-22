@@ -1,4 +1,8 @@
-import type {Project, Workspace} from '@n8n-werk/protocol/host-api/types';
+import type {
+  BranchPr,
+  Project,
+  Workspace,
+} from '@n8n-werk/protocol/host-api/types';
 import type {ReactNode} from 'react';
 import {useMemo} from 'react';
 
@@ -54,6 +58,7 @@ export function Sidebar({
   usage,
   onOpenThread,
   onOpenConflicts,
+  onOpenPr,
   onOpenTerminal,
   onOpenCloudSettings,
 }: {
@@ -111,6 +116,8 @@ export function Sidebar({
   onOpenThread?: () => void;
   /** Opens the page to resolve a checkout's conflicts by hand. */
   onOpenConflicts?: (place: Place) => void;
+  /** Opens the in-app PR diff viewer for a worktree's pull request. */
+  onOpenPr?: (target: {place: Place; pr: BranchPr; branch: string}) => void;
   /** Goes to a place (Local, or a worktree) and brings a terminal tab there to the front. */
   onOpenTerminal?: (place: Place) => void;
   /** Opens Settings → Cloud, from a project's Cloud place. */
@@ -131,6 +138,7 @@ export function Sidebar({
   const editProject = useStableCallback(onEditProject);
   const openThread = useStableCallback(onOpenThread);
   const openConflicts = useStableCallback(onOpenConflicts);
+  const openPr = useStableCallback(onOpenPr);
   const openTerminal = useStableCallback(onOpenTerminal);
   const openCloudSettings = useStableCallback(onOpenCloudSettings);
 
@@ -341,6 +349,7 @@ export function Sidebar({
             onEditProject={editProject}
             onOpenThread={onOpenThread && openThread}
             onOpenConflicts={onOpenConflicts && openConflicts}
+            onOpenPr={onOpenPr && openPr}
             onOpenTerminal={onOpenTerminal && openTerminal}
             onOpenCloudSettings={onOpenCloudSettings && openCloudSettings}
           />

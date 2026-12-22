@@ -858,3 +858,40 @@ test('worktrees made outside n8n Werk can be deleted from disk, keeping dirty on
 
   host.dispose();
 });
+
+test('syncWorktree fetches non-default remote base branches (origin/<branch>) before syncing', async () => {
+  const {dir, origin, work, h, projectId, stored, host} = await setup();
+
+  // Create and push a non-default branch `release` on origin.
+  const other = join(dir, 'other');
+  git(dir, 'clone', '-q', origin, other);
+  git(other, 'checkout', '-q', '-b', 'release');
+  commit(other, 'release-v1.txt', 'v1\n');
+  git(other, 'push', '-q', '-u', 'origin', 'release');
+
+  // Fetch release into main checkout so we can cut a worktree from origin/release.
+  git(work, 'fetch', '-q', 'origin', 'release');
+  const created = await h.createWorktree(projectId, {
+    branch: 'feat-on-release',
+    from: 'origin/release',
+  });
+
+  const id = created.worktreeId!;
+  const wtPath = stored(id)!.repos[0]!.path;
+  assert.equal(readFileSync(join(wtPath, 'release-v1.txt'), 'utf8'), 'v1\n');
+
+  // Push a new commit to origin/release from the other clone.
+  commit(other, 'release-v2.txt', 'v2\n');
+  git(other, 'push', '-q', 'origin', 'release');
+
+  // syncWorktree must fetch origin/release (not only origin/main) and bring v2 in.
+  const synced = await h.syncWorktree(projectId, id, {
+    strategy: 'merge',
+    commit: false,
+  });
+
+  assert.doesNotMatch(synced.message, /Already up to date/);
+  assert.equal(readFileSync(join(wtPath, 'release-v2.txt'), 'utf8'), 'v2\n');
+
+  host.dispose();
+});

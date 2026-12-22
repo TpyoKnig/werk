@@ -42,14 +42,21 @@ import {
 
 import {host} from '@/lib/host';
 
+import {keepDismissed} from './mod-banner';
+
 export const EMPTY_MOD_UI: ModUiSnapshot = {
   panels: [],
   railPages: [],
   commands: [],
   threadBadges: [],
   threadMenus: [],
+  workspaceMenus: [],
+  sourceControlMenus: [],
   statusPills: [],
+  composerBanners: [],
 };
+
+const NONE_DISMISSED: ReadonlySet<string> = new Set();
 
 const MOD_ICONS: Record<string, LucideIcon> = {
   activity: ActivityIcon,
@@ -80,10 +87,14 @@ const MOD_ICONS: Record<string, LucideIcon> = {
 };
 
 export interface ModUiContextValue {
+  openBrowserTab?: (
+    threadId: string | undefined,
+    url: unknown,
+  ) => Promise<void>;
   snapshot: ModUiSnapshot;
   /** True once the initial modsUiList() call has resolved. */
   loaded: boolean;
-  /** Bumps whenever modsUiChanged or modsChanged fires so open slots can re-render on hot-reload. */
+  /** Bumps when a mod starts or is reloaded, or its slots change, so open slots draw again. */
   revision: number;
   /** Subscribe to live `ctx.emit(event, data)` pushes for a specific mod. */
   subscribeEvent: (
@@ -91,6 +102,9 @@ export interface ModUiContextValue {
     fn: (payload: ModEventPayload) => void,
   ) => () => void;
   refresh: () => Promise<void>;
+  /** Composer banners the user closed, by `bannerKey`, until their message changes. */
+  dismissedBanners: ReadonlySet<string>;
+  dismissBanner: (key: string) => void;
 }
 
 export const ModUiContext = createContext<ModUiContextValue>({
@@ -99,6 +113,8 @@ export const ModUiContext = createContext<ModUiContextValue>({
   revision: 0,
   subscribeEvent: () => () => {},
   refresh: async () => {},
+  dismissedBanners: NONE_DISMISSED,
+  dismissBanner: () => {},
 });
 
 export function useModUiContext(): ModUiContextValue {
@@ -118,6 +134,7 @@ export function useModUi(enabled = true): ModUiContextValue {
   const [snapshot, setSnapshot] = useState<ModUiSnapshot>(EMPTY_MOD_UI);
   const [loaded, setLoaded] = useState(false);
   const [revision, setRevision] = useState(0);
+  const [dismissedBanners, setDismissedBanners] = useState(NONE_DISMISSED);
   const listenersRef = useRef(
     new Map<string, Set<(payload: ModEventPayload) => void>>(),
   );
@@ -126,8 +143,10 @@ export function useModUi(enabled = true): ModUiContextValue {
 
   const slotKey = (snap: ModUiSnapshot) =>
     [
-      ...snap.panels.map(p => `p:${p.modId}:${p.id}:${p.title}`),
-      ...snap.railPages.map(p => `r:${p.modId}:${p.id}:${p.title}`),
+      ...snap.panels.map(p => `p:${p.modId}:${p.id}:${p.title}:${p.version}`),
+      ...snap.railPages.map(
+        p => `r:${p.modId}:${p.id}:${p.title}:${p.version}`,
+      ),
     ].join('|');
 
   const syncSnapshot = useCallback(
@@ -139,7 +158,11 @@ export function useModUi(enabled = true): ModUiContextValue {
         const nextKey = slotKey(next);
         const slotsChanged = nextKey !== slotKeyRef.current;
         slotKeyRef.current = nextKey;
-        setSnapshot(next);
+        setSnapshot({...EMPTY_MOD_UI, ...next});
+        setDismissedBanners(old =>
+          keepDismissed(old, next.composerBanners ?? []),
+        );
+
         setLoaded(true);
         if (forceBump || slotsChanged) setRevision(r => r + 1);
       } catch {
@@ -159,7 +182,7 @@ export function useModUi(enabled = true): ModUiContextValue {
       .then(next => {
         if (!active) return;
         slotKeyRef.current = slotKey(next);
-        setSnapshot(next);
+        setSnapshot({...EMPTY_MOD_UI, ...next});
         setLoaded(true);
         setRevision(r => r + 1);
       })
@@ -171,8 +194,9 @@ export function useModUi(enabled = true): ModUiContextValue {
       void syncSnapshot(false);
     });
 
+    // Not a reason to draw every panel again: this also fires when one fails, which would only fail again.
     const offMods = host.onModsChanged(() => {
-      void syncSnapshot(true);
+      void syncSnapshot(false);
     });
 
     const offEvt = host.onModEvent(payload => {
@@ -212,6 +236,11 @@ export function useModUi(enabled = true): ModUiContextValue {
     [],
   );
 
+  const dismissBanner = useCallback(
+    (key: string) => setDismissedBanners(old => new Set(old).add(key)),
+    [],
+  );
+
   return useMemo(
     () => ({
       snapshot: enabled ? snapshot : EMPTY_MOD_UI,
@@ -219,7 +248,18 @@ export function useModUi(enabled = true): ModUiContextValue {
       revision: enabled ? revision : 0,
       subscribeEvent,
       refresh,
+      dismissedBanners,
+      dismissBanner,
     }),
-    [enabled, snapshot, loaded, revision, subscribeEvent, refresh],
+    [
+      enabled,
+      snapshot,
+      loaded,
+      revision,
+      subscribeEvent,
+      refresh,
+      dismissedBanners,
+      dismissBanner,
+    ],
   );
 }

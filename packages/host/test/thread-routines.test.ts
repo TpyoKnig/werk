@@ -297,3 +297,58 @@ test('the panel adds a schedule to a thread, but not to an archived one or a bot
   assert.deepEqual(routines.list('old'), []);
   assert.deepEqual(routines.list('bot'), []);
 });
+
+test('two routines due on the same thread in one tick send only one and keep the second for the next idle tick', async () => {
+  const now = {t: NINE};
+  const {routines, sent} = await setup(now);
+
+  routines.save('t1', {
+    prompt: 'First reminder',
+    schedule: {kind: 'once', date: '2026-03-10', time: '09:15'},
+  });
+
+  routines.save('t1', {
+    prompt: 'Second reminder',
+    schedule: {kind: 'once', date: '2026-03-10', time: '09:30'},
+  });
+
+  now.t = new Date(2026, 2, 10, 10, 0).getTime();
+  routines.tick();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0]!.message.text, 'First reminder');
+  assert.equal(routines.list('t1').length, 1);
+  assert.equal(routines.list('t1')[0]!.prompt, 'Second reminder');
+
+  routines.tick();
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1]!.message.text, 'Second reminder');
+  assert.deepEqual(routines.list('t1'), []);
+});
+
+test('a recurring routine does not starve an overdue reminder with an earlier nextRunAt', async () => {
+  const now = {t: NINE};
+  const {routines, sent} = await setup(now);
+
+  // Created first: hourly recurring routine (first due at 10:00).
+  routines.save('t1', {
+    prompt: 'Hourly check',
+    schedule: {kind: 'hourly', minute: 0},
+  });
+
+  // Created second: one-off reminder due earlier (09:30).
+  routines.save('t1', {
+    prompt: 'Overdue reminder',
+    schedule: {kind: 'once', date: '2026-03-10', time: '09:30'},
+  });
+
+  // Both are due by 10:05; the overdue reminder (09:30) must run before the hourly check (10:00).
+  now.t = new Date(2026, 2, 10, 10, 5).getTime();
+  routines.tick();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0]!.message.text, 'Overdue reminder');
+
+  // Next idle tick runs the hourly check.
+  routines.tick();
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1]!.message.text, 'Hourly check');
+});

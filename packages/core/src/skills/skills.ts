@@ -17,6 +17,8 @@ export interface SkillRoot {
   scope: SkillScope;
   /** `dir` as the user would recognize it. */
   label: string;
+  /** Plugin the skills come from; it prefixes their names, e.g. `eng:code-review`. */
+  namespace?: string;
   /** When set, the root lives inside this sandbox rather than on the host filesystem. */
   sandbox?: Pick<Sandbox, 'readDir' | 'readFile'>;
 }
@@ -147,7 +149,16 @@ export async function listSkills(
       const parsed = parseSkill(text, entry);
       if ('error' in parsed) problems.push({file, error: parsed.error});
       else
-        skills.push({...parsed, scope: root.scope, file, location: root.label});
+        skills.push({
+          ...parsed,
+          name:
+            root.namespace && !parsed.name.includes(':')
+              ? `${root.namespace}:${parsed.name}`
+              : parsed.name,
+          scope: root.scope,
+          file,
+          location: root.label,
+        });
     }
   }
 

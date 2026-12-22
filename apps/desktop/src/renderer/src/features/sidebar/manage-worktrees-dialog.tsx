@@ -11,6 +11,7 @@ import {
   FolderGit2Icon,
   GitBranchIcon,
   GitMergeIcon,
+  GitPullRequestClosedIcon,
   PlusIcon,
 } from 'lucide-react';
 import {
@@ -54,7 +55,7 @@ interface InLoopItem {
   path: string;
   adopted: boolean;
   dirty: number;
-  finished: 'merged' | 'deleted' | null;
+  finished: 'merged' | 'closed' | 'deleted' | null;
   threadCount: number;
 }
 
@@ -89,6 +90,12 @@ function StatusBadges({item}: {item: InLoopItem}): ReactNode {
         <span className="inline-flex items-center gap-0.5 rounded-(--radius-xs) bg-hairline-soft px-1.5 py-0.5 text-muted-ink">
           <GitMergeIcon size={10} />
           Merged
+        </span>
+      )}
+      {item.finished === 'closed' && (
+        <span className="inline-flex items-center gap-0.5 rounded-(--radius-xs) bg-hairline-soft px-1.5 py-0.5 text-muted-ink">
+          <GitPullRequestClosedIcon size={10} />
+          PR closed
         </span>
       )}
       {item.finished === 'deleted' && (

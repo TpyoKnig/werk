@@ -6,7 +6,9 @@ import {
   artifactKind,
 } from '@n8n-werk/protocol/host-api/artifacts';
 import {
+  CodeGuideSnapshot as CodeGuideSnapshotSchema,
   type CodeGuideSnapshot,
+  guideDiagramFile,
   SHOW_CODE_GUIDE,
 } from '@n8n-werk/protocol/host-api/code-guide';
 
@@ -111,6 +113,33 @@ test('excerpts use saved text, absolute line numbers and two lines of context', 
 
   assert.equal(guideExcerpt(deeper, 0)?.firstLine, 3);
   assert.equal(guideExcerpt(snapshot, 1), null);
+});
+
+test('a step diagram stays in the snapshot and names its saved page by step number', () => {
+  const diagram = {
+    type: 'sequence' as const,
+    actors: ['UI', 'Host'],
+    messages: [{from: 'UI', to: 'Host', label: 'getCodeGuide'}],
+  };
+
+  const withDiagram = {
+    ...snapshot,
+    references: [{...snapshot.references[0]!, diagram}],
+  };
+
+  assert.deepEqual(
+    CodeGuideSnapshotSchema.parse(withDiagram).references[0]?.diagram,
+    diagram,
+  );
+
+  // Guides saved before diagrams existed still load.
+  assert.equal(
+    CodeGuideSnapshotSchema.parse(snapshot).references[0]?.diagram,
+    undefined,
+  );
+
+  assert.equal(guideDiagramFile(0), 'step-1.html');
+  assert.equal(guideExcerpt(withDiagram, 0)?.reference.diagram, diagram);
 });
 
 test('scroll tracking follows the last reference to pass the reading line in either direction', () => {

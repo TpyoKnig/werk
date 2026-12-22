@@ -1,5 +1,11 @@
 export {McpRegistry, type McpRegistryOptions} from './catalog.ts';
-export {globalMcpFile, loopHome, parseMcpFile} from './config.ts';
+export {
+  globalMcpFile,
+  loopHome,
+  parseMcpFile,
+  PROJECT_MCP_FILE,
+  projectMcpFiles,
+} from './config.ts';
 export {
   DocumentMcpConfig,
   type DocumentMcpConfigOptions,
@@ -18,7 +24,11 @@ export {
   oauthCallbackPage,
   type OAuthCallbackPageOptions,
 } from './oauth-page.ts';
-export type {BeforeCall, RawToolResult} from './manager.ts';
+export {
+  type BeforeCall,
+  type RawToolResult,
+  readOnlyMcpTool,
+} from './manager.ts';
 export {
   connectRunMcp,
   emptyMcpRuntime,
@@ -28,6 +38,10 @@ export {
 export {readRunConfig} from './run-config.ts';
 export {
   type McpProject,
+  type McpServerStatus,
+  type McpTrustRequest,
+  type McpUntrustedFile,
+  type McpView,
   McpService,
   type McpServiceOptions,
 } from './service.ts';
@@ -40,3 +54,4 @@ export {
   SKILLS_EXTENSION_ID,
   supportsSkillsExtension,
 } from './skills.ts';
+export {FileTrustStore, type TrustStore} from './trust.ts';

@@ -219,6 +219,20 @@ export function viewText(input: unknown): string {
   ].join('\n');
 }
 
+/** A step's diagram in a word: what it holds, since the terminal can't draw it. */
+function diagramLine(diagram: unknown): string[] {
+  const d = (diagram ?? null) as Props | null;
+  if (!d) return [];
+  if (d.type === 'sequence')
+    return [
+      `│    Diagram: ${list(d.actors).length} actors, ${list(d.messages).length} messages`,
+    ];
+
+  return [
+    `│    Diagram: ${list(d.nodes).length} boxes, ${list(d.edges).length} arrows`,
+  ];
+}
+
 /** A `show_code_guide` walkthrough as text: its question and answer, then each reference with its comment. */
 export function codeGuideText(input: unknown): string {
   const guide = (input ?? {}) as Props;
@@ -233,6 +247,7 @@ export function codeGuideText(input: unknown): string {
       ...str(r.comment)
         .split('\n')
         .map(line => `│    ${line}`),
+      ...diagramLine(r.diagram),
     ]),
     '└',
   ].join('\n');

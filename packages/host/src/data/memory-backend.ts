@@ -63,6 +63,10 @@ export class MemoryBackend implements DataBackend {
           if (row !== undefined) ordered.set(id, row);
         }
 
+        for (const [id, row] of rows) {
+          if (!ordered.has(id)) ordered.set(id, row);
+        }
+
         this.kinds.set(kind, ordered);
       } else this.kinds.set(kind, rows);
 

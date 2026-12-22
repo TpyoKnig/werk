@@ -1,5 +1,9 @@
 name: Build Linux AppImage
 description: Package, verify and upload the x86_64 desktop release assets.
+inputs:
+  retention-days:
+    description: Keep release builds long enough for approval and recovery.
+    default: '2'
 runs:
   using: composite
   steps:
@@ -30,4 +34,4 @@ runs:
           apps/desktop/dist/latest-linux.yml
         if-no-files-found: error
         compression-level: 0
-        retention-days: 2
+        retention-days: ${{ inputs.retention-days }}

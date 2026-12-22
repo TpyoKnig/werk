@@ -290,11 +290,25 @@ export function useAppState(callbacks: Callbacks) {
     let disposed = false;
     let loadGen = 0;
 
-    const loadBots = () =>
+    const BOTS_RETRY_DELAYS_MS = [500, 1500, 3000, 5000] as const;
+    let botsRetryAttempt = 0;
+    let botsRetryTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearBotsRetry = () => {
+      if (botsRetryTimer !== null) {
+        clearTimeout(botsRetryTimer);
+        botsRetryTimer = null;
+      }
+    };
+
+    const fetchBots = () => {
+      clearBotsRetry();
+
       void host
         .listBots()
         .then(v => {
           if (disposed) return;
+          botsRetryAttempt = 0;
           botProjects.current = new Set(v.bots.map(b => b.projectId));
           mutedBotProjects.current = new Set(
             v.bots.filter(b => b.muted).map(b => b.projectId),
@@ -304,7 +318,24 @@ export function useAppState(callbacks: Callbacks) {
             v.bots.filter(b => b.muted).map(b => b.id),
           );
         })
-        .catch(() => {});
+        .catch(() => {
+          if (disposed) return;
+          const delay = BOTS_RETRY_DELAYS_MS[botsRetryAttempt];
+
+          if (delay !== undefined) {
+            botsRetryAttempt++;
+            botsRetryTimer = setTimeout(() => {
+              botsRetryTimer = null;
+              if (!disposed) fetchBots();
+            }, delay);
+          }
+        });
+    };
+
+    const loadBots = () => {
+      botsRetryAttempt = 0;
+      fetchBots();
+    };
 
     const loadInitial = () => {
       const gen = ++loadGen;
@@ -356,8 +387,11 @@ export function useAppState(callbacks: Callbacks) {
       const ws = lastWorkspace.current;
       const nonBotProject =
         ws?.projects.find(
-          p => p.id === ws.activeProjectId && !botProjects.current.has(p.id),
-        ) ?? ws?.projects.find(p => !botProjects.current.has(p.id));
+          p =>
+            p.id === ws.activeProjectId &&
+            !p.botId &&
+            !botProjects.current.has(p.id),
+        ) ?? ws?.projects.find(p => !p.botId && !botProjects.current.has(p.id));
 
       const showFallback = () => {
         if (disposed) return;
@@ -742,9 +776,10 @@ export function useAppState(callbacks: Callbacks) {
     window.addEventListener(OPEN_BOARD_EVENT, onProjectPage);
     window.addEventListener(NEW_THREAD_EVENT, cancelOpening);
 
-    // After a remote event stream drops and reconnects, catch up the open thread so a turn that finished while
-    // disconnected never stays stuck streaming.
+    // After a remote event stream drops and reconnects, refresh bots and catch up the open thread so a turn that
+    // finished while disconnected never stays stuck streaming.
     const onReconnected = () => {
+      loadBots();
       const id = openThread.current;
       if (!id || catchingUp) return;
       catchingUp = [];
@@ -860,8 +895,14 @@ export function useAppState(callbacks: Callbacks) {
           status === 'step-limit' ||
           status === 'context-full';
 
+        const nextBotProjectIds = new Set(
+          next.projects.filter(p => p.botId).map(p => p.id),
+        );
+
         const isBot = (t: (typeof finished)[number]) =>
-          botProjects.current.has(t.projectId) || Boolean(t.privateTo);
+          botProjects.current.has(t.projectId) ||
+          nextBotProjectIds.has(t.projectId) ||
+          Boolean(t.privateTo);
 
         const negative = finished.filter(t => isNegative(t.lastTurnStatus));
         let kind: ChimeKind;
@@ -882,6 +923,7 @@ export function useAppState(callbacks: Callbacks) {
 
     return () => {
       disposed = true;
+      clearBotsRetry();
       retryBootstrapRef.current = null;
       skipBootstrapRef.current = null;
       cancelAnimationFrame(frame);

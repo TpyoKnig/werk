@@ -49,6 +49,47 @@ test('threads that start threads, bots included, are told how to link one', () =
   assert.doesNotMatch(body ?? '', link);
 });
 
+test('agents hear of workspace projects only while they are on', () => {
+  const threads = {} as NonNullable<Parameters<typeof appTools>[0]['threads']>;
+  const told = /move_to_project|between projects|orchestrat|"plan"/;
+
+  const offered = (projects?: boolean) => {
+    const provider = appTools({worktree, threads, projects});
+    const ns = provider.deferred![0]!;
+
+    return {
+      text: JSON.stringify([
+        provider.sections,
+        ns.summary,
+        Object.values(ns.tools).map(t => [
+          t.spec.description,
+          t.spec.inputSchema,
+        ]),
+      ]),
+      takes: (name: string, input: unknown) =>
+        ns.tools[name]!.spec.parse(input).ok,
+    };
+  };
+
+  const move = {action: 'move_to_project', to: 'Launch'};
+  const plan = {
+    action: 'plan',
+    items: [{title: 'A', branch: 'a', prompt: 'Do A'}],
+  };
+
+  for (const off of [offered(), offered(false)]) {
+    assert.doesNotMatch(off.text, told);
+    assert.equal(off.takes(APP_TOOLS.worktree, move), false);
+    assert.equal(off.takes(APP_TOOLS.thread, plan), false);
+    assert.equal(off.takes(APP_TOOLS.worktree, {action: 'show'}), true);
+  }
+
+  const on = offered(true);
+  assert.match(on.text, told);
+  assert.equal(on.takes(APP_TOOLS.worktree, move), true);
+  assert.equal(on.takes(APP_TOOLS.thread, plan), true);
+});
+
 test('hosts without app tools do not get worktree guidance', () => {
   const provider = appTools({});
   assert.equal(provider.sections, undefined);

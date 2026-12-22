@@ -10,7 +10,6 @@ import {
   CheckIcon,
   ChevronDownIcon,
   CircleAlertIcon,
-  ExternalLinkIcon,
   LifeBuoyIcon,
   LightbulbIcon,
   MessageCircleIcon,
@@ -32,7 +31,6 @@ import {
 import {Textarea} from '@/components/ui/textarea';
 import {host} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
-import {notify} from '@/lib/notify';
 import {isShortcut, shortcutHint} from '@/lib/shortcuts';
 import {cn} from '@/lib/utils';
 
@@ -86,7 +84,6 @@ export function FeedbackDialog({
       {open && (
         <FeedbackForm
           key={nonce}
-          nonce={nonce}
           initialCategory={category}
           onReportProblem={onReportProblem}
         />
@@ -96,11 +93,9 @@ export function FeedbackDialog({
 }
 
 function FeedbackForm({
-  nonce,
   initialCategory,
   onReportProblem,
 }: {
-  nonce: number;
   initialCategory: FeedbackCategory;
   onReportProblem?: () => void;
 }) {
@@ -190,19 +185,7 @@ function FeedbackForm({
       });
 
       if (result.status === 'submitted' || result.status === 'partial') {
-        if (result.issueUrl) {
-          setReceipt(result);
-        } else {
-          notify(
-            category === 'bug'
-              ? 'Bug report sent — thank you!'
-              : category === 'idea'
-                ? 'Idea sent — thank you!'
-                : 'Feedback sent — thank you!',
-          );
-
-          closeFeedback(nonce);
-        }
+        setReceipt(result);
 
         return;
       }
@@ -250,18 +233,6 @@ function FeedbackForm({
               'Thanks for the feedback — it has been logged for the team.'}
           </DialogDescription>
         </DialogHeader>
-
-        {receipt.issueUrl && (
-          <a
-            href={receipt.issueUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="flex items-center justify-between gap-2 rounded-(--radius-control) border border-hairline-soft bg-surface-card px-3 py-2 type-small text-ink transition-colors hover:bg-floor-hover"
-          >
-            <span className="truncate font-medium">{receipt.issueUrl}</span>
-            <ExternalLinkIcon className="size-3.5 shrink-0 text-muted-ink" />
-          </a>
-        )}
 
         <DialogFooter>
           <Button size="sm" onClick={() => closeFeedback()}>

@@ -106,12 +106,8 @@ function formatKeyTokens(
   return chordTokens({mods: normalizeMods(mods), label: keyLabel}, IS_MAC);
 }
 
-const WINDOW_KEY_MAP: Record<string, string> = {
-  w: 'w',
-  n: 'n',
-  t: 't',
-  comma: ',',
-};
+/** The characters of the window shortcuts main sends to the capture handler (Cmd+W/N/T/,). */
+const WINDOW_KEYS = new Set(['w', 'n', 't', ',']);
 
 export function TerminalKeyBindings(): ReactElement {
   const settings = useTerminalSettings();
@@ -137,10 +133,9 @@ export function TerminalKeyBindings(): ReactElement {
   useEffect(() => {
     if (!dialogOpen || !recording) return;
 
-    const unregister = registerShortcutsCapture(keyId => {
-      const mapped = WINDOW_KEY_MAP[keyId];
-      if (!mapped) return;
-      setDraftKey(mapped);
+    const unregister = registerShortcutsCapture(char => {
+      if (!WINDOW_KEYS.has(char)) return;
+      setDraftKey(char);
       setDraftCode(undefined);
       setDraftMods([IS_MAC ? 'meta' : 'ctrl']);
       setRecording(false);

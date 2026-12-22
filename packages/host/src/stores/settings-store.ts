@@ -253,7 +253,7 @@ interface StoredAuth {
 const VERSION = 5;
 const DEFAULTS: StoredSettings = {
   version: VERSION,
-  policy: 'yolo',
+  policy: 'auto',
   credentials: [],
   models: [],
   defaultModelId: null,

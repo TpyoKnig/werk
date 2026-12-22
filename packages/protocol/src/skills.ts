@@ -35,6 +35,11 @@ export const SkillInfo = z.object({
 });
 export type SkillInfo = z.infer<typeof SkillInfo>;
 
+/** A skill name without its plugin: `code-review` for `eng:code-review`. */
+export function bareSkillName(name: string): string {
+  return name.slice(name.lastIndexOf(':') + 1);
+}
+
 /** The skills a client shows for one project, or for no project (global settings). */
 export const SkillsView = z.object({
   projectId: z.string().nullable(),

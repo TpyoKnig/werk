@@ -121,7 +121,7 @@ export interface ModThreadBadgeInput {
   tooltip?: string;
 }
 
-export interface ModThreadMenuDef {
+export interface ModMenuDef {
   id: string;
   label: string;
   icon?: string;
@@ -136,6 +136,17 @@ export interface ModStatusPillInput {
   tone?: ModUiTone;
   rpcMethod?: string;
   rpcPayload?: unknown;
+}
+
+export interface ModComposerBannerInput {
+  text: string;
+  /** Quieter text after the message. It can change without bringing back a banner the user dismissed. */
+  detail?: string;
+  icon?: string;
+  tone?: ModUiTone;
+  /** Shows the banner only in this thread; in every thread when absent. */
+  threadId?: string;
+  action?: {label: string; rpcMethod: string; rpcPayload?: unknown};
 }
 
 /**
@@ -192,14 +203,17 @@ export interface HostModContext {
   };
   /** Pushes a live event to any mounted UI slot for this mod. */
   emit(event: string, data?: unknown): void;
-  /** Registers native UI slots (right/bottom panel tabs, rail pages, commands, thread badges/menus, status pills). */
+  /** Registers native UI slots (right/bottom panel tabs, rail pages, commands, thread badges, thread/workspace/Source Control menus, status pills, composer banners). */
   readonly ui: {
     registerPanel(def: ModPanelDef): () => void;
     registerRailPage(def: ModRailPageDef): () => void;
     registerCommand(def: ModCommandDef): () => void;
-    registerThreadMenu(def: ModThreadMenuDef): () => void;
+    registerThreadMenu(def: ModMenuDef): () => void;
+    registerWorkspaceMenu(def: ModMenuDef): () => void;
+    registerSourceControlMenu(def: ModMenuDef): () => void;
     setThreadBadge(threadId: string, badge: ModThreadBadgeInput | null): void;
     setStatusPill(id: string, pill: ModStatusPillInput | null): void;
+    setComposerBanner(id: string, banner: ModComposerBannerInput | null): void;
   };
   /** Read-only workspace and thread metadata. */
   readonly workspace: {

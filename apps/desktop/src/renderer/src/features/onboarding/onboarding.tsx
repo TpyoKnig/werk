@@ -1,10 +1,9 @@
 import type {AppSettings} from '@n8n-werk/protocol/host-api/types';
 import {ArrowLeftIcon} from 'lucide-react';
-import {useEffect, useState} from 'react';
+import {useEffect} from 'react';
 
 import {AppearanceStep} from './appearance-step';
 import {ConnectStep} from './connect-step';
-import type {ImportKind} from './import-choices';
 import {ImportStep} from './import-step';
 import {ModelStep} from './model-step';
 import {Progress} from './progress';
@@ -31,19 +30,7 @@ export function Onboarding({
   initialStep?: StepId;
 }) {
   const ob = useOnboarding({settings, onSettings, onDone, initialStep});
-  const [editingImport, setEditingImport] = useState<ImportKind | null>(null);
   const {busy, current, advanceFrom, goBack} = ob;
-  const activeImportEdit = current === 'import' ? editingImport : null;
-
-  const handleBack = () => {
-    if (activeImportEdit !== null) {
-      setEditingImport(null);
-
-      return;
-    }
-
-    goBack();
-  };
 
   // Keyboard navigation: Enter advances on welcome/appearance, Esc steps back (closing subviews first).
   useEffect(() => {
@@ -63,13 +50,6 @@ export function Onboarding({
         }
       } else if (e.key === 'Escape' && current !== 'welcome') {
         e.preventDefault();
-
-        if (activeImportEdit !== null) {
-          setEditingImport(null);
-
-          return;
-        }
-
         goBack();
       }
     };
@@ -77,7 +57,7 @@ export function Onboarding({
     window.addEventListener('keydown', onKeyDown);
 
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [busy, current, advanceFrom, goBack, activeImportEdit]);
+  }, [busy, current, advanceFrom, goBack]);
 
   const isLastStep = ob.stepIndex === ob.steps.length - 1;
 
@@ -132,6 +112,7 @@ export function Onboarding({
               onBaseURLChange={ob.handleBaseURLChange}
               connected={ob.connected}
               connectedModel={ob.connectedModel}
+              connectedProviders={ob.connectedProviders}
               connectedAccount={ob.connectedAccount}
               detectedClaudeSession={ob.detectedClaudeSession}
               busy={ob.busy}
@@ -149,7 +130,10 @@ export function Onboarding({
                 if (ob.needsModel) {
                   void ob.advanceFrom('connect', undefined, meta);
                 } else {
-                  void ob.run(() => ob.advanceFrom('connect', undefined, meta));
+                  void ob.run(async () => {
+                    await ob.makeConnectionDefault();
+                    await ob.advanceFrom('connect', undefined, meta);
+                  });
                 }
               }}
               onSkipConnect={() =>
@@ -199,8 +183,6 @@ export function Onboarding({
                 onFinish={(importedFrom, options) =>
                   ob.advanceFrom('import', importedFrom, options)
                 }
-                editing={activeImportEdit}
-                onEditingChange={setEditingImport}
               />
             </div>
           )}
@@ -215,7 +197,7 @@ export function Onboarding({
               <button
                 type="button"
                 disabled={ob.busy}
-                onClick={handleBack}
+                onClick={goBack}
                 className="-ml-2 inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2 py-1 text-[13px] text-muted-soft transition-colors hover:bg-floor-hover hover:text-ink disabled:opacity-50"
               >
                 <ArrowLeftIcon className="size-3.5 shrink-0" />
@@ -227,7 +209,7 @@ export function Onboarding({
             <Progress
               steps={ob.steps}
               index={ob.stepIndex}
-              disabled={ob.busy || activeImportEdit !== null}
+              disabled={ob.busy}
               onSelect={step => ob.setCurrent(step)}
             />
           </div>

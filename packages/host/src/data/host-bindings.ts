@@ -33,6 +33,7 @@ interface PathedProject {
     repos: {repoRoot?: string; path?: string}[];
   }[];
   cloud?: unknown;
+  botId?: string;
 }
 
 /**
@@ -289,6 +290,9 @@ export function mergeProjectRecord<T extends PathedProject>(
   const cloud = existing.cloud ?? incoming.cloud;
   if (!existing.cloud && incoming.cloud) changed = true;
 
+  const botId = existing.botId ?? incoming.botId;
+  if (!existing.botId && incoming.botId) changed = true;
+
   if (!changed) return null;
 
   return preserveProjectPaths(
@@ -297,6 +301,7 @@ export function mergeProjectRecord<T extends PathedProject>(
       sources,
       ...(worktrees.length > 0 && {worktrees}),
       ...(cloud !== undefined && {cloud}),
+      ...(botId !== undefined && {botId}),
     },
     existing,
   );

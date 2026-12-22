@@ -1,8 +1,8 @@
 import {z} from 'zod';
 
 import {AppProposal} from './app.ts';
-import {RecalledEntry} from './long-term-memory.ts';
-import {McpUpdateCard} from './mcp.ts';
+import {MemoryProposalRef, RecalledEntry} from './long-term-memory.ts';
+import {McpSignInClient, McpUpdateCard} from './mcp.ts';
 import {MAX_REMEMBERED_RULES, PermissionRule} from './permissions.ts';
 import {MAX_QUESTIONS, Question, QuestionAnswer} from './question.ts';
 import {
@@ -40,6 +40,8 @@ export const PendingAction = z.discriminatedUnion('kind', [
     server: z.string(),
     tool: z.string(),
     input: z.unknown(),
+    /** Known OAuth provider identity of the live connection (never the raw URL, which may carry secrets). */
+    client: McpSignInClient.optional(),
     /** What the call would do, in one plain sentence, when one was written for the card. */
     summary: z.string().max(300).optional(),
     /** Host-verified context of a one-time reply. The actual text lives in input[textField]. */
@@ -213,6 +215,10 @@ export const UsageRecord = z.object({
   v: z.literal(1),
   /** When the call ended (ms since epoch). */
   at: z.number(),
+  /** Measured call times in epoch ms. Only streaming calls can report a first token. */
+  startedAt: z.number().int().nonnegative().optional(),
+  firstTokenAt: z.number().int().nonnegative().optional(),
+  finishedAt: z.number().int().nonnegative().optional(),
   feature: UsageFeature,
   threadId: z.string().optional(),
   projectId: z.string().optional(),
@@ -643,6 +649,9 @@ export const CoreEvent = z.discriminatedUnion('type', [
     ...base,
     type: z.literal('tool.finished'),
     callId: z.string(),
+    /** Execution span of `run` in epoch ms (excludes streamed input and pre-run approval, includes approvals requested during `run`). Absent if the tool never ran. */
+    startedAt: z.number().int().nonnegative().optional(),
+    finishedAt: z.number().int().nonnegative().optional(),
     ok: z.boolean(),
     summary: z.string(),
     /** Exit status of a completed foreground command, independent of tool success. */
@@ -652,6 +661,8 @@ export const CoreEvent = z.discriminatedUnion('type', [
     /** File edits made inside a compound tool such as `run_script` or `spawn_agent`, in order. */
     fileEdits: z.array(ToolFileEdit).optional(),
     scriptSteps: z.array(ScriptStep).optional(),
+    /** The memory proposal the call made, waiting for the user on a card that outlasts the turn. */
+    memoryProposal: MemoryProposalRef.optional(),
   }),
   /**
    * A command that runs in the background changed state: it started (the call returned while it kept running), the agent

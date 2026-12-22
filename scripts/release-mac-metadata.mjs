@@ -1,9 +1,35 @@
+import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {createReadStream} from 'node:fs';
 import {readFile, writeFile} from 'node:fs/promises';
-import {basename} from 'node:path';
+import {basename, join} from 'node:path';
 
 import {parseDocument} from 'yaml';
+
+// Squirrel.Mac requires the bundle identity and Developer ID team of the
+// installed Loop and Werk copies. Check these before testing or shipping.
+export function signedMacVersion(app) {
+  execFileSync('codesign', [
+    '--verify',
+    '--deep',
+    '--strict',
+    '-R=identifier "com.riqwan.rokura" and anchor apple generic and certificate leaf[subject.OU] = "GRHFXT3RL9"',
+    app,
+  ]);
+
+  return execFileSync(
+    'plutil',
+    [
+      '-extract',
+      'CFBundleShortVersionString',
+      'raw',
+      '-o',
+      '-',
+      join(app, 'Contents/Info.plist'),
+    ],
+    {encoding: 'utf8'},
+  ).trim();
+}
 
 async function fileMetadata(path) {
   const hash = createHash('sha512');

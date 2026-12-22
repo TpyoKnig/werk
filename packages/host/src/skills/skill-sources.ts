@@ -763,6 +763,7 @@ export class SkillSourcesService {
             dir: plugin.skillDir,
             scope: 'global',
             label: source.name,
+            namespace: plugin.id,
           });
         }
       } else {

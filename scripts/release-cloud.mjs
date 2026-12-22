@@ -13,13 +13,13 @@
 //     3. Verifies https://loop-34-49-224-49.sslip.io/healthz returns 200 {"ok":true}.
 //     4. Opens a one-line sync PR in n8n-io/model-training updating n8n_loop_image_tag (pass --no-infra-pr to skip).
 //
-// Run with `pnpm release:cloud` (defaults to apps/desktop/package.json version),
-// `pnpm release:cloud 0.1.40`, or `pnpm release:cloud --dry-run`.
+// Cloud Run deployments come from the protected Release workflow. GKE stays operator-driven.
 import {execFileSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
+import {deployCloudRun} from './release-cloud-run.mjs';
 import {resolveVersion} from './release-version.mjs';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -356,6 +356,13 @@ const {version: current} = JSON.parse(
 );
 
 const version = resolveVersion(current, positional[0] ?? current);
+const source = process.env.WERK_CLOUD_SOURCE;
+
+if (isCloudRun && !dryRun && (!source || positional.length)) {
+  throw new Error(
+    'Dispatch the protected Cloud Run job with pnpm release:cloud.',
+  );
+}
 
 // Preflight checks.
 if (!works('docker', ['buildx', 'version'])) {
@@ -373,14 +380,14 @@ if (!isCloudRun && !skipInfraPr && !works('gh', ['auth', 'status'])) {
   process.exit(1);
 }
 
-const versionTag = `${IMAGE_NAME}:${version}`;
+const versionTag = `${IMAGE_NAME}:${(isCloudRun && source) || version}`;
 const latestTag = `${IMAGE_NAME}:latest`;
 
 let gkeEndpoint = null;
 
 if (isCloudRun) {
   console.log(
-    `Cloud release v${version} (target: cloud-run)\n` +
+    `Cloud release ${source ?? version} (target: cloud-run)\n` +
       `  Project:  ${GCP_PROJECT}\n` +
       `  Region:   ${GCP_REGION}\n` +
       `  Service:  ${CLOUD_RUN_SERVICE}\n` +
@@ -422,7 +429,26 @@ if (dryRun) {
   process.exit(0);
 }
 
-// 1. Build and push linux/amd64 container image.
+if (isCloudRun) {
+  await deployCloudRun({
+    project: GCP_PROJECT,
+    region: GCP_REGION,
+    service: CLOUD_RUN_SERVICE,
+    image: IMAGE_NAME,
+    source,
+    health: HEALTH_URL,
+    run,
+    capture,
+    waitForHealth: waitForHealthz,
+    summary: process.env.GITHUB_STEP_SUMMARY,
+    output: process.env.GITHUB_OUTPUT,
+  });
+
+  process.exit(0);
+}
+
+// Legacy GKE release.
+
 run('gcloud', [
   'auth',
   'configure-docker',
@@ -469,80 +495,48 @@ console.log(`\nPushed ${pinnedImage}`);
 
 // 3. Roll out to target runtime and verify /healthz.
 let prUrl = null;
-let healthUrl = HEALTH_URL;
+const token = capture('gcloud', ['auth', 'print-access-token']);
+const depPath = `/apis/apps/v1/namespaces/${K8S_NAMESPACE}/deployments/${K8S_DEPLOYMENT}`;
 
-if (isCloudRun) {
-  run('gcloud', [
-    'run',
-    'deploy',
-    CLOUD_RUN_SERVICE,
-    `--project=${GCP_PROJECT}`,
-    `--region=${GCP_REGION}`,
-    `--image=${pinnedImage}`,
-    '--quiet',
-  ]);
-
-  if (!process.env.N8N_WERK_HEALTH_URL && !process.env.N8N_LOOP_HEALTH_URL) {
-    const serviceUrl = capture('gcloud', [
-      'run',
-      'services',
-      'describe',
-      CLOUD_RUN_SERVICE,
-      `--project=${GCP_PROJECT}`,
-      `--region=${GCP_REGION}`,
-      '--format=value(status.url)',
-    ]);
-
-    if (serviceUrl) {
-      healthUrl = `${serviceUrl.replace(/\/$/, '')}/api/health`;
-    }
-  }
-
-  await waitForHealthz(healthUrl);
-} else {
-  const token = capture('gcloud', ['auth', 'print-access-token']);
-  const depPath = `/apis/apps/v1/namespaces/${K8S_NAMESPACE}/deployments/${K8S_DEPLOYMENT}`;
-
-  await k8sRequest(gkeEndpoint, token, depPath, {
-    method: 'PATCH',
-    headers: {'Content-Type': 'application/strategic-merge-patch+json'},
-    body: JSON.stringify({
-      spec: {
-        template: {
-          metadata: {
-            annotations: {
-              'n8n-loop.io/released-version': version,
-              'n8n-loop.io/released-at': new Date().toISOString(),
-            },
-          },
-          spec: {
-            containers: [{name: K8S_CONTAINER, image: pinnedImage}],
+await k8sRequest(gkeEndpoint, token, depPath, {
+  method: 'PATCH',
+  headers: {'Content-Type': 'application/strategic-merge-patch+json'},
+  body: JSON.stringify({
+    spec: {
+      template: {
+        metadata: {
+          annotations: {
+            'n8n-loop.io/released-version': version,
+            'n8n-loop.io/released-at': new Date().toISOString(),
           },
         },
+        spec: {
+          containers: [{name: K8S_CONTAINER, image: pinnedImage}],
+        },
       },
-    }),
-  });
+    },
+  }),
+});
 
-  await waitForRollout(gkeEndpoint, token, pinnedImage);
-  await waitForHealthz(healthUrl);
+await waitForRollout(gkeEndpoint, token, pinnedImage);
+await waitForHealthz(HEALTH_URL);
 
-  // 4. Open a one-line sync PR in n8n-io/model-training so Terraform stays in sync.
-  if (!skipInfraPr) {
-    try {
-      prUrl = openInfraSyncPr(version, digest);
-    } catch (err) {
-      console.error(
-        `\nWarning: cloud deploy succeeded, but opening the ${INFRA_REPO} sync PR failed:\n` +
-          `  ${err instanceof Error ? err.message : String(err)}\n` +
-          `Update ${INFRA_TFVARS} manually to: n8n_loop_image_tag = "@${digest}"`,
-      );
-    }
+// 4. Open a one-line sync PR in n8n-io/model-training so Terraform stays in sync.
+if (!skipInfraPr) {
+  try {
+    prUrl = openInfraSyncPr(version, digest);
+  } catch (err) {
+    console.error(
+      `\nWarning: cloud deploy succeeded, but opening the ${INFRA_REPO} sync PR failed:\n` +
+        `  ${err instanceof Error ? err.message : String(err)}\n` +
+        `Update ${INFRA_TFVARS} manually to: n8n_loop_image_tag = "@${digest}"`,
+    );
   }
 }
 
 console.log(
   `\nReleased cloud server v${version} (${TARGET})\n` +
     `  Image:  ${pinnedImage}\n` +
-    `  Health: ${healthUrl}` +
+    `  Health: ${HEALTH_URL}` +
     (prUrl ? `\n  Sync PR: ${prUrl}` : ''),
 );

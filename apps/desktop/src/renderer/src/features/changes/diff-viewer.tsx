@@ -143,6 +143,7 @@ export function DiffViewer(props: Props) {
     const shownModel = whole === 'deleted' ? originalModel : modifiedModel;
     const commentSide = whole === 'deleted' ? 'old' : 'new';
     let diff: monaco.editor.IStandaloneDiffEditor | null = null;
+    let diffViewModel: monaco.editor.IDiffEditorViewModel | null = null;
     let side: monaco.editor.ICodeEditor;
     let orig: monaco.editor.ICodeEditor | null = null;
     let revealFrame = 0;
@@ -229,7 +230,12 @@ export function DiffViewer(props: Props) {
         diffWordWrap: 'on',
       });
 
-      diff.setModel({original: originalModel, modified: modifiedModel});
+      diffViewModel = diff.createViewModel({
+        original: originalModel,
+        modified: modifiedModel,
+      });
+
+      diff.setModel(diffViewModel);
       const changed = diff;
       folded = false;
       changed.onDidUpdateDiff(() => {
@@ -772,9 +778,11 @@ export function DiffViewer(props: Props) {
       setLineChanges(null);
       if (revealFrame) cancelAnimationFrame(revealFrame);
       hostEl.style.visibility = '';
-      // Detach models before disposing so Monaco cancels any in-flight worker diff cleanly.
-      diff?.setModel(null);
+      // Monaco 0.52 leaks the RefCounted wrapper created inside setModel(), so disposing the editor alone
+      // never disposes the DiffEditorViewModel (or cancels its in-flight worker diff). Dispose it directly
+      // right after the editor so the cancellation token fires before the deferred model disposal.
       (diff ?? side).dispose();
+      diffViewModel?.dispose();
       setTimeout(() => {
         originalModel.dispose();
         modifiedModel.dispose();

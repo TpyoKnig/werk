@@ -27,9 +27,21 @@ export function isN8nOnlyClient(
   return client === 'google' || client === 'slack';
 }
 
+/**
+ * Where the user picks the repositories n8n Werk's GitHub app can use. Signing in alone doesn't give it their private
+ * ones: GitHub also wants the app installed on the account or organization that owns them.
+ */
+export const GITHUB_INSTALL_URL =
+  'https://github.com/apps/n8n-werk/installations/new';
+
 /** What signing in looks like for a server with a client from the file. */
 export function signInNote(client: McpSignInClient, name: string): string {
-  return client === 'google'
-    ? `Once it's added, sign in with your n8n Google account. One sign-in covers Gmail, Drive, Calendar, Docs and Sheets.`
-    : `Once it's added, sign in to ${name} with your n8n account.`;
+  switch (client) {
+    case 'google':
+      return "Once it's added, sign in with your n8n Google account. One sign-in covers Gmail, Drive, Calendar, Docs and Sheets.";
+    case 'github':
+      return "Once it's added, sign in with your GitHub account, then choose the repositories it can use.";
+    default:
+      return `Once it's added, sign in to ${name} with your n8n account.`;
+  }
 }

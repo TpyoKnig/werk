@@ -124,7 +124,7 @@ export class HostRuntime {
   resume(): void {
     if (this.remote) return;
     if (this.deps.server) this.deps.server.push('resume', null);
-    else this.host?.context.follows?.resume();
+    else this.host?.context.resume();
   }
 
   windowFocus(focused: boolean): void {
@@ -145,6 +145,13 @@ export class HostRuntime {
       this.deps.server.call<number>('runningJobs').catch(() => 0),
       new Promise<number>(resolve => setTimeout(() => resolve(0), 1000)),
     ]);
+  }
+
+  /** The user's workspaces, once the local host has started; fails when it couldn't. */
+  async projectCount(): Promise<number | undefined> {
+    return this.deps.server
+      ? this.deps.server.call<number>('projectCount')
+      : this.host?.context.projectCount();
   }
 
   /** Connects to the signed-in user's remote cloud account server (works in both server and in-process modes). */

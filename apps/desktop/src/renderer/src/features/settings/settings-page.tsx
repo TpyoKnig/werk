@@ -6,6 +6,7 @@ import {McpPanel} from '@/features/mcp';
 import {ModsTab, type ModsState} from '@/features/mods';
 
 import {AccessibilityTab} from './accessibility-tab';
+import {AdvancedTab} from './advanced-tab';
 import {AgentTab, type Save} from './agent-tab';
 import {CloudTab} from './cloud-tab';
 import {EditorTab} from './editor-tab';
@@ -95,6 +96,7 @@ export function SettingsPage({
         )}
         {tab === 'updates' && <UpdatesTab blurb={current.blurb} />}
         {tab === 'flags' && <FeatureFlagsTab blurb={current.blurb} />}
+        {tab === 'advanced' && <AdvancedTab blurb={current.blurb} />}
       </PageBody>
     </Page>
   );

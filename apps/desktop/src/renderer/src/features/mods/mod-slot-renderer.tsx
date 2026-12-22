@@ -4,65 +4,75 @@ import type {
 } from '@n8n-werk/protocol/host-api/mods';
 import {checkView} from '@n8n-werk/protocol/host-api/views';
 import {AlertCircleIcon, Loader2Icon, RefreshCwIcon} from 'lucide-react';
-import {
-  Component,
-  type ErrorInfo,
-  type ReactNode,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 
 import {Button} from '@/components/ui/button';
 import {ViewCard} from '@/features/views/view-card';
 import {host, previewSrc} from '@/lib/host';
+import {ipcErrorMessage} from '@/lib/ipc-error';
 import {notify} from '@/lib/notify';
 import {cn} from '@/lib/utils';
 
+import {ModBoundary} from './mod-boundary';
+import {modMessageHandler} from './mod-bridge';
 import {useModUiContext} from './use-mod-ui';
 
-interface BoundaryProps {
+/** A panel or page that couldn't be drawn: what happened, and another try. */
+function SlotProblem({
+  title,
+  message,
+  busy,
+  onRetry,
+  className,
+}: {
   title: string;
-  children: ReactNode;
-}
-
-interface BoundaryState {
-  error: Error | null;
-}
-
-class ModSlotErrorBoundary extends Component<BoundaryProps, BoundaryState> {
-  state: BoundaryState = {error: null};
-
-  static getDerivedStateFromError(error: Error): BoundaryState {
-    return {error};
-  }
-
-  componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error(`[mod-slot:${this.props.title}] render error:`, error, info);
-  }
-
-  render() {
-    if (this.state.error) {
-      return (
-        <div
-          role="alert"
-          className="m-3 rounded-(--radius-control) border border-error-ink/25 bg-error-soft p-3 text-error-ink"
-        >
-          <div className="flex items-center gap-2 font-medium type-small">
-            <AlertCircleIcon size={14} aria-hidden="true" />
-            <span>{this.props.title} crashed</span>
-          </div>
-          <p className="mt-1 opacity-90 type-caption">
-            {this.state.error.message}
-          </p>
+  message: string;
+  busy: boolean;
+  onRetry: () => void;
+  className?: string;
+}) {
+  return (
+    <div
+      role="alert"
+      className={cn(
+        'rounded-(--radius-control) border border-error-ink/25 bg-error-soft p-3 text-error-ink',
+        className,
+      )}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex min-w-0 items-start gap-2 pt-0.5 font-medium type-small">
+          <AlertCircleIcon
+            size={14}
+            aria-hidden="true"
+            className="mt-0.5 shrink-0"
+          />
+          <span className="min-w-0 break-words">
+            {title} couldn&apos;t load
+          </span>
         </div>
-      );
-    }
-
-    return this.props.children;
-  }
+        <Button
+          size="sm"
+          variant="ghost"
+          aria-disabled={busy || undefined}
+          aria-busy={busy || undefined}
+          onClick={() => {
+            if (!busy) onRetry();
+          }}
+          className="h-6 shrink-0 px-2 text-error-ink type-caption"
+        >
+          <RefreshCwIcon
+            size={12}
+            aria-hidden="true"
+            className={cn(busy && 'motion-safe:animate-spin')}
+          />
+          Retry
+        </Button>
+      </div>
+      <p className="mt-1 max-h-40 overflow-y-auto break-words opacity-90 type-caption">
+        {message}
+      </p>
+    </div>
+  );
 }
 
 const ROOT_THEME_VARS = [
@@ -121,12 +131,14 @@ function collectThemeVars(): {
 }
 
 function SandboxedModHtml({
+  threadId,
   modId,
   title,
   url,
   html,
   className,
 }: {
+  threadId?: string;
   modId: string;
   title: string;
   url?: string;
@@ -134,7 +146,7 @@ function SandboxedModHtml({
   className?: string;
 }) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
-  const {subscribeEvent} = useModUiContext();
+  const {subscribeEvent, openBrowserTab} = useModUiContext();
   const [nonce] = useState(() => {
     const bytes = new Uint8Array(16);
     crypto.getRandomValues(bytes);
@@ -177,50 +189,19 @@ function SandboxedModHtml({
   }, [nonce]);
 
   useEffect(() => {
-    const onMessage = (e: MessageEvent) => {
-      if (e.source !== iframeRef.current?.contentWindow) return;
-      const d = e.data as
-        | {
-            __loopModNonce?: string;
-            type?: string;
-            reqId?: number;
-            method?: string;
-            payload?: unknown;
-          }
-        | undefined;
-
-      if (!d || d.__loopModNonce !== nonce) return;
-
-      if (d.type === 'ready') {
-        pushTheme();
-
-        return;
-      }
-
-      if (d.type !== 'rpc' || !d.method) return;
-
-      const reqId = d.reqId;
-      void host
-        .modsRpc({id: modId, method: d.method, payload: d.payload})
-        .then(value => {
-          iframeRef.current?.contentWindow?.postMessage(
-            {__loopModNonce: nonce, type: 'rpc-res', reqId, ok: true, value},
-            '*',
-          );
-        })
-        .catch(err => {
-          iframeRef.current?.contentWindow?.postMessage(
-            {
-              __loopModNonce: nonce,
-              type: 'rpc-res',
-              reqId,
-              ok: false,
-              error: err instanceof Error ? err.message : String(err),
-            },
-            '*',
-          );
-        });
-    };
+    const onMessage = modMessageHandler({
+      frame: () => iframeRef.current?.contentWindow ?? null,
+      nonce,
+      modId,
+      ready: pushTheme,
+      rpc: (method, payload) => host.modsRpc({id: modId, method, payload}),
+      browserOpenModIds: async () =>
+        (await host.modsUiList()).browserOpenModIds,
+      openBrowserTab: async url => {
+        if (!openBrowserTab) throw new Error('Browser unavailable.');
+        await openBrowserTab(threadId, url);
+      },
+    });
 
     window.addEventListener('message', onMessage);
 
@@ -247,7 +228,7 @@ function SandboxedModHtml({
       offEvt();
       mo.disconnect();
     };
-  }, [modId, nonce, subscribeEvent, pushTheme]);
+  }, [modId, nonce, subscribeEvent, pushTheme, threadId, openBrowserTab]);
 
   return (
     <iframe
@@ -282,7 +263,12 @@ export function ModSlotRenderer({
   className?: string;
 }) {
   const {subscribeEvent, revision} = useModUiContext();
-  const [result, setResult] = useState<ModUiRenderResult | null>(null);
+  const [rendered, setRendered] = useState<{
+    result: ModUiRenderResult;
+    threadId?: string;
+  } | null>(null);
+
+  const result = rendered?.result;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -301,57 +287,71 @@ export function ModSlotRenderer({
     ],
   );
 
-  const load = useCallback(async () => {
-    try {
-      const next = await host.modsUiRender({
-        modId,
-        kind,
-        slotId,
-        context: stableContext,
-      });
+  // Only the latest request may show its answer: a slow one can finish after the thread or the mod changed.
+  const requestRef = useRef(0);
 
-      setError(null);
-      setResult(next);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [modId, kind, slotId, stableContext]);
+  const draw = useCallback(async () => {
+    const request = ++requestRef.current;
 
-  useEffect(() => {
-    let active = true;
-    void host
-      .modsUiRender({
-        modId,
-        kind,
-        slotId,
-        context: stableContext,
-      })
-      .then(next => {
-        if (!active) return;
-        setError(null);
-        setResult(next);
-        setLoading(false);
-      })
-      .catch(err => {
-        if (!active) return;
-        setError(err instanceof Error ? err.message : String(err));
-        setLoading(false);
-      });
+    const outcome = await host
+      .modsUiRender({modId, kind, slotId, context: stableContext})
+      .then(
+        next => ({next, error: null}),
+        (err: unknown) => ({next: null, error: ipcErrorMessage(err)}),
+      );
 
     return () => {
-      active = false;
-    };
-  }, [modId, kind, slotId, stableContext, revision]);
-
-  // For declarative views, automatically re-render when the host mod calls ctx.emit(...).
-  useEffect(() => {
-    return subscribeEvent(modId, () => {
-      if (result?.kind === 'view') {
-        void load();
+      if (request !== requestRef.current) return;
+      if (outcome.next) {
+        setRendered({result: outcome.next, threadId: stableContext.threadId});
       }
+
+      setError(outcome.error);
+      setLoading(false);
+    };
+  }, [modId, kind, slotId, stableContext]);
+
+  const load = useCallback(() => draw().then(show => show()), [draw]);
+
+  const retry = () => {
+    setLoading(true);
+    void load();
+  };
+
+  useEffect(() => {
+    void draw().then(show => show());
+
+    return () => {
+      requestRef.current += 1;
+    };
+  }, [draw, revision]);
+
+  // Declarative views draw again when the mod calls ctx.emit(...): once at a time, however many it sends.
+  useEffect(() => {
+    if (result?.kind !== 'view') return;
+    let live = true;
+    let drawing = false;
+    let again = false;
+
+    const off = subscribeEvent(modId, () => {
+      again = true;
+      if (drawing) return;
+      drawing = true;
+
+      void (async () => {
+        while (live && again) {
+          again = false;
+          await load();
+        }
+
+        drawing = false;
+      })();
     });
+
+    return () => {
+      live = false;
+      off();
+    };
   }, [modId, result?.kind, subscribeEvent, load]);
 
   const handleRpc = useCallback(
@@ -375,10 +375,7 @@ export function ModSlotRenderer({
         await host.modsRpc({id: modId, method, payload: merged});
         await load();
       } catch (err) {
-        notify(
-          err instanceof Error ? err.message : `Action "${method}" failed`,
-          'error',
-        );
+        notify(ipcErrorMessage(err) || `Action "${method}" failed`, 'error');
       }
     },
     [modId, stableContext, load],
@@ -393,7 +390,19 @@ export function ModSlotRenderer({
   const isRailHtml = kind === 'rail' && result?.kind === 'html';
 
   return (
-    <ModSlotErrorBoundary title={title}>
+    <ModBoundary
+      name={modId}
+      resetKey={result}
+      fallback={
+        <SlotProblem
+          title={title}
+          message="What it returned can't be shown."
+          busy={loading}
+          onRetry={retry}
+          className="m-3"
+        />
+      }
+    >
       <div
         data-mod-slot={`${kind}:${modId}:${slotId}`}
         className={cn(
@@ -408,30 +417,13 @@ export function ModSlotRenderer({
       >
         {kind === 'rail' && <h1 className="sr-only">{title}</h1>}
         {error ? (
-          <div
-            role="alert"
-            className={cn(
-              'rounded-(--radius-control) border border-error-ink/25 bg-error-soft p-3 text-error-ink',
-              isRailHtml && 'm-4',
-            )}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 font-medium type-small">
-                <AlertCircleIcon size={14} aria-hidden="true" />
-                <span>Could not render {title}</span>
-              </div>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => void load()}
-                className="h-6 px-2 text-error-ink type-caption"
-              >
-                <RefreshCwIcon size={12} aria-hidden="true" />
-                Retry
-              </Button>
-            </div>
-            <p className="mt-1 opacity-90 type-caption">{error}</p>
-          </div>
+          <SlotProblem
+            title={title}
+            message={error}
+            busy={loading}
+            onRetry={retry}
+            className={cn(isRailHtml && 'm-4')}
+          />
         ) : loading && !result ? (
           <div
             role="status"
@@ -447,18 +439,12 @@ export function ModSlotRenderer({
           </div>
         ) : result?.kind === 'view' ? (
           viewCheck && !viewCheck.ok ? (
-            <div
-              role="alert"
-              className="rounded-(--radius-control) border border-warning-ink/25 bg-warning-soft p-3 text-warning-ink"
-            >
-              <div className="flex items-center gap-2 font-medium type-small">
-                <AlertCircleIcon size={14} aria-hidden="true" />
-                <span>Invalid ViewSpec in {title}</span>
-              </div>
-              <p className="mt-1 opacity-90 type-caption">
-                {viewCheck.problems.join(' · ')}
-              </p>
-            </div>
+            <SlotProblem
+              title={title}
+              message={viewCheck.problems.join(' · ')}
+              busy={loading}
+              onRetry={retry}
+            />
           ) : (
             <div className="min-h-0 flex-1 overflow-y-auto">
               <ViewCard
@@ -470,6 +456,8 @@ export function ModSlotRenderer({
           )
         ) : result?.kind === 'html' ? (
           <SandboxedModHtml
+            key={JSON.stringify([modId, rendered?.threadId])}
+            threadId={rendered?.threadId}
             modId={modId}
             title={title}
             url={result.url}
@@ -482,6 +470,6 @@ export function ModSlotRenderer({
           />
         ) : null}
       </div>
-    </ModSlotErrorBoundary>
+    </ModBoundary>
   );
 }

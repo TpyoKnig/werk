@@ -102,6 +102,7 @@ export function McpProposalCard({
       proposal={proposal}
       request={request}
       status={status}
+      result={result}
       onAnswer={onAnswer}
     />
   );
@@ -111,13 +112,21 @@ function ServerProposalCard({
   proposal,
   request,
   status,
+  result,
   onAnswer,
 }: ProposalCardProps<McpProposal> & {request: McpRequest}) {
-  const {view, run, send} = useMcpView();
+  const {view, run, send} = useMcpView({
+    projectId: request.projectId,
+    worktreeId: request.worktreeId,
+  });
+
   if (!view) return null;
 
   if (status === 'approved')
-    return <Applied request={request} view={view} run={run} />;
+    return <Applied request={request} view={view} run={run} result={result} />;
+
+  if (request.type === 'mcp.trust')
+    return <PendingTrust request={request} view={view} onAnswer={onAnswer} />;
 
   if (request.type === 'mcp.signIn')
     return (
@@ -148,12 +157,25 @@ function Applied({
   request,
   view,
   run,
+  result,
 }: {
   request: McpRequest;
   view: McpView;
   run: (req: McpRequest) => Promise<boolean>;
+  result?: ProposalCardProps<McpProposal>['result'];
 }) {
   const [editing, setEditing] = useState(false);
+  if (request.type === 'mcp.trust')
+    return result?.status === 'error' ? (
+      <ProposalNote icon={<XIcon size={12} />}>
+        {result.summary ??
+          "Couldn't approve repository MCP config. Review the current files and try again."}
+      </ProposalNote>
+    ) : (
+      <ProposalNote icon={<CheckIcon size={12} />}>
+        Approved repository MCP config
+      </ProposalNote>
+    );
   if (!isMcpServerRequest(request)) return null;
 
   if (request.type === 'mcp.remove') {
@@ -540,7 +562,12 @@ function PendingSignIn({
   const server = view.servers.find(s => s.name === request.name);
 
   const connected = server?.state === 'connected';
-  const ref = {name: request.name};
+  const projectServer = server?.scope === 'project';
+  const ref = {
+    name: request.name,
+    ...(request.projectId ? {projectId: request.projectId} : {}),
+    ...(request.worktreeId ? {worktreeId: request.worktreeId} : {}),
+  };
 
   // Connected, or nothing left to wait for here (turned off): the agent hears how it ended up.
   const done = connected || server?.state === 'disabled';
@@ -631,7 +658,10 @@ function PendingSignIn({
 
   const waiting = server?.state === 'starting' || connected;
 
-  const where = 'check the server in Settings';
+  const where = projectServer
+    ? "edit the repository's .mcp.json"
+    : 'check the server in Settings';
+
   const message = !server
     ? `${request.name} is no longer set up.`
     : connected
@@ -707,7 +737,7 @@ function PendingSignIn({
         />
         <span className="min-w-0 truncate type-small font-medium text-ink">
           {verb}{' '}
-          {openSettings ? (
+          {openSettings && !projectServer ? (
             <button
               type="button"
               title={`Open ${name} in Settings`}
@@ -835,6 +865,107 @@ function PendingSignIn({
             )}
           </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+type TrustRequest = Extract<McpRequest, {type: 'mcp.trust'}>;
+
+/** Approves the exact repository files shown here. The host checks their hashes again before starting anything. */
+function PendingTrust({
+  request,
+  view,
+  onAnswer,
+}: {
+  request: TrustRequest;
+  view: McpView;
+  onAnswer: ProposalCardProps<McpProposal>['onAnswer'];
+}) {
+  const [busy, setBusy] = useState(false);
+  const viewByFile = new Map(view.untrustedFiles.map(f => [f.file, f]));
+  const entriesFor = (file: (typeof request.files)[number]) =>
+    file.servers ??
+    viewByFile.get(file.file)?.servers ??
+    view.servers
+      .filter(s => s.scope === 'project' && s.file === file.file)
+      .map(s => ({name: s.name, config: s.config, shadowed: false}));
+
+  const allEntries = request.files.flatMap(entriesFor);
+
+  const answer = async (approved: boolean) => {
+    setBusy(true);
+    await onAnswer(approved).catch(() => setBusy(false));
+  };
+
+  return (
+    <div className="w-[480px] max-w-full overflow-hidden rounded-[16px] border border-hairline bg-surface-card">
+      <div className="flex items-center gap-2 px-4 pt-2.5 pb-2">
+        <span className="min-w-0 type-small font-medium wrap-anywhere text-ink">
+          Allow repository MCP servers?
+        </span>
+        <McpBadge />
+      </div>
+
+      <div className="mx-2 mb-2 flex flex-col gap-2.5 rounded-[12px] border border-hairline-soft bg-surface px-3 py-2.5">
+        <p className="type-small text-pretty text-ink">
+          Review each config. Any later change needs approval again.
+        </p>
+        <div className="flex max-h-80 flex-col gap-3 overflow-auto">
+          {request.files.map(file => (
+            <div key={file.file} className="flex min-w-0 flex-col gap-1">
+              <span
+                className="truncate font-mono text-[11.5px] text-muted-ink"
+                title={file.file}
+              >
+                {file.file}
+              </span>
+              {entriesFor(file).map(s => (
+                <div key={s.name} className="flex flex-col gap-1">
+                  <div className="flex items-center gap-2">
+                    <ServerTile
+                      server={{config: s.config}}
+                      className="size-4 rounded-[4px] border-0 bg-transparent text-muted-ink [&_svg]:size-3.5"
+                    />
+                    <span className="type-small text-ink">{s.name}</span>
+                    {s.shadowed && (
+                      <span className="rounded-full border border-hairline px-1.5 py-0.5 type-caption text-muted-ink">
+                        Shadowed
+                      </span>
+                    )}
+                  </div>
+                  <pre className="max-h-48 overflow-auto rounded-[8px] border border-hairline-soft bg-surface-card/60 px-2.5 py-1.5 font-mono text-[11.5px] whitespace-pre-wrap text-ink">
+                    {JSON.stringify(s.config, null, 2)}
+                  </pre>
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+        {allEntries.some(s => s.config.command) && (
+          <p className="type-caption text-muted-ink">
+            Command servers run on this computer as you, outside the sandbox.
+          </p>
+        )}
+        <p className="type-caption text-muted-ink">
+          Approved servers can use the environment variables or saved secrets
+          named in their configs.
+        </p>
+        <div className="flex items-center justify-end gap-2">
+          <Button
+            size="sm"
+            variant="ghost"
+            className="text-muted-ink"
+            onClick={() => void answer(false)}
+            disabled={busy}
+          >
+            Cancel
+          </Button>
+          <Button size="sm" onClick={() => void answer(true)} disabled={busy}>
+            {busy && <SpinnerIcon size={13} />}
+            Allow servers
+          </Button>
+        </div>
       </div>
     </div>
   );

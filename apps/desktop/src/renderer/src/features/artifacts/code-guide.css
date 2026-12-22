@@ -134,6 +134,14 @@
   border-bottom: 1px solid var(--color-hairline);
   background: var(--color-surface-soft);
 }
+.code-guide-diagram {
+  display: block;
+  width: 100%;
+  max-width: 772px;
+  margin-top: 14px;
+  border: 0;
+  background: transparent;
+}
 .code-guide-comment-label {
   margin-bottom: 9px;
   font-size: 9px;

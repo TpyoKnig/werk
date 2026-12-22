@@ -3,6 +3,8 @@ import {mock, test} from 'node:test';
 
 mock.module('electron', {
   namedExports: {
+    app: {},
+    screen: {},
     BrowserWindow: class {},
     shell: {openExternal: async () => {}, openPath: async () => ''},
   },

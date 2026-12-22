@@ -3,6 +3,7 @@ import {
   McpServerConfig,
   McpServerName,
 } from '@n8n-werk/protocol';
+import type {McpInstallRequest} from '@n8n-werk/protocol/host-api/ipc';
 import {CircleAlertIcon} from 'lucide-react';
 import {type ReactNode, useState} from 'react';
 
@@ -48,6 +49,7 @@ const LINK = 'underline decoration-dotted underline-offset-2 hover:text-ink';
 /** Adds servers, or edits `server` (a saved one, or one the agent proposed) when given. Saving several at once is possible by pasting an `mcpServers` object. */
 export function ServerDialog({
   server,
+  prefill,
   initialStep,
   where,
   onClose,
@@ -57,6 +59,8 @@ export function ServerDialog({
   taken = [],
 }: {
   server?: ServerEntry;
+  /** Prefilled name and remote URL from a `werk://mcp/install` deep link; stays in Add mode. */
+  prefill?: McpInstallRequest;
   /** Where to open when adding a new server; defaults to the catalog. */
   initialStep?: 'catalog' | 'form';
   /** "for every project" or "for this project", for the description. */
@@ -73,7 +77,7 @@ export function ServerDialog({
   const allowCommand = Boolean(local());
   const config = server?.config;
   const [step, setStep] = useState<Step>(
-    server ? 'form' : (initialStep ?? 'catalog'),
+    server || prefill ? 'form' : (initialStep ?? 'catalog'),
   );
 
   const [entry, setEntry] = useState<McpCatalogEntry | null>(null);
@@ -84,7 +88,7 @@ export function ServerDialog({
     allowCommand && config?.command ? 'command' : 'url',
   );
 
-  const [name, setName] = useState(server?.name ?? '');
+  const [name, setName] = useState(server?.name ?? prefill?.name ?? '');
   const [commandLine, setCommandLine] = useState(
     config?.command ? joinCommand(config.command, config.args) : '',
   );
@@ -92,7 +96,7 @@ export function ServerDialog({
   const [env, setEnv] = useState(() => toRows(config?.env));
   const instance = server?.n8nInstanceUrl;
   const discovery = useN8nDiscovery();
-  const [url, setUrl] = useState(instance ?? config?.url ?? '');
+  const [url, setUrl] = useState(instance ?? config?.url ?? prefill?.url ?? '');
   const [headers, setHeaders] = useState(() => toRows(config?.headers));
   const [json, setJson] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -393,6 +397,12 @@ export function ServerDialog({
                 </>
               ) : step === 'catalog' ? (
                 `Connect a service to give the agent its tools ${where}.`
+              ) : prefill ? (
+                allowCommand ? (
+                  `Review the server details from this link before adding. Its tools become available to the agent ${where}. Servers started with a command run on this computer as you, outside the sandbox.`
+                ) : (
+                  `Review the server details from this link before adding. Its tools become available to the agent ${where}. Remote servers connect over HTTPS.`
+                )
               ) : allowCommand ? (
                 `Its tools become available to the agent ${where}. Servers started with a command run on this computer as you, outside the sandbox.`
               ) : (

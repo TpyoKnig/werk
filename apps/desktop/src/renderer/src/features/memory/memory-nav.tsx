@@ -1,4 +1,9 @@
-import {BlocksIcon, LayoutDashboardIcon, UserRoundIcon} from 'lucide-react';
+import {
+  BlocksIcon,
+  FolderIcon,
+  LayoutDashboardIcon,
+  UserRoundIcon,
+} from 'lucide-react';
 import type {ReactNode} from 'react';
 
 import {ProjectGlyph} from '@/features/projects';
@@ -23,9 +28,11 @@ export function MemoryNav({
     label: string,
     count?: number,
     attention = false,
+    nested = false,
   ) => (
     <SidebarNav
       key={target}
+      className={nested ? 'pl-6' : undefined}
       active={view === target}
       aria-current={view === target ? 'page' : undefined}
       onClick={() => onView(target)}
@@ -61,8 +68,24 @@ export function MemoryNav({
 
       <SidebarSection className="mt-5">Remembered</SidebarSection>
       <div className="flex flex-col gap-0.5">
-        {data.places.map(p =>
-          item(
+        {data.places.map(p => {
+          const count = data.counts.get(p.key) ?? 0;
+
+          // A named project is listed under its workspace once it holds something; an empty one is reached from
+          // the project's own Memory tab, so a workspace with many projects doesn't fill the list.
+          if (p.group)
+            return count > 0 || view === placeView(p.key)
+              ? item(
+                  placeView(p.key),
+                  <FolderIcon size={14} />,
+                  p.group.name,
+                  count,
+                  false,
+                  true,
+                )
+              : null;
+
+          return item(
             placeView(p.key),
             p.project ? (
               <ProjectGlyph icon={p.project.icon} size={14} />
@@ -72,9 +95,9 @@ export function MemoryNav({
               <UserRoundIcon size={14} />
             ),
             p.name,
-            data.counts.get(p.key) ?? 0,
-          ),
-        )}
+            count,
+          );
+        })}
       </div>
     </>
   );

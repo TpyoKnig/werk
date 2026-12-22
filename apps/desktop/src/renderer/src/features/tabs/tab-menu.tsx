@@ -1,5 +1,6 @@
 import {canOpenInBrowser} from '@n8n-werk/protocol/host-api/preview';
 import {
+  ArrowRightToLineIcon,
   BanIcon,
   CopyIcon,
   CopyXIcon,
@@ -60,6 +61,8 @@ export interface TabActions {
   onColor: (color: TabColor | null) => void;
   /** Closes the other tabs of its pane; absent when there are none to close. */
   onCloseOthers?: () => void;
+  /** Closes the tabs to its right in its pane; absent when there are none to close. */
+  onCloseToRight?: () => void;
 }
 
 const SWATCH =
@@ -70,9 +73,9 @@ const PICKED = 'ring-2 ring-ink ring-offset-2 ring-offset-surface';
 
 /**
  * A tab's right-click menu: Move tab to split (a side of its pane, or another pane), Pin tab, its file's actions
- * when the host runs on this machine (Copy full path, Open in browser, Reveal in Finder), Close and Close others,
- * Change title for a tab that can be renamed, and its colour. Each part shows only where it applies; with none, the
- * tab has no menu.
+ * when the host runs on this machine (Copy full path, Open in browser, Reveal in Finder), Close, Close others and
+ * Close to the right, Change title for a tab that can be renamed, and its colour. Each part shows only where it
+ * applies; with none, the tab has no menu.
  */
 export function WithTabMenu({
   file: target,
@@ -220,6 +223,15 @@ export function WithTabMenu({
           <ContextMenuItem key="close-others" onClick={actions.onCloseOthers}>
             <CopyXIcon />
             Close others
+          </ContextMenuItem>
+        ),
+        actions?.onCloseToRight && (
+          <ContextMenuItem
+            key="close-to-right"
+            onClick={actions.onCloseToRight}
+          >
+            <ArrowRightToLineIcon />
+            Close to the right
           </ContextMenuItem>
         ),
       ],

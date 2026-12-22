@@ -25,3 +25,20 @@ test('the web client leaves off an absent trailing argument, which JSON would se
     invokes.getFileDiff.args.parse(['thread-1', 'a.txt', 'staged', null]),
   );
 });
+
+test('an automatic branch log with a pull request target sends a null the host accepts', async () => {
+  const sent: unknown[][] = [];
+
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/api/events')) return new Promise(() => {});
+    sent.push((JSON.parse(String(init?.body)) as {args: unknown[]}).args);
+
+    return Response.json({ok: true, value: null});
+  }) as typeof fetch;
+
+  const api = remoteHost({base: '', token: 't', onUnauthorized: () => {}});
+  await api.getBranchLog('thread-1', undefined, 'release');
+
+  assert.deepEqual(sent, [['thread-1', null, 'release']]);
+  invokes.getBranchLog.args.parse(sent[0]);
+});

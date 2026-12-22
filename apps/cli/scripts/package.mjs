@@ -18,19 +18,21 @@ import {dirname, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 // Builds dist/ as it's imported.
-import {external} from './build.mjs';
+import {external, version} from './build.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const out = resolve(root, 'out');
 const stage = resolve(out, 'stage');
 const readJson = path => JSON.parse(readFileSync(path, 'utf8'));
 
-/** The release's version, which the desktop app carries (scripts/release.mjs). */
-const {version} = readJson(resolve(root, '../desktop/package.json'));
-
 rmSync(stage, {recursive: true, force: true});
 mkdirSync(stage, {recursive: true});
-cpSync(resolve(root, 'dist'), resolve(stage, 'dist'), {recursive: true});
+// The app's resolve hook (scripts/build.mjs) is for the copy in the app; npm installs real dependencies instead.
+cpSync(resolve(root, 'dist'), resolve(stage, 'dist'), {
+  recursive: true,
+  filter: from => from !== resolve(root, 'dist/app-modules.mjs'),
+});
+
 cpSync(
   resolve(root, '../../THIRD_PARTY_NOTICES.txt'),
   resolve(stage, 'THIRD_PARTY_NOTICES.txt'),

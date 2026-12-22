@@ -41,6 +41,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import {BotFace} from '@/features/bots/bot-face';
 import {useBots} from '@/features/bots/use-bots';
+import {ModThreadBadges} from '@/features/mods';
 import {useSettings} from '@/features/settings/use-settings';
 import {host} from '@/lib/host';
 import {relativeTime} from '@/lib/relative-time';
@@ -617,6 +618,11 @@ export function BoardPage({
                               {relativeTime(b.updatedAt)}
                             </span>
                           </div>
+
+                          <ModThreadBadges
+                            threadId={card.id}
+                            className="flex-wrap"
+                          />
 
                           {b.status === 'sent-back' && b.sentBackReason && (
                             <p className="rounded-[8px] bg-danger/8 px-2 py-1.5 text-[11.5px] leading-snug text-danger">

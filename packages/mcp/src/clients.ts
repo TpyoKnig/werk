@@ -183,56 +183,18 @@ export function signInClientFor(url: string): McpSignInClient | undefined {
 }
 
 /**
- * Every scope Gmail, Drive, Calendar, Docs and Sheets' servers list, so one Google sign-in covers them all and each server's
- * tools work as if signed in to it alone. Fine for an internal client; a public one would ask for less.
+ * The fewest scopes that run every tool of the Gmail, Drive, Calendar, Docs and Sheets servers, so one Google sign-in
+ * covers them all. Each tool's reference page lists the scopes it accepts; Docs and Sheets tools accept `drive`.
  */
 const GOOGLE_SCOPES = [
-  'https://mail.google.com/',
-  ...[
-    'compose',
-    'drafts',
-    'drafts.create',
-    'drafts.readonly',
-    'labels',
-    'labels.create',
-    'labels.readonly',
-    'messages',
-    'messages.delete',
-    'messages.modify',
-    'messages.readonly',
-    'metadata',
-    'modify',
-    'readonly',
-    'send',
-    'send.self',
-    'settings.basic',
-    'settings.filters',
-    'settings.filters.readonly',
-  ].map(s => `https://www.googleapis.com/auth/gmail.${s}`),
-  ...['drive', 'drive.readonly', 'drive.file'].map(
-    s => `https://www.googleapis.com/auth/${s}`,
-  ),
-  ...[
-    '',
-    '.acls',
-    '.calendarlist',
-    '.calendarlist.readonly',
-    '.calendars',
-    '.calendars.readonly',
-    '.events',
-    '.events.freebusy',
-    '.events.readonly',
-    '.freebusy',
-    '.readonly',
-    '.settings.readonly',
-  ].map(s => `https://www.googleapis.com/auth/calendar${s}`),
-  ...[
-    'documents',
-    'documents.readonly',
-    'spreadsheets',
-    'spreadsheets.readonly',
-  ].map(s => `https://www.googleapis.com/auth/${s}`),
-];
+  'gmail.modify',
+  // Only for Gmail's `create_filter`, which doesn't accept `gmail.modify`.
+  'gmail.settings.basic',
+  'drive',
+  'calendar.events',
+  // Only for Calendar's `list_calendars`, which doesn't accept `calendar.events`.
+  'calendar.calendarlist.readonly',
+].map(s => `https://www.googleapis.com/auth/${s}`);
 
 /**
  * How to sign in with an n8n preset client: uses a locally imported sign-in file when present, otherwise falls back

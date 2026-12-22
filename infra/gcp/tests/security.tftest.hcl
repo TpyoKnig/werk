@@ -137,16 +137,16 @@ run "custom_public_url_trims_trailing_slash" {
   variables {
     project_id    = "loop-515720"
     deploy_server = false
-    public_url    = "https://werk.n8n.io/"
+    public_url    = "https://n8n-werk.app/"
   }
 
   assert {
-    condition     = output.public_url == "https://werk.n8n.io"
+    condition     = output.public_url == "https://n8n-werk.app"
     error_message = "Custom public_url must trim trailing slashes."
   }
 
   assert {
-    condition     = output.google_oauth_redirect_uri == "https://werk.n8n.io/auth/google/callback"
+    condition     = output.google_oauth_redirect_uri == "https://n8n-werk.app/auth/google/callback"
     error_message = "OAuth redirect URI must use the custom public_url."
   }
 }

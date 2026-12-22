@@ -49,13 +49,20 @@ export function PrStateIcon({
  */
 export function PrMark({
   pr,
+  onOpen,
   className,
 }: {
   pr: BranchPr;
+  /** Opens the PR inside the app when provided; otherwise links directly to GitHub. */
+  onOpen?: () => void;
   className?: string;
 }): ReactNode {
   const {dot, approved, changes} = prSignals(pr);
   const lines = prTooltipLines(pr);
+  const triggerClass = cn(
+    'flex h-5 shrink-0 cursor-pointer items-center gap-0.5 rounded-(--radius-xs) px-0.5 hover:bg-hairline-soft',
+    className,
+  );
 
   return (
     <Tooltip>
@@ -65,14 +72,25 @@ export function PrMark({
             href={pr.url}
             target="_blank"
             rel="noreferrer"
-            // The row folds or starts a drag on its own clicks; this one only opens the PR.
-            onClick={e => e.stopPropagation()}
+            // The row folds or starts a drag on its own clicks; plain click opens the PR in Code Review while
+            // Cmd/Ctrl/middle-click still opens it on GitHub.
+            onClick={e => {
+              e.stopPropagation();
+
+              if (
+                onOpen &&
+                !e.metaKey &&
+                !e.ctrlKey &&
+                !e.shiftKey &&
+                !e.altKey
+              ) {
+                e.preventDefault();
+                onOpen();
+              }
+            }}
             onPointerDown={e => e.stopPropagation()}
             aria-label={`Open pull request: ${lines.join(', ')}`}
-            className={cn(
-              'flex h-5 shrink-0 cursor-pointer items-center gap-0.5 rounded-(--radius-xs) px-0.5 hover:bg-hairline-soft',
-              className,
-            )}
+            className={triggerClass}
           />
         }
       >

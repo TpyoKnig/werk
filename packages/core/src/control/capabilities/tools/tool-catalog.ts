@@ -38,6 +38,8 @@ export interface ToolNamespace extends CatalogEntry {
    * complete. Lookups and calls on it wait for it.
    */
   ready?: () => Promise<void>;
+  /** Recheck discovery on lookup. Don't force every server to re-list on a global search. */
+  refresh?: (targeted: boolean) => Promise<void>;
 }
 
 /** A lookup listing this many tools or fewer gives their full schemas, saving the model a second lookup. */
@@ -162,6 +164,7 @@ A lookup that lists ${FULL_UP_TO} tools or fewer gives their full schemas. The f
           `No namespace "${namespace}" in the catalog. Namespaces: ${namespaceList()}`,
         );
       await load(scope);
+      await Promise.all(scope.map(ns => ns.refresh?.(namespace !== undefined)));
 
       if (
         !tools?.length &&
@@ -396,9 +399,11 @@ A lookup that lists ${FULL_UP_TO} tools or fewer gives their full schemas. The f
         INPUT_ERROR.test(result.output) &&
         !withSchema.has(result)
       ) {
+        const latest = target.ns.tools[target.name] ?? target.tool;
+
         return showsSchema({
           ...result,
-          output: `${result.output}\n${schemaOf(target.tool)}`,
+          output: `${result.output}\n${schemaOf(latest)}`,
         });
       }
 
@@ -423,15 +428,18 @@ export function readOnlyNamespaces(
   namespaces: readonly ToolNamespace[],
 ): ToolNamespace[] {
   return namespaces.flatMap(ns => {
-    // Still loading: filtered once its tools are in.
-    if (ns.ready) {
+    // Dynamic namespaces must be filtered again when their tools change.
+    if (ns.ready || ns.refresh) {
+      if (!ns.ready && !Object.values(ns.tools).some(t => t.policy.readOnly))
+        return [];
+
       return [
         {
           ...ns,
           get tools() {
-            return (
-              readOnlyNamespaces([{...ns, ready: undefined}])[0]?.tools ?? {}
-            );
+            const snapshot = {...ns, ready: undefined, refresh: undefined};
+
+            return readOnlyNamespaces([snapshot])[0]?.tools ?? {};
           },
         },
       ];

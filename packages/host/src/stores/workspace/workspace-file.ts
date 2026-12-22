@@ -78,6 +78,7 @@ export class WorkspaceFile implements DataBackend {
         draftWorktreeId: s.draftWorktreeId,
       }),
       ...(s.draftPlacement !== undefined && {draftPlacement: s.draftPlacement}),
+      ...(s.draftGroupId && {draftGroupId: s.draftGroupId}),
       ...(s.draftParentId !== undefined && {draftParentId: s.draftParentId}),
       ...(s.overview !== undefined && {overview: s.overview}),
       ...(s.board !== undefined && {board: s.board}),
@@ -104,6 +105,7 @@ export class WorkspaceFile implements DataBackend {
       delete s.draftWorktreeId;
       delete s.draftPlacement;
       delete s.draftParentId;
+      delete s.draftGroupId;
       delete s.overview;
       delete s.board;
       Object.assign(s, rest);
@@ -154,6 +156,7 @@ export class WorkspaceFile implements DataBackend {
     let stored: StoredWorkspace = {...this.stored, version: 1, ...parsed};
     const old = stored.version < WORKSPACE_VERSION;
     if (old) stored = migrateWorkspace(stored);
+
     this.stored = stored;
     if (old) this.save();
 
@@ -175,9 +178,22 @@ function apply<T extends {id: string}>(
   for (const row of write.put) byId.set((row as T).id, toDisk(row));
   if (!write.order) return [...byId.values()];
 
-  return write.order.flatMap(id => {
+  const ordered: T[] = [];
+  const seen = new Set<string>();
+
+  for (const id of write.order) {
     const row = byId.get(id);
 
-    return row ? [row] : [];
-  });
+    if (row && !seen.has(id)) {
+      ordered.push(row);
+      seen.add(id);
+    }
+  }
+
+  // Keep rows created concurrently by another writer that weren't in this writer's order or delete list.
+  for (const [id, row] of byId) {
+    if (!seen.has(id)) ordered.push(row);
+  }
+
+  return ordered;
 }

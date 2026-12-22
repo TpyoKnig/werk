@@ -3,6 +3,7 @@ import type {
   ContextBreakdown,
   CoreEvent,
   McpUpdateCard,
+  MemoryProposalRef,
   MessageIntent,
   PendingAction,
   PermissionRule,
@@ -110,6 +111,8 @@ export type Item =
       /** File edits made inside a compound tool such as `run_script`, in order. */
       fileEdits?: ToolFileEdit[];
       scriptSteps?: ScriptStep[];
+      /** The memory proposal the call made: drawn as a card at the end of its turn, live from the host. */
+      memoryProposal?: MemoryProposalRef;
     }
   | {
       kind: 'approval';
@@ -1131,6 +1134,7 @@ function applyEvent(state: Transcript, e: CoreEvent): Transcript {
           writing: undefined,
           ...(e.fileEdits?.length ? {fileEdits: e.fileEdits} : {}),
           ...(e.scriptSteps?.length ? {scriptSteps: e.scriptSteps} : {}),
+          ...(e.memoryProposal && {memoryProposal: e.memoryProposal}),
         };
       });
 

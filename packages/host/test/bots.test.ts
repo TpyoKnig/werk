@@ -1014,3 +1014,60 @@ test('scheduled routines wait while the bot conversation is context-full and run
   await bots.tick();
   assert.deepEqual(sent, ['Brief me']);
 });
+
+test('two due routines for the same bot run across separate ticks instead of dropping the second', async () => {
+  let now = NINE;
+  let busy = false;
+  const sent: string[] = [];
+
+  const bots = await Bots.open({
+    documents: new MemoryDocuments(),
+    makePlace: () => ({projectId: 'p1', threadId: 't1'}),
+    syncPlace: () => {},
+    removePlace: () => {},
+    busy: () => busy,
+    send: (_id, m) => {
+      sent.push(m.text);
+      // Simulate async startTurn: busy may not flip synchronously inside send().
+    },
+    post: () => {},
+    events: () => [],
+    thread: () => undefined,
+    changed: () => {},
+    now: () => now,
+  });
+
+  bots.save(null, {
+    ...input,
+    routines: [
+      {
+        prompt: 'Run first',
+        schedule: {kind: 'once', date: '2026-03-10', time: '09:30'},
+        enabled: true,
+      },
+      {
+        prompt: 'Run second',
+        schedule: {kind: 'once', date: '2026-03-10', time: '09:30'},
+        enabled: true,
+      },
+    ],
+  });
+
+  now = new Date(2026, 2, 10, 9, 31).getTime();
+  bots.tick();
+  assert.deepEqual(sent, ['Run first']);
+  // The second one-off routine was NOT deleted on the first tick.
+  assert.equal(bots.all()[0]!.routines.length, 1);
+  assert.equal(bots.all()[0]!.routines[0]!.prompt, 'Run second');
+
+  // While the first turn is running, the second routine waits.
+  busy = true;
+  bots.tick();
+  assert.deepEqual(sent, ['Run first']);
+
+  // Once idle, the second routine runs on the next tick.
+  busy = false;
+  bots.tick();
+  assert.deepEqual(sent, ['Run first', 'Run second']);
+  assert.equal(bots.all()[0]!.routines.length, 0);
+});

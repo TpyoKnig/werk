@@ -92,6 +92,7 @@ export function ConnectStep({
   onBaseURLChange,
   connected,
   connectedModel,
+  connectedProviders,
   connectedAccount,
   detectedClaudeSession,
   busy,
@@ -120,6 +121,8 @@ export function ConnectStep({
   onBaseURLChange: (value: string) => void;
   connected: boolean;
   connectedModel: string | null;
+  /** Providers that already have a working credential, marked in the picker. */
+  connectedProviders: ReadonlySet<ProviderId>;
   connectedAccount?: ClaudeSessionInfo | null;
   detectedClaudeSession?: ClaudeSessionInfo | null;
   busy: boolean;
@@ -299,7 +302,7 @@ export function ConnectStep({
                   setHighlight(Math.max(clampedHighlight - 1, 0));
                 } else if (
                   e.key === 'Enter' &&
-                  !locked &&
+                  !busy &&
                   filteredProviders[clampedHighlight]
                 ) {
                   e.preventDefault();
@@ -342,7 +345,7 @@ export function ConnectStep({
                   tabIndex={-1}
                   id={`${listId}-${idx}`}
                   aria-selected={selected}
-                  disabled={locked}
+                  disabled={busy}
                   onMouseEnter={() => setHighlight(idx)}
                   onClick={() => selectFromList(p.id)}
                   className={cn(
@@ -355,7 +358,7 @@ export function ConnectStep({
                     {p.name}
                   </span>
                   <span className="shrink-0 text-[12px] text-muted-soft">
-                    {p.detail}
+                    {connectedProviders.has(p.id) ? 'Connected' : p.detail}
                   </span>
                   {selected && (
                     <CheckIcon className="size-3.5 shrink-0 text-attention-ink" />
@@ -401,7 +404,7 @@ export function ConnectStep({
                     role="tab"
                     tabIndex={active ? 0 : -1}
                     aria-selected={active}
-                    disabled={locked}
+                    disabled={busy}
                     onClick={() => onPickProvider(p.id)}
                     className={cn(
                       'flex min-w-0 flex-auto items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1.5 text-[12px] font-medium transition-all disabled:opacity-50 sm:shrink-0',
@@ -410,8 +413,22 @@ export function ConnectStep({
                         : 'text-muted-soft hover:text-ink',
                     )}
                   >
-                    <ProviderAvatar providerId={p.id} name={p.name} size={15} />
+                    <span className="relative flex shrink-0">
+                      <ProviderAvatar
+                        providerId={p.id}
+                        name={p.name}
+                        size={15}
+                      />
+                      {connectedProviders.has(p.id) && (
+                        <span className="absolute -right-1 -bottom-1 flex size-2.5 items-center justify-center rounded-full bg-success-soft text-success-ink ring-1 ring-surface">
+                          <CheckIcon className="size-2 stroke-[3]" />
+                        </span>
+                      )}
+                    </span>
                     <span className="truncate">{p.name}</span>
+                    {connectedProviders.has(p.id) && (
+                      <span className="sr-only">(connected)</span>
+                    )}
                   </button>
                 );
               })}
@@ -420,7 +437,7 @@ export function ConnectStep({
               type="button"
               aria-label="All providers"
               title="All providers"
-              disabled={locked}
+              disabled={busy}
               onClick={() => onShowOthersChange(true)}
               className="flex shrink-0 items-center justify-center rounded-lg px-2 py-1.5 text-muted-soft transition-colors hover:bg-floor-hover hover:text-ink disabled:opacity-50"
             >
@@ -604,7 +621,7 @@ export function ConnectStep({
                   <div className="mt-5 flex w-full items-center justify-center border-t border-hairline-soft pt-3.5">
                     <button
                       type="button"
-                      disabled={locked}
+                      disabled={busy}
                       onClick={() => onAuthModeChange('api-key')}
                       className="inline-flex items-center gap-1.5 text-[12.5px] text-muted-soft transition-colors hover:text-ink disabled:opacity-50"
                     >
@@ -779,7 +796,7 @@ export function ConnectStep({
                   <div className="mt-4 flex items-center justify-center border-t border-hairline-soft pt-3.5">
                     <button
                       type="button"
-                      disabled={locked}
+                      disabled={busy}
                       onClick={() => onAuthModeChange('subscription')}
                       className="text-[12.5px] text-muted-soft transition-colors hover:text-ink disabled:opacity-50"
                     >

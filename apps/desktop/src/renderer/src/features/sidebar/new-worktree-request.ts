@@ -1,14 +1,18 @@
+import type {WorkspaceGroup} from '@n8n-werk/protocol/host-api/types';
+
+type OpenWorktree = (group?: WorkspaceGroup) => void;
+
 /**
  * Starting a worktree from outside the sidebar, e.g. the command palette. The dialog and what follows it (the busy
  * state, the notice, refreshing the places) belong to the project's places in the sidebar, so each git project
  * registers how to open its dialog here, and others ask for it by project.
  */
-const openers = new Map<string, () => void>();
+const openers = new Map<string, OpenWorktree>();
 
 /** Called by a git project's places; returns the function that takes it back. */
 export function registerNewWorktree(
   projectId: string,
-  open: () => void,
+  open: OpenWorktree,
 ): () => void {
   openers.set(projectId, open);
 
@@ -23,9 +27,12 @@ export function canNewWorktree(projectId: string): boolean {
 }
 
 /** Opens the project's new worktree dialog; false when it has none. */
-export function requestNewWorktree(projectId: string): boolean {
+export function requestNewWorktree(
+  projectId: string,
+  group?: WorkspaceGroup,
+): boolean {
   const open = openers.get(projectId);
-  open?.();
+  open?.(group);
 
   return Boolean(open);
 }

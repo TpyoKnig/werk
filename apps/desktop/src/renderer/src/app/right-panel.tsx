@@ -5,6 +5,7 @@ import {
   FilesIcon,
   FolderIcon,
   GitBranchIcon,
+  GitPullRequestIcon,
   HistoryIcon,
   type LucideIcon,
   PlugIcon,
@@ -34,6 +35,7 @@ import {
 } from '@/components/ui/tooltip';
 import {modIcon} from '@/features/mods';
 import {SidebarResizeHandle} from '@/features/sidebar';
+import {panelTarget} from '@/features/vim/nav-targets';
 import {IS_MAC} from '@/lib/platform';
 import {cn} from '@/lib/utils';
 
@@ -56,6 +58,7 @@ const TAB_INFO: Record<
   BuiltInPanelTab,
   {title: string; icon: LucideIcon; shortcut?: PanelShortcut}
 > = {
+  pulls: {title: 'Project pull requests', icon: GitPullRequestIcon},
   files: {title: 'Explorer', icon: FilesIcon, shortcut: 'files'},
   agents: {title: 'ADE Sessions', icon: HistoryIcon},
   changes: {title: 'Source Control', icon: GitBranchIcon, shortcut: 'changes'},
@@ -320,6 +323,8 @@ export function PanelAside({
   return (
     <aside
       aria-label={bottom ? 'Bottom panel' : 'Right panel'}
+      // A place the keyboard moves to in Vim-style navigation, and the side it's on.
+      {...panelTarget(dock)}
       style={bottom ? {height: size.width} : {width: size.width}}
       className={cn(
         'relative flex shrink-0 border-hairline-soft [background:var(--color-canvas)]',

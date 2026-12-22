@@ -212,9 +212,13 @@ test('one-shot calls are recorded, under the feature their scope names', async t
   );
 
   assert.equal(records.length, 1);
-  assert.equal(records[0]!.feature, 'title');
-  assert.equal(records[0]!.threadId, 't1');
-  assert.ok(records[0]!.cost);
+  const [call] = records;
+  assert.ok(call?.startedAt && call.finishedAt);
+  assert.ok(call.startedAt <= call.finishedAt);
+  assert.ok(!('firstTokenAt' in call));
+  assert.equal(call.feature, 'title');
+  assert.equal(call.threadId, 't1');
+  assert.ok(call.cost);
 });
 
 test('a successful response with no reported counts is not a free call', async t => {

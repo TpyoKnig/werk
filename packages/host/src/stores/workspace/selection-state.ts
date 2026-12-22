@@ -33,6 +33,10 @@ export class SelectionState {
     return this.file.data.draftParentId ?? null;
   }
 
+  get draftGroupId(): string | undefined {
+    return this.file.data.draftGroupId;
+  }
+
   /** Whether the project's Overview is open: no thread, not even a blank one. */
   get overview(): boolean {
     return Boolean(this.file.data.overview);
@@ -83,11 +87,13 @@ export class SelectionState {
     worktreeId: string | null = null,
     placement: 'local' | 'cloud' = this.defaultPlacement,
     parentId: string | null = null,
+    groupId?: string,
   ): void {
     this.file.refresh();
     const {data} = this.file;
     data.activeProjectId = projectId;
     data.activeThreadId = threadId;
+    data.draftGroupId = groupId === 'default' ? undefined : groupId;
     data.draftWorktreeId = threadId ? null : worktreeId;
     data.draftPlacement = !threadId && placement === 'cloud' ? 'cloud' : null;
     data.draftParentId = threadId ? null : parentId;
@@ -109,6 +115,7 @@ export class SelectionState {
 
     if (data.activeProjectId === id) {
       data.activeProjectId = data.projects[0]?.id ?? null;
+      data.draftGroupId = undefined;
       data.overview = null;
       data.board = null;
     }
@@ -119,8 +126,11 @@ export class SelectionState {
     const {data} = this.file;
     const project = (id: string | null) => data.projects.find(p => p.id === id);
 
-    if (!project(data.activeProjectId))
+    if (!project(data.activeProjectId)) {
       data.activeProjectId = data.projects[0]?.id ?? null;
+      data.draftGroupId = undefined;
+    }
+
     if (
       data.threads.find(t => t.id === data.activeThreadId)?.projectId !==
       data.activeProjectId
@@ -137,6 +147,18 @@ export class SelectionState {
     }
 
     if (data.activeThreadId) data.draftPlacement = null;
+
+    if (
+      data.draftGroupId &&
+      (data.activeThreadId ||
+        draft ||
+        data.overview ||
+        data.board ||
+        !project(data.activeProjectId)?.groups?.some(
+          g => g.id === data.draftGroupId,
+        ))
+    )
+      data.draftGroupId = undefined;
 
     const parent = data.draftParentId;
 

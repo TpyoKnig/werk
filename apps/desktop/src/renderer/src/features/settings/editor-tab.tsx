@@ -21,6 +21,7 @@ import {
 import {SettingsSelect} from '@/components/settings-select';
 import {Button} from '@/components/ui/button';
 import {Switch} from '@/components/ui/switch';
+import {openKeymapFile, useUserKeymap} from '@/features/vim/user-keymap';
 import {accountInitial} from '@/lib/account';
 import {local} from '@/lib/host';
 import {IS_MAC} from '@/lib/platform';
@@ -43,6 +44,7 @@ import {
 } from '@/lib/theme';
 import {linkTarget, setLinkTarget} from '@/lib/transcript-links';
 import {cn} from '@/lib/utils';
+import {setVimMode, useVimMode} from '@/lib/vim-mode';
 import {markExplicitWebSignOut} from '@/lib/web-session';
 
 import type {Save} from './agent-tab';
@@ -480,6 +482,8 @@ export function EditorTab({
   const sendKey = useSendKey();
   const sendOptions = sendKeyOptions();
   const chosenSendKey = sendOptions.find(option => option.value === sendKey);
+  const vimMode = useVimMode();
+  const {problems: keymapProblems, path: keymapPath} = useUserKeymap(vimMode);
 
   return (
     <>
@@ -568,6 +572,53 @@ export function EditorTab({
               }}
             />
           </SettingsRow>
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection
+        title="Keyboard"
+        hint="How you move around the app without the mouse."
+      >
+        <SettingsCard>
+          <SettingsRow
+            title="Vim-style navigation"
+            description={`Esc leaves the composer for normal mode: j and k scroll, H and L switch threads, ${IS_MAC ? 'Ctrl' : 'Alt'}+h/j/k/l move between panes, Space opens a menu of keys, and i goes back to typing.`}
+          >
+            <Switch
+              aria-label="Vim-style navigation"
+              checked={vimMode}
+              onCheckedChange={setVimMode}
+            />
+          </SettingsRow>
+          {vimMode && local() && (
+            <SettingsRow
+              title="Your keys"
+              description={
+                <>
+                  A JSON file,{' '}
+                  {keymapPath.replace(/^\/(?:Users|home)\/[^/]+/, '~') ||
+                    '~/.config/loop/keymap.json'}
+                  , that gives commands other keys:{' '}
+                  {'"map": {"Space p": "palette.open"}'}. Saving it changes the
+                  keys straight away.
+                  {keymapProblems.map(problem => (
+                    <span key={problem} className="block text-danger">
+                      {problem}
+                    </span>
+                  ))}
+                </>
+              }
+            >
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-8 px-3"
+                onClick={() => void openKeymapFile()}
+              >
+                Open keymap.json
+              </Button>
+            </SettingsRow>
+          )}
         </SettingsCard>
       </SettingsSection>
 

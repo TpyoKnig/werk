@@ -60,6 +60,7 @@ export interface TelemetryEventMap {
   app_opened: {
     is_signed_in: boolean;
     host_mode: 'local-server' | 'in-process' | 'remote-account' | 'web';
+    /** Workspaces the user has, without bots' own. Absent on web, and when the host didn't start in time. */
     project_count?: number;
     startup_ms?: number;
   };
@@ -127,6 +128,10 @@ export interface TelemetryEventMap {
     provider: string;
     model: string;
     effort?: string;
+    /** Effective context cap in tokens for this turn (model's window lowered by model/thread cap). */
+    context_limit?: number;
+    /** Model's full native context window in tokens. */
+    context_window?: number;
     has_attachments: boolean;
     is_bot: boolean;
     source: 'user' | 'bot' | 'agent' | 'schedule' | 'event';
@@ -215,7 +220,7 @@ export interface TelemetryEventMap {
     source: 'user';
   };
   browser_opened: {
-    source: 'user' | 'agent';
+    source: 'user' | 'agent' | 'mod';
   };
   skill_used: {
     kind: 'built-in' | 'project' | 'learned' | 'mcp' | 'runner';
@@ -229,12 +234,19 @@ export interface TelemetryEventMap {
   memory_updated: {
     action: 'remember' | 'update' | 'forget' | 'dream' | 'cleanup';
     source: 'user' | 'agent' | 'dream' | 'observer' | 'watch';
-    scope_kind?: 'user' | 'project' | 'repo' | 'system' | 'team' | 'org';
+    scope_kind?:
+      | 'user'
+      | 'project'
+      | 'group'
+      | 'repo'
+      | 'system'
+      | 'team'
+      | 'org';
     auto_saved?: boolean;
   };
   memory_searched: {
     action: 'search' | 'open' | 'sql';
-    scope_kind?: 'all' | 'user' | 'project' | 'system';
+    scope_kind?: 'all' | 'user' | 'project' | 'named-project' | 'system';
     result_count: number;
     thread_hit_count?: number;
   };
@@ -242,7 +254,15 @@ export interface TelemetryEventMap {
     decision: 'approve' | 'reject' | 'undo' | 'revert' | 'not_relevant';
   };
   memory_page_viewed: {
-    view: 'pending' | 'user' | 'project' | 'repo' | 'system' | 'team' | 'org';
+    view:
+      | 'pending'
+      | 'user'
+      | 'project'
+      | 'group'
+      | 'repo'
+      | 'system'
+      | 'team'
+      | 'org';
   };
   /** Periodic/startup metadata-only count of memory entries and creators (no entry text, topics, or names). */
   memory_snapshot: {

@@ -1,21 +1,45 @@
-// End-to-end test of auto-update, run in your own terminal with `pnpm e2e:update` (an agent's sandbox blocks the final
-// install, which goes through launchd). Builds a signed 0.1.0 and 0.1.1 (no notarizing; updates aren't quarantined),
-// serves 0.1.1 from a local folder, launches a test copy of 0.1.0 with its own data and home folders, waits until the
-// update is downloaded and the notification shows, clicks Restart, and checks the app on disk became 0.1.1.
-// Your real data, the installed app and GitHub are never touched.
+// Run on an isolated Mac account. With --from-zip and --to-zip, exercise a
+// shipped client and the staged update without rebuilding either one. Without
+// archives, retain the developer smoke test using two local builds.
+import assert from 'node:assert/strict';
 import {execFileSync, spawn} from 'node:child_process';
-import {mkdirSync, rmSync, writeFileSync} from 'node:fs';
-import {createReadStream, statSync} from 'node:fs';
+import {
+  createReadStream,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import {createServer} from 'node:http';
 import {tmpdir} from 'node:os';
-import {dirname, join} from 'node:path';
+import {basename, dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {parseArgs} from 'node:util';
 
-const fromLoop = process.argv.includes('--from-loop');
+import {filenames, verifyPackagedFeed} from './release-assets.mjs';
+import {signedMacVersion} from './release-mac-metadata.mjs';
+import {compareVersions} from './release-version.mjs';
+
+const {values} = parseArgs({
+  options: {
+    'from-loop': {type: 'boolean'},
+    'from-zip': {type: 'string'},
+    'to-zip': {type: 'string'},
+  },
+});
+
+const fromLoop = values['from-loop'];
+const from = values['from-zip'];
+const to = values['to-zip'];
+assert(Boolean(from) === Boolean(to), 'Provide both --from-zip and --to-zip.');
 const oldProductName = fromLoop ? 'n8n Loop' : 'n8n Werk';
-const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const work = join(tmpdir(), 'loop-e2e');
-const [OLD, NEW] = ['0.1.0', '0.1.1'];
+const root = fileURLToPath(new URL('../apps/desktop/', import.meta.url));
+const work = mkdtempSync(join(tmpdir(), 'werk-e2e-'));
+const runDir = join(work, 'run');
+const app = join(runDir, `${oldProductName}.app`);
+let [OLD, NEW] = ['0.1.0', '0.1.1'];
 const PORT = 8765;
 const DEBUG_PORT = 9333;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -40,10 +64,7 @@ const run = (cmd, args) =>
     stdio: ['ignore', 'ignore', 'inherit'],
   });
 
-step('Building the app');
-run('pnpm', ['exec', 'electron-vite', 'build']);
-
-for (const v of [OLD, NEW]) {
+function packageVersion(v) {
   const isOldLoop = fromLoop && v === OLD;
   step(
     `Packaging ${v} as ${isOldLoop ? 'n8n Loop' : 'n8n Werk'} (signed, not notarized)`,
@@ -69,16 +90,36 @@ for (const v of [OLD, NEW]) {
   ]);
 }
 
-const runDir = join(work, 'run');
-rmSync(runDir, {recursive: true, force: true});
 mkdirSync(join(runDir, 'home', '.n8n-loop'), {recursive: true});
 mkdirSync(join(runDir, 'data'), {recursive: true});
-writeFileSync(join(runDir, 'data', 'telemetry-disabled'), '1\n', 'utf8');
-const app = join(runDir, `${oldProductName}.app`);
-execFileSync('ditto', [
-  join(work, OLD, 'mac-arm64', `${oldProductName}.app`),
-  app,
-]);
+const marker = join(runDir, 'data', 'telemetry-disabled');
+writeFileSync(marker, '1\n', 'utf8');
+
+if (from) {
+  step('Checking the previous and candidate signatures and the embedded feed');
+  const check = join(work, 'candidate');
+  run('ditto', ['-x', '-k', resolve(from), runDir]);
+  run('ditto', ['-x', '-k', resolve(to), check]);
+  const candidate = join(check, 'n8n Werk.app');
+  OLD = signedMacVersion(app);
+  NEW = signedMacVersion(candidate);
+  assert(compareVersions(NEW, OLD) > 0, 'The update must be newer.');
+  assert.equal(basename(to), filenames(NEW).zip);
+  await verifyPackagedFeed(
+    join(candidate, 'Contents/Resources/app-update.yml'),
+  );
+
+  rmSync(check, {recursive: true});
+} else {
+  step('Building the app');
+  run('pnpm', ['exec', 'electron-vite', 'build']);
+  packageVersion(OLD);
+  packageVersion(NEW);
+  execFileSync('ditto', [
+    join(work, OLD, 'mac-arm64', `${oldProductName}.app`),
+    app,
+  ]);
+}
 
 const readPlist = key =>
   execFileSync('defaults', ['read', join(app, 'Contents/Info.plist'), key])
@@ -88,8 +129,12 @@ const readPlist = key =>
 const version = () => readPlist('CFBundleShortVersionString');
 
 step(`Serving ${NEW} on http://127.0.0.1:${PORT}`);
+const assets = to ? dirname(resolve(to)) : join(work, NEW);
+const {macFeed, zip, map} = filenames(NEW);
 const server = createServer((req, res) => {
-  const file = join(work, NEW, decodeURIComponent(req.url.split('?')[0]));
+  const name = req.url.split('?')[0].slice(1);
+  if (![macFeed, zip, map].includes(name)) return res.writeHead(404).end();
+  const file = join(assets, name);
 
   try {
     res.writeHead(200, {'content-length': statSync(file).size});
@@ -97,7 +142,7 @@ const server = createServer((req, res) => {
   } catch {
     res.writeHead(404).end();
   }
-}).listen(PORT);
+}).listen(PORT, '127.0.0.1');
 
 step(`Launching test copy of ${oldProductName} ${version()}`);
 const child = spawn(
@@ -112,6 +157,7 @@ const child = spawn(
     env: {
       ...process.env,
       HOME: join(runDir, 'home'),
+      WERK_UPDATE_FEED: `http://127.0.0.1:${PORT}`,
       LOOP_UPDATE_FEED: `http://127.0.0.1:${PORT}`,
       LOOP_UPDATE_FIRST_CHECK_MS: '2000',
       TELEMETRY_DISABLED: '1',
@@ -154,7 +200,10 @@ let state;
 
 for (let i = 0; i < 60 && state?.status !== 'ready'; i++) {
   await sleep(2000);
-  state = await evaluate('window.n8nWerk.updateState()').catch(() => undefined);
+  state = await evaluate(
+    '(window.n8nWerk ?? window.n8nLoop).updateState()',
+  ).catch(() => undefined);
+
   if (state?.status === 'error') fail(`Updater error: ${state.error}`);
 }
 
@@ -171,7 +220,10 @@ if (!toast?.[0]?.text.includes(`${NEW} is ready`) || !toast[0].close)
 console.log(`  notification: ${toast[0].text.replace(/\n/g, ' | ')}`);
 
 step('Clicking Restart');
-await evaluate('window.n8nWerk.updateInstall()').catch(() => undefined);
+await evaluate('(window.n8nWerk ?? window.n8nLoop).updateInstall()').catch(
+  () => undefined,
+);
+
 await new Promise(r => (child.exitCode !== null ? r() : child.once('exit', r)));
 for (let i = 0; i < 30 && version() !== NEW; i++) await sleep(1000);
 server.close();
@@ -186,8 +238,12 @@ try {
 }
 
 if (after !== NEW) fail(`App on disk is still ${after} after restarting`);
+assert.equal(readFileSync(marker, 'utf8'), '1\n', 'The test profile changed.');
+if (from) assert.equal(signedMacVersion(app), NEW);
 const afterName = readPlist('CFBundleName');
 const afterExec = readPlist('CFBundleExecutable');
 console.log(
   `\n✓ Updated ${oldProductName} ${OLD} → ${afterName} ${after} (exec: ${afterExec}): check, download, notification and restart-to-install all work.`,
 );
+
+rmSync(work, {recursive: true, force: true});

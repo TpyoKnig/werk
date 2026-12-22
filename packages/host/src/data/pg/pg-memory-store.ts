@@ -17,6 +17,7 @@ import {
   MemorySecretError,
   type MemoryStore,
   memoryWriter,
+  PROJECT_MEMORY_TOPIC,
   PROPOSAL_TTL_MS,
 } from '@n8n-werk/protocol';
 
@@ -347,7 +348,10 @@ export class PgMemoryStore implements MemoryStore {
     return proposal;
   }
 
-  async proposals(scopes?: MemoryScope[]): Promise<MemoryProposal[]> {
+  async proposals(
+    scopes?: MemoryScope[],
+    status: MemoryProposal['status'] = 'pending',
+  ): Promise<MemoryProposal[]> {
     await this.ensureMigrated();
     await this.expirePending();
 
@@ -356,9 +360,9 @@ export class PgMemoryStore implements MemoryStore {
       if (keys.length === 0) return [];
       const rows = await this.sql.query<{data: MemoryProposal}>(
         `select data from memory_proposals
-         where account_id = $1 and status = 'pending' and scope_key = any($2::text[])
+         where account_id = $1 and status = $3 and scope_key = any($2::text[])
          order by created_at asc`,
-        [this.accountId, pgTextArray(keys)],
+        [this.accountId, pgTextArray(keys), status],
       );
 
       return rows.map(r => r.data);
@@ -366,12 +370,23 @@ export class PgMemoryStore implements MemoryStore {
 
     const rows = await this.sql.query<{data: MemoryProposal}>(
       `select data from memory_proposals
-       where account_id = $1 and status = 'pending'
+       where account_id = $1 and status = $2
        order by created_at asc`,
-      [this.accountId],
+      [this.accountId, status],
     );
 
     return rows.map(r => r.data);
+  }
+
+  async proposal(proposalId: string): Promise<MemoryProposal | undefined> {
+    await this.ensureMigrated();
+    await this.expirePending();
+    const rows = await this.sql.query<{data: MemoryProposal}>(
+      'select data from memory_proposals where account_id = $1 and id = $2',
+      [this.accountId, proposalId],
+    );
+
+    return rows[0]?.data;
   }
 
   async approve(
@@ -405,13 +420,14 @@ export class PgMemoryStore implements MemoryStore {
     return entry;
   }
 
-  async reject(proposalId: string): Promise<void> {
+  async reject(proposalId: string, because?: string): Promise<void> {
     await this.ensureMigrated();
     const proposal = await this.pendingProposal(proposalId);
     const updated: MemoryProposal = {
       ...proposal,
       status: 'rejected',
       decidedAt: Date.now(),
+      ...(because && {rejectedBecause: because}),
     };
 
     await this.upsertProposal(updated);
@@ -425,13 +441,14 @@ export class PgMemoryStore implements MemoryStore {
     actor: MemoryActor,
     reason?: string,
     source?: string,
+    origin: MemoryOrigin = 'user',
   ): Promise<MemoryEntry | null> {
     await this.ensureMigrated();
     const entry = await this.writeEntry(
       scope,
       change,
       source ?? actor,
-      'user',
+      origin,
       actor,
       reason,
     );
@@ -439,6 +456,42 @@ export class PgMemoryStore implements MemoryStore {
     this.notify();
 
     return entry;
+  }
+
+  /**
+   * Removes a named project's entries and pending proposals for good, with their history, so nothing of it can be
+   * undone back. Returns how many entries it removed.
+   */
+  async deleteGroupMemory(scope: MemoryScope): Promise<number> {
+    if (scope.kind !== 'group')
+      throw new Error("Only a named project's memory can be deleted.");
+    const key = memoryScopeKey(scope);
+    await this.ensureMigrated();
+
+    const removed = await this.sql.transaction(async tx => {
+      await tx.query(
+        'delete from memory_proposals where account_id = $1 and scope_key = $2',
+        [this.accountId, key],
+      );
+
+      const entries = await tx.query<{id: string}>(
+        'delete from memories where account_id = $1 and scope_key = $2 returning id',
+        [this.accountId, key],
+      );
+
+      // The scope changes() goes by; a removal only has a before snapshot.
+      await tx.query(
+        `delete from log_entries where account_id = $1 and stream = $2
+           and coalesce(entry #> '{after,scope}', entry #> '{before,scope}')::jsonb = $3::jsonb`,
+        [this.accountId, HISTORY_LOG, JSON.stringify(scope)],
+      );
+
+      return entries.length;
+    });
+
+    this.notify();
+
+    return removed;
   }
 
   async history(entryId: string): Promise<MemoryRevision[]> {
@@ -694,7 +747,11 @@ export class PgMemoryStore implements MemoryStore {
     if (change.kind === 'add') {
       const entry: MemoryEntry = {
         ...change.fields,
-        topic: change.fields.topic ?? 'general',
+        // A named project's memory has no topics.
+        topic:
+          scope.kind === 'group'
+            ? PROJECT_MEMORY_TOPIC
+            : (change.fields.topic ?? 'general'),
         id: `m_${randomUUID()}`,
         scope,
         source,
@@ -728,7 +785,10 @@ export class PgMemoryStore implements MemoryStore {
       ...before,
       ...change.fields,
       writer: memoryWriter(change.fields, actor, now, before),
-      topic: change.fields.topic ?? before.topic,
+      topic:
+        scope.kind === 'group'
+          ? before.topic
+          : (change.fields.topic ?? before.topic),
       status: change.status ?? before.status,
       updatedAt: now,
       version: before.version + 1,

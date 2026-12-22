@@ -12,7 +12,7 @@ export interface Activity {
   at: string;
   /** The row's line, e.g. "Merging from main…". */
   text: string;
-  /** Its tooltip's heading, e.g. "Merging main into riqwan/bots". */
+  /** Its tooltip's heading, e.g. "Merging main into feat/bots". */
   title: string;
 }
 

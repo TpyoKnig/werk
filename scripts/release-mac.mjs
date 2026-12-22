@@ -1,18 +1,17 @@
 // Build, sign and verify the macOS app, then stage it and the CLI for the shared release.
+import assert from 'node:assert/strict';
 import {execFile, execFileSync} from 'node:child_process';
-import {
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  writeFileSync,
-} from 'node:fs';
+import {copyFileSync, existsSync, mkdirSync, readFileSync} from 'node:fs';
 import {basename, dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {parseEnv, promisify} from 'node:util';
 
-import {finalizeMacMetadata} from './release-mac-metadata.mjs';
-import {checkReleaseAvailable, resolveVersion} from './release-version.mjs';
+import {verifyPackagedFeed} from './release-assets.mjs';
+import {
+  finalizeMacMetadata,
+  signedMacVersion,
+} from './release-mac-metadata.mjs';
+import {resolveVersion} from './release-version.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -22,7 +21,7 @@ if (!stage) {
   console.error(
     'Refusing to publish a macOS-only release: WERK_STAGE_DIR is not set.\n' +
       'Desktop releases must publish macOS and Linux together via the Release workflow:\n' +
-      '  gh workflow run release.yml --ref main -f target=desktop',
+      '  See docs/releases.md for preparation and promotion.',
   );
 
   process.exit(1);
@@ -31,12 +30,13 @@ if (!stage) {
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const root = join(repoRoot, 'apps/desktop');
 
-if (process.argv.length > 3)
-  throw new Error('Expected at most one bump or version.');
-// The next version: installed apps only update to a higher one.
+if (process.argv.length !== 3)
+  throw new Error('Expected the planned release version.');
 const pkgPath = join(root, 'package.json');
 const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
 const version = resolveVersion(pkg.version, process.argv[2]);
+if (version !== pkg.version)
+  throw new Error('The Mac build must use the planned package version.');
 
 // Load local gitignored .env files (most specific first, without overriding explicit shell env vars)
 // so release credentials like POSTHOG_CLI_API_KEY and APPLE_KEYCHAIN_PROFILE work automatically.
@@ -106,61 +106,6 @@ if (!works('xcrun', ['notarytool', 'history', ...notaryAuthArgs])) {
   );
 
   process.exit(1);
-}
-
-checkReleaseAvailable(version);
-
-/**
- * The commits since the previous release, one per line. The previous release starts at the commit that bumped
- * package.json to its version; there are no tags to go by.
- */
-const releaseNotes = previous => {
-  const file = process.env.WERK_RELEASE_NOTES || process.env.LOOP_RELEASE_NOTES;
-  if (file) return readFileSync(file, 'utf8').trim();
-  const git = args =>
-    execFileSync('git', args, {cwd: root, encoding: 'utf8'}).trim();
-
-  try {
-    const since = git([
-      'log',
-      `-S"version": "${previous}"`,
-      '--format=%H',
-      '--',
-      'package.json',
-    ])
-      .split('\n')
-      .at(-1);
-
-    const changes = since
-      ? git(['log', `${since}..HEAD`, '--no-merges', '--format=- %s'])
-      : '';
-
-    const cliUpgradeNote =
-      '\n\n### CLI upgrade\n\nIf you previously installed `@n8n-loop/cli` globally, uninstall it before installing `werk-cli-' +
-      version +
-      '.tgz` so npm can replace the `loop` bin:\n\n```sh\nnpm uninstall -g @n8n-loop/cli\nnpm install -g werk-cli-' +
-      version +
-      '.tgz\n```';
-
-    if (changes) return `### What’s new\n\n${changes}${cliUpgradeNote}`;
-  } catch {
-    // Not a git checkout: fall back to the plain line below.
-  }
-
-  return `n8n Werk ${version} for Apple Silicon Macs and x86_64 Linux.`;
-};
-
-const previousVersion =
-  process.env.WERK_PREVIOUS_VERSION ||
-  process.env.LOOP_PREVIOUS_VERSION ||
-  pkg.version;
-
-const notes = releaseNotes(previousVersion);
-console.log(`Releasing ${previousVersion} -> ${version}\n\n${notes}`);
-
-if (pkg.version !== version) {
-  pkg.version = version;
-  writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`);
 }
 
 // The CLI, at the same version (apps/cli/scripts/package.mjs reads it from this package.json): one tarball for every
@@ -253,6 +198,14 @@ run('xcrun', ['notarytool', 'submit', dmg, ...notaryAuthArgs, '--wait']);
 
 run('xcrun', ['stapler', 'staple', dmg]);
 
+await verifyPackagedFeed(join(app, 'Contents/Resources/app-update.yml'));
+assert.equal(
+  signedMacVersion(app),
+  version,
+  'The signed app must carry the reviewed version.',
+);
+
+run('xcrun', ['stapler', 'validate', dmg]);
 run('spctl', ['-a', '-vv', '-t', 'exec', app]);
 run('spctl', ['-a', '-vv', '-t', 'install', dmg]);
 
@@ -289,5 +242,4 @@ await finalizeMacMetadata({manifest, version, dmg, zip});
 // Stage assets for the Release workflow publish job so macOS and Linux publish together.
 mkdirSync(stage, {recursive: true});
 for (const file of files) copyFileSync(file, join(stage, basename(file)));
-writeFileSync(join(stage, 'notes.md'), notes);
 console.log(`\nStaged macOS release ${version} to ${stage}.`);

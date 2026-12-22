@@ -5,7 +5,8 @@
 - The tab strip over a thread: Chat, then what's open (files, terminals, browser pages, artefacts, commands), then
   the chat's pages (Code Review, Context, New artefact), then `+`.
 - A tab's right-click menu: Move tab to split (Right, Left, Down, Up, then "To pane with <its front tab>" for each
-  other pane), Pin tab, the file's actions, Close and Close others, Change title (terminals), and Tab colour.
+  other pane), Pin tab, the file's actions, Close, Close others and Close to the right, Change title (terminals),
+  and Tab colour.
 - Split panes: Move tab to split, or dragging a tab onto a pane's edge, splits it there; a drop on a pane's middle
   or its strip moves the tab in. While a tab is held, where it would land is tinted.
 - Each pane has its own strip and its own tab in front; the pane with the focus marks its front tab with a line on
@@ -14,7 +15,7 @@
 - What's picked after a pane's `+` (a terminal, a browser page, the file explorer, an artefact) opens in that pane;
   a tab that opens meanwhile, like a page the agent opens, goes where it would have.
 - A pinned tab sits first in its strip (after the chat) with a pin where its close button was (`button "Unpin
-  <title>"`); Close others skips it.
+  <title>"`); Close others and Close to the right skip it.
 - Panes, pins and colours are kept per thread in `localStorage` (`rokura.panes`, `rokura.tabMarks`) and come back
   after `reload`. A tab that won't come back (a terminal after a relaunch) is dropped from them.
 - From the keyboard: Ctrl+Tab and Cmd+1 to 9 go along every pane's strip in turn; Shift+F10 on a focused tab opens

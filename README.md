@@ -6,7 +6,7 @@
   <p>An open-source agent workspace for work.</p>
 
   <p>
-    <a href="https://github.com/n8n-io/werk-releases/releases/latest/download/n8n-Werk-mac.dmg">
+    <a href="https://github.com/n8n-io/werk/releases/latest/download/n8n-Werk-mac.dmg">
       <img src="docs/assets/readme-download.svg" alt="Download for Mac" height="40">
     </a>
   </p>
@@ -51,7 +51,7 @@ Step one of that journey is building n8n Werk and that's where we are.
 
 ### macOS (Apple Silicon)
 
-1. Download the [latest Mac installer](https://github.com/n8n-io/werk-releases/releases/latest/download/n8n-Werk-mac.dmg).
+1. Download the [latest Mac installer](https://github.com/n8n-io/werk/releases/latest/download/n8n-Werk-mac.dmg).
 2. Open it and drag **n8n Werk** into Applications.
 3. Open it from Applications. n8n Werk keeps itself up to date from then on.
 
@@ -72,8 +72,7 @@ It's very easy to get started with n8n Werk:
 
 ## Reviews
 
-<img width="2320" height="3358" alt="readme-reviews" src="docs/assets/readme-reviews.png" />
-
+<img width="2320" height="3205" alt="n8n-werk-reviews" src="docs/assets/readme-reviews.png" />
 
 ## Feedback and contributing
 

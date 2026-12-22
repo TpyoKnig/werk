@@ -75,6 +75,8 @@ export interface ModelUse {
    * would only add to what it costs.
    */
   oneShot?: boolean;
+  /** Calls go straight to the provider's own API, not through a gateway or a subscription's relay. */
+  direct?: boolean;
 }
 
 /** The tools as the model sees them. `names` maps a name the model sees back to n8n Werk's own, for renamed tools. */

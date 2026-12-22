@@ -2,10 +2,16 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
 import {
+  type MemoryChange,
   type MemoryEntry,
+  type MemoryProposal,
+  type MemoryScope,
+  type MemoryProposalInput,
   type MemoryStore,
   memoryScopeKey,
   memoryWriter,
+  normalizeMemoryText,
+  sameMemoryProposal,
 } from '@n8n-werk/protocol';
 
 import {
@@ -198,6 +204,29 @@ test('the index shows two entries per topic, then a pointer to open the rest', (
   assert.match(text, /Fact b/);
   assert.doesNotMatch(text, /Fact c|Fact d|Fact e/);
   assert.match(text, /- \(3 more: open topic testing\)/);
+});
+
+test('a flat section lists its entries without topic headings', () => {
+  const text = renderMemory(
+    [
+      {
+        title: 'This named project',
+        flat: true,
+        entries: [
+          {...entry('p', 'Pinned fact', 'launch'), pinned: true},
+          ...['a', 'b', 'c'].map(id => entry(id, `Fact ${id}`, 'project')),
+          entry('old', 'Filed before', 'launch'),
+        ],
+      },
+    ],
+    2000,
+  );
+
+  assert.doesNotMatch(text, /###|open topic/);
+  assert.match(
+    text,
+    /^## This named project\n- Pinned fact .*\n- Fact a .*\n- Fact b .*\n- Fact c .*\n- Filed before .*$/,
+  );
 });
 
 test('a saved file shows by name in the index and in full when read', () => {
@@ -615,4 +644,319 @@ test('writes saved without a card go through the gate; the store is left to it',
   await run(true);
   assert.equal(writes.length, 1);
   assert.equal(applied.length, 1);
+});
+
+test("a change to the named project's memory is proposed without holding the turn, and not twice or after a dismissal", async () => {
+  const group = {kind: 'group', projectId: 'p', groupId: 'g'} as const;
+  const held: MemoryProposal[] = [];
+  const store = {
+    find: async () => [],
+    scopes: async () => [],
+    apply: async () => {
+      throw new Error('never saved directly');
+    },
+    proposals: async (_scopes: unknown, status = 'pending') =>
+      held.filter(p => p.status === status),
+    propose: async (input: MemoryProposalInput) => {
+      const made: MemoryProposal = {
+        ...input,
+        id: `mp_${held.length}`,
+        createdAt: 1,
+        status: 'pending',
+      };
+
+      held.push(made);
+
+      return made;
+    },
+    watch: () => () => {},
+  } as unknown as MemoryStore;
+
+  const tool = (
+    await memoryTools({
+      store,
+      threadId: 't1',
+      project: {kind: 'project', projectId: 'p'},
+      group: () => group,
+      // Even with "ask first" on.
+      askFirst: () => true,
+    })
+  ).tools.memory!;
+
+  const propose = async (text: string) => {
+    // A topic is left out: the named project's memory has none.
+    const input = {
+      action: 'remember',
+      scope: 'named-project',
+      text,
+      topic: 'launch',
+    };
+
+    const approval = await tool.policy.approval!(input, {} as never);
+    assert.equal(approval!.decision, 'allow');
+    assert.ok(!approval!.needsUser);
+
+    return tool.run(input, {approved: approval!.action} as never);
+  };
+
+  const first = await propose('Ship behind a flag');
+  assert.equal(first.ok, true);
+  assert.match(first.output, /Not saved yet/);
+  assert.deepEqual(first.meta, {memoryProposal: {id: 'mp_0'}});
+  assert.deepEqual(held[0]?.scope, group);
+  assert.deepEqual(held[0]?.change, {
+    kind: 'add',
+    fields: {text: 'Ship behind a flag', confidence: 'observed'},
+  });
+
+  assert.equal(held[0]?.source, 'thread:t1');
+
+  assert.deepEqual((await propose('ship behind a  flag!')).meta, {
+    memoryProposal: {id: 'mp_0'},
+  });
+
+  assert.equal(held.length, 1);
+
+  held[0]!.status = 'rejected';
+  const refused = await propose('Ship behind a flag.');
+  assert.equal(refused.ok, false);
+  assert.match(refused.output, /already dismissed/);
+  assert.equal(refused.meta, undefined);
+  assert.equal(held.length, 1);
+
+  // Turned down for the user (the thread had left the project) is not their dismissal.
+  held[0]!.rejectedBecause =
+    'the thread that proposed it is no longer in that project.';
+
+  assert.deepEqual((await propose('Ship behind a flag')).meta, {
+    memoryProposal: {id: 'mp_1'},
+  });
+});
+
+test('proposals match on normalized text and on the entry they change', () => {
+  assert.equal(
+    normalizeMemoryText('  Use  PNPM\n for installs.  '),
+    'use pnpm for installs',
+  );
+
+  const base = {
+    scope: {kind: 'user'},
+    source: 'thread:t',
+    origin: 'agent',
+    createdAt: 1,
+    status: 'rejected',
+  } as const;
+
+  const proposals: MemoryProposal[] = [
+    {
+      ...base,
+      id: 'add',
+      change: {kind: 'add', fields: {text: 'Use pnpm', confidence: 'observed'}},
+    },
+    {
+      ...base,
+      id: 'update',
+      change: {kind: 'update', entryId: 'e1', fields: {text: 'Use bun'}},
+    },
+    {...base, id: 'remove', change: {kind: 'remove', entryId: 'e2'}},
+  ];
+
+  const same = (change: MemoryChange) =>
+    sameMemoryProposal(proposals, change)?.id;
+
+  assert.equal(
+    same({kind: 'add', fields: {text: 'use PNPM.', confidence: 'inferred'}}),
+    'add',
+  );
+
+  assert.equal(
+    same({kind: 'add', fields: {text: 'Use pnpm 9', confidence: 'observed'}}),
+    undefined,
+  );
+
+  assert.equal(
+    same({kind: 'update', entryId: 'e1', fields: {text: 'use bun'}}),
+    'update',
+  );
+
+  assert.equal(
+    same({kind: 'update', entryId: 'e9', fields: {text: 'use bun'}}),
+    undefined,
+  );
+
+  assert.equal(
+    same({kind: 'update', entryId: 'e1', fields: {topic: 'tools'}}),
+    undefined,
+  );
+
+  assert.equal(same({kind: 'remove', entryId: 'e2'}), 'remove');
+  assert.equal(same({kind: 'remove', entryId: 'e1'}), undefined);
+});
+
+test('recall reloads when a thread moves to another project before context refreshes', async () => {
+  const groupA: MemoryScope = {kind: 'group', projectId: 'p', groupId: 'a'};
+  const groupB: MemoryScope = {kind: 'group', projectId: 'p', groupId: 'b'};
+  let current: MemoryScope | undefined = groupA;
+  const make = (id: string, scope: MemoryScope, text: string): MemoryEntry => ({
+    id,
+    scope,
+    topic: 'general',
+    text,
+    when: ['commit'],
+    confidence: 'observed',
+    status: 'active',
+    source: 'thread:t1',
+    origin: 'agent',
+    createdAt: 1,
+    updatedAt: 1,
+    version: 1,
+  });
+
+  const entries = new Map<string, MemoryEntry[]>([
+    [memoryScopeKey(groupA), [make('rule-a', groupA, 'Rule from project A')]],
+    [memoryScopeKey(groupB), [make('rule-b', groupB, 'Rule from project B')]],
+  ]);
+
+  const store = {
+    find: async (query: {scopes?: MemoryScope[]}) =>
+      (query.scopes ?? []).flatMap(s => entries.get(memoryScopeKey(s)) ?? []),
+    scopes: async () => [],
+    watch: () => () => {},
+  } as unknown as MemoryStore;
+
+  const provider = await memoryTools({
+    store,
+    threadId: 't1',
+    project: {kind: 'project', projectId: 'p'},
+    group: () => current,
+  });
+
+  // Move to project B immediately (within POOL_FRESH_MS) and run recall without calling context() first.
+  current = groupB;
+  const recall = provider.notes!.find(n => n.id === 'memory-recall')!;
+  const note = await recall.check({moment: 'turn', text: 'please commit this'});
+  assert.ok(note);
+  assert.match(note.text, /Rule from project B/);
+  assert.doesNotMatch(note.text, /Rule from project A/);
+});
+
+test('recall and context reload when a thread moves during session setup', async () => {
+  const groupA: MemoryScope = {kind: 'group', projectId: 'p', groupId: 'a'};
+  const groupB: MemoryScope = {kind: 'group', projectId: 'p', groupId: 'b'};
+  let current: MemoryScope | undefined = groupA;
+  const make = (id: string, scope: MemoryScope, text: string): MemoryEntry => ({
+    id,
+    scope,
+    topic: 'general',
+    text,
+    when: ['commit'],
+    confidence: 'observed',
+    status: 'active',
+    source: 'thread:t1',
+    origin: 'agent',
+    createdAt: 1,
+    updatedAt: 1,
+    version: 1,
+  });
+
+  const entries = new Map<string, MemoryEntry[]>([
+    [memoryScopeKey(groupA), [make('rule-a', groupA, 'Rule from project A')]],
+    [memoryScopeKey(groupB), [make('rule-b', groupB, 'Rule from project B')]],
+  ]);
+
+  let moved = false;
+  const store = {
+    find: async (query: {scopes?: MemoryScope[]}) => {
+      const found = (query.scopes ?? []).flatMap(
+        s => entries.get(memoryScopeKey(s)) ?? [],
+      );
+
+      if (!moved) {
+        // Simulate the thread moving to project B while setup's initial load is in flight.
+        moved = true;
+        current = groupB;
+      }
+
+      return found;
+    },
+    scopes: async () => [],
+    watch: () => () => {},
+  } as unknown as MemoryStore;
+
+  const provider = await memoryTools({
+    store,
+    threadId: 't1',
+    project: {kind: 'project', projectId: 'p'},
+    group: () => current,
+  });
+
+  const recall = provider.notes!.find(n => n.id === 'memory-recall')!;
+  const note = await recall.check({moment: 'turn', text: 'please commit this'});
+  assert.ok(note);
+  assert.match(note.text, /Rule from project B/);
+  assert.doesNotMatch(note.text, /Rule from project A/);
+
+  const ctx = provider.sections![0]!.context!;
+  assert.match(ctx, /Rule from project B/);
+  assert.doesNotMatch(ctx, /Rule from project A/);
+});
+
+test('stale pending proposals are excluded from duplicate checks', async () => {
+  const group: MemoryScope = {kind: 'group', projectId: 'p', groupId: 'a'};
+  const held: MemoryProposal[] = [
+    {
+      id: 'mp_stale',
+      scope: group,
+      change: {
+        kind: 'add',
+        fields: {text: 'Ship behind a flag', confidence: 'observed'},
+      },
+      source: 'thread:left',
+      origin: 'agent',
+      createdAt: 1,
+      status: 'pending',
+    },
+  ];
+
+  const store = {
+    find: async () => [],
+    scopes: async () => [],
+    proposals: async () => held,
+    propose: async (input: MemoryProposalInput) => {
+      const p: MemoryProposal = {
+        ...input,
+        id: `mp_${held.length}`,
+        createdAt: 2,
+        status: 'pending',
+      };
+
+      held.push(p);
+
+      return p;
+    },
+    watch: () => () => {},
+  } as unknown as MemoryStore;
+
+  const provider = await memoryTools({
+    store,
+    threadId: 't2',
+    project: {kind: 'project', projectId: 'p'},
+    group: () => group,
+    isProposalStale: p => p.source === 'thread:left',
+  });
+
+  const tool = provider.tools.memory!;
+  const input = {
+    action: 'remember',
+    scope: 'named-project',
+    text: 'Ship behind a flag',
+  };
+
+  const approval = await tool.policy.approval!(input, {} as never);
+  assert.equal(approval!.decision, 'allow');
+  const result = await tool.run(input, {approved: approval!.action} as never);
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.meta, {memoryProposal: {id: 'mp_1'}});
+  assert.equal(held.length, 2);
 });

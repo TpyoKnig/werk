@@ -14,7 +14,9 @@ import type {
   McpCatalogEntry,
   McpCatalogQuery,
   McpRequest,
+  McpScope,
   McpServerStatus,
+  McpTrustRequest,
   McpView,
 } from '@n8n-werk/protocol';
 import {
@@ -44,10 +46,12 @@ import {
 import {FileMcpConfig, type McpConfigStore} from './config-store.ts';
 import {
   expandConfig,
-  fileServers,
+  mergeServers,
   globalMcpFile,
   hash,
   type McpFile,
+  projectMcpFiles,
+  readMcpFile,
   type ResolvedServer,
 } from './config.ts';
 import {IconFinder} from './icons.ts';
@@ -74,23 +78,38 @@ import {
   type OAuthCallbackReservation,
   OAuthCallbackServer,
   OAuthProvider,
+  revokeGithubSignIn,
+  revokeGoogleSignIn,
+  savedTokens,
   savedRedirect,
   singleFlightRefreshFetch,
   tokenProxyFetch,
 } from './oauth.ts';
 import {noSecrets, type SecretStore} from './secrets.ts';
 import {McpSkillSource} from './skills.ts';
+import {FileTrustStore, type TrustStore} from './trust.ts';
 
-/** A project: its id and its folders. */
+export type {
+  McpServerStatus,
+  McpTrustRequest,
+  McpUntrustedFile,
+  McpView,
+} from '@n8n-werk/protocol';
+
+/** A project: its id, optional worktree, and the folders that may hold `.mcp.json`. */
 export interface McpProject {
   id: string;
   dirs: readonly string[];
+  worktreeId?: string;
+  /** Unsaved workspace folders: config may be reviewed and trusted, but servers never launch. */
+  preview?: boolean;
 }
 
 export interface McpServiceOptions {
   globalFile?: string;
   /** Where the servers' configs are kept; the global file when absent. */
   config?: McpConfigStore;
+  trust?: TrustStore;
   secrets?: SecretStore;
   /** Start servers as soon as they're configured, so clients can show their status. Otherwise they start with a session. */
   autoStart?: boolean;
@@ -162,18 +181,22 @@ type Plan = {server: ResolvedServer; key: string} & (
   | {launch: Launch; launchHash: string; blocked?: undefined}
   | {
       launch?: undefined;
-      blocked: 'disabled' | {error: string; missingSecrets?: string[]};
+      blocked:
+        | 'disabled'
+        | 'untrusted'
+        | {error: string; missingSecrets?: string[]};
     }
 );
 
 /**
- * MCP for a host that runs agents: reads and edits the config file (servers are shared by every
- * project), decides which may start, keeps their connections, and hands their tools to sessions. Every
+ * MCP for a host that runs agents: edits global config and reads trusted repository config,
+ * decides which servers may start, keeps their connections, and hands their tools to sessions. Every
  * client (desktop, mobile) goes through `handle` and `view`, whatever the transport.
  */
 export class McpService {
   readonly globalFile: string;
   private readonly config: McpConfigStore;
+  private readonly trust: TrustStore;
   private readonly secrets: SecretStore;
   private readonly manager: McpManager;
   private readonly autoStart: boolean;
@@ -188,6 +211,8 @@ export class McpService {
   private readonly catalogSource: McpCatalogSource;
   /** Sign-ins in progress or that failed, by connection key. */
   private readonly signIns = new Map<string, SignIn>();
+  /** Non-preview project checkouts that have been opened, so global removal preserves their secrets. */
+  private readonly openProjects = new Map<string, McpProject>();
   private readonly connectBudgetMs: number;
 
   constructor(opts: McpServiceOptions = {}) {
@@ -196,6 +221,7 @@ export class McpService {
       opts.config ?? new FileMcpConfig(opts.globalFile ?? globalMcpFile());
 
     this.globalFile = this.config.location;
+    this.trust = opts.trust ?? new FileTrustStore();
     this.secrets = opts.secrets ?? noSecrets;
     this.autoStart = opts.autoStart ?? false;
     this.auth = opts.auth ?? new FileAuthStore();
@@ -287,14 +313,31 @@ export class McpService {
     );
   }
 
-  view(): McpView {
-    const file = this.file();
-    const servers = this.plan(file).map(p => this.status(p));
+  view(project: McpProject | null = null): McpView {
+    this.rememberProject(project);
+    const files = this.files(project);
+    const merged = mergeServers(files.global, files.project);
+    const activeOwner = new Map(merged.map(s => [s.name, s]));
+    const servers = this.plan(project, files).map(p => this.status(p));
 
     return {
+      projectId: project?.id ?? null,
+      projectFile: project ? (projectMcpFiles(project.dirs)[0] ?? null) : null,
+      untrustedFiles: this.untrusted(files).map(f => ({
+        file: f.file,
+        hash: f.hash,
+        servers: Object.entries(f.servers).map(([name, config]) => {
+          const owner = activeOwner.get(name);
+          const shadowed = owner?.scope !== 'project' || owner.file !== f.file;
+
+          return {name, config, ...(shadowed ? {shadowed: true} : {})};
+        }),
+      })),
       servers,
       secrets: this.secrets.names(),
-      problems: file.error ? [{file: file.file, error: file.error}] : [],
+      problems: [files.global, ...files.project].flatMap(f =>
+        f.error ? [{file: f.file, error: f.error}] : [],
+      ),
       globalFile: this.globalFile,
       canSaveSecrets: Boolean(this.secrets.set),
       clients: availableClients(this.auth, this.brokerUrl),
@@ -302,24 +345,32 @@ export class McpService {
   }
 
   /** One server as `view` shows it, or undefined when there's none of that name. */
-  server(name: string): McpServerStatus | undefined {
-    return this.view().servers.find(s => s.name === name);
+  server(
+    name: string,
+    project: McpProject | null = null,
+  ): McpServerStatus | undefined {
+    return this.view(project).servers.find(s => s.name === name);
   }
 
   /** Starts the server if it may run and waits up to `timeoutMs` for it to connect or fail, then returns its status. */
   async settle(
     name: string,
     timeoutMs: number,
+    project: McpProject | null = null,
   ): Promise<McpServerStatus | undefined> {
-    await this.sync(true, false, [name]);
-    const conn = this.manager.get(this.key(name));
+    await this.sync(project, true, false, [name]);
+    const plan = this.plan(project, this.files(project)).find(
+      p => p.server.name === name,
+    );
+
+    const conn = plan && this.manager.get(plan.key);
     if (conn)
       await Promise.race([
         conn.ready,
         new Promise(resolve => setTimeout(resolve, timeoutMs).unref()),
       ]);
 
-    return this.server(name);
+    return this.server(name, project);
   }
 
   /** The `${NAME}` values of a config that no saved secret or environment variable provides. */
@@ -327,8 +378,11 @@ export class McpService {
     return expandConfig(config, n => this.resolveSecret(n)).missing;
   }
 
-  /** Applies a client's request. */
-  async handle(req: McpRequest): Promise<void> {
+  /** Applies a client's request. Repository configs are read-only; edits always target the global store. */
+  async handle(
+    req: McpRequest | McpTrustRequest,
+    project: McpProject | null = null,
+  ): Promise<void> {
     switch (req.type) {
       case 'mcp.list':
         return;
@@ -342,7 +396,7 @@ export class McpService {
           servers[req.name] = req.config;
         });
 
-        await this.manager.close(this.key(req.name));
+        await this.manager.close(this.key('global', req.name));
         break;
       }
 
@@ -389,7 +443,27 @@ export class McpService {
           }
         });
 
-        const key = this.key(req.name);
+        // Keep secrets and n8n OAuth grants that any open trusted repository file still references.
+        if (forget.size > 0 || grant) {
+          const checkouts = new Map(this.openProjects);
+          if (project && !project.preview)
+            checkouts.set(this.checkoutKey(project), project);
+
+          for (const checkout of checkouts.values()) {
+            for (const file of projectMcpFiles(checkout.dirs).map(f =>
+              readMcpFile(f),
+            )) {
+              if (!this.trust.isTrusted(file.file, file.hash)) continue;
+
+              for (const server of Object.values(file.servers)) {
+                if (grant && oauthKey(server) === grant) grant = undefined;
+                for (const name of mcpSecretRefs(server)) forget.delete(name);
+              }
+            }
+          }
+        }
+
+        const key = this.key('global', req.name);
         const pending = this.signIns.get(key);
         this.signIns.delete(key);
         pending?.abort?.abort(new Error('Sign-in cancelled.'));
@@ -412,37 +486,69 @@ export class McpService {
       }
 
       case 'mcp.restart':
-        await this.manager.close(this.key(req.name));
+        await this.manager.close(this.planFor(req.name, project).key);
         break;
       case 'mcp.signIn':
         // Finishing takes the user minutes in the browser; progress shows up in the view.
-        this.signIn(req.name).catch(() => {});
+        this.signIn(req.name, project).catch(() => {});
 
         return;
 
       case 'mcp.cancelSignIn':
-        this.cancelSignIn(req.name);
+        this.cancelSignIn(req.name, project);
 
         return;
 
       case 'mcp.signOut': {
-        const url = this.planFor(req.name).launch?.config.url;
+        const plan = this.planFor(req.name, project);
+        const url = plan.launch?.config.url;
+        const tokens = url ? savedTokens(this.auth, signInKey(url)) : undefined;
 
         if (url) {
           this.auth.set(signInKey(url), null);
           await this.closeSharing(url);
         }
 
-        await this.manager.close(this.key(req.name));
+        await this.manager.close(plan.key);
+
+        if (
+          url &&
+          tokens &&
+          signInClientFor(url) === 'google' &&
+          !(await revokeGoogleSignIn(tokens))
+        ) {
+          await this.sync(project, this.autoStart);
+          throw new Error(
+            "Signed out here, but Google access couldn't be revoked. Remove n8n Werk at https://myaccount.google.com/connections.",
+          );
+        }
+
+        const proxy =
+          url && tokens && signInClientFor(url) === 'github'
+            ? presetClient(this.auth, 'github', this.brokerUrl)?.tokenProxy
+            : undefined;
+
+        if (proxy && tokens && !(await revokeGithubSignIn(proxy, tokens))) {
+          await this.sync(project, this.autoStart);
+          throw new Error(
+            "Signed out here, but GitHub access couldn't be revoked. Remove n8n Werk at https://github.com/settings/apps/authorizations.",
+          );
+        }
+
         break;
       }
 
       case 'mcp.importClients': {
         importSignInFile(this.auth, req.file);
         // Servers that failed for want of the client, or signed in with an old one, start over.
-        for (const p of this.plan(this.file()))
+        for (const p of this.plan(project, this.files(project)))
           if (p.launch?.config.url && signInClientFor(p.launch.config.url))
             await this.manager.close(p.key);
+        break;
+      }
+
+      case 'mcp.trust': {
+        this.trustFiles(req, project);
         break;
       }
 
@@ -456,7 +562,7 @@ export class McpService {
       }
     }
 
-    await this.sync(this.autoStart);
+    await this.sync(project, this.autoStart);
   }
 
   /**
@@ -464,15 +570,18 @@ export class McpService {
    * aren't retried; a session retries them.
    */
   async start(): Promise<void> {
-    await this.sync(true);
+    await this.sync(null, true);
   }
 
   /**
    * Starts the enabled servers and returns the ones that connected, once each has connected or failed.
    * With `only`, just those servers (by name); the others aren't started.
    */
-  async connections(only?: readonly string[]): Promise<Connection[]> {
-    const conns = await this.started(only);
+  async connections(
+    only?: readonly string[],
+    project: McpProject | null = null,
+  ): Promise<Connection[]> {
+    const conns = await this.started(only, project);
     await Promise.all(conns.map(c => c.ready));
 
     return conns.filter(c => c.state === 'connected');
@@ -480,7 +589,10 @@ export class McpService {
 
   /** Pin a follow to this endpoint, expanded headers and OAuth grant, never to a server alias alone. */
   eventAccount(name: string): string | undefined {
-    const plan = this.plan(this.file()).find(p => p.server.name === name);
+    const plan = this.plan(null, this.files(null)).find(
+      p => p.server.name === name,
+    );
+
     const url = plan?.launch?.config.url;
     if (!plan?.launch || !url) return;
     const grant = hasAuthHeader(plan.launch.config)
@@ -492,8 +604,19 @@ export class McpService {
     return hash([plan.launchHash, grant]);
   }
 
+  /** Same account boundary for cached reads, including a local server's expanded launch configuration. */
+  cacheAccount(name: string): string | undefined {
+    const plan = this.plan(null, this.files(null)).find(
+      p => p.server.name === name,
+    );
+
+    if (!plan?.launch) return;
+
+    return plan.launch.config.url ? this.eventAccount(name) : plan.launchHash;
+  }
+
   eventConnection(name: string): Connection | undefined {
-    return this.manager.get(this.key(name));
+    return this.manager.get(this.key('global', name));
   }
 
   /** Host-side raw tool call for background services (e.g. Tasks sync). */
@@ -520,8 +643,11 @@ export class McpService {
   }
 
   /** Starts the enabled servers (with `only`, just those), retrying failed ones, and returns their connections. */
-  private async started(only?: readonly string[]): Promise<Connection[]> {
-    const plans = await this.sync(true, true, only);
+  private async started(
+    only?: readonly string[],
+    project: McpProject | null = null,
+  ): Promise<Connection[]> {
+    const plans = await this.sync(project, true, true, only);
 
     return plans.flatMap(p => {
       if (!p.launch || (only && !only.includes(p.server.name))) return [];
@@ -544,21 +670,25 @@ export class McpService {
     only?: readonly string[],
     waitMs = this.connectBudgetMs,
     beforeCall?: BeforeCall,
+    project: McpProject | null = null,
   ): Promise<ToolProvider> {
     const picked = (name: string) => !only || only.includes(name);
-    const all = await this.started(only);
-    let timer: NodeJS.Timeout | undefined;
+    const all = await this.started(only, project);
 
-    if (waitMs > 0) {
+    const withinBudget = async (pending: (Promise<void> | undefined)[]) => {
+      if (waitMs <= 0) return;
+      let timer: NodeJS.Timeout | undefined;
       await Promise.race([
-        Promise.all(all.map(c => c.ready)),
+        Promise.all(pending),
         new Promise<void>(resolve => {
           timer = setTimeout(resolve, waitMs);
         }),
       ]);
 
       clearTimeout(timer);
-    }
+    };
+
+    await withinBudget(all.map(c => c.ready));
 
     const conns = all.filter(
       c => c.state === 'connected' || c.state === 'starting',
@@ -571,31 +701,30 @@ export class McpService {
       let ns = namespaceCache.get(conn);
 
       if (!ns) {
-        ns =
-          conn.state === 'starting'
-            ? {
-                name: conn.server,
-                get summary() {
-                  return conn.state === 'starting'
-                    ? 'MCP server, still connecting; its tools are listed once it connects'
-                    : mcpSummary(conn);
-                },
-                get instructions() {
-                  return conn.instructions;
-                },
-                get tools() {
-                  return connectionTools(conn, beforeCall);
-                },
-                ready: () => conn.ready,
-                displayName: tool => mcpToolName(conn.server, tool),
-              }
-            : {
-                name: conn.server,
-                summary: mcpSummary(conn),
-                instructions: conn.instructions,
-                tools: connectionTools(conn, beforeCall),
-                displayName: tool => mcpToolName(conn.server, tool),
-              };
+        let listed = conn.state === 'connected' ? conn.tools : undefined;
+        let tools = connectionTools(conn, beforeCall);
+        ns = {
+          name: conn.server,
+          get summary() {
+            return conn.state === 'starting'
+              ? 'MCP server, still connecting; its tools are listed once it connects'
+              : mcpSummary(conn);
+          },
+          get instructions() {
+            return conn.instructions;
+          },
+          get tools() {
+            if (conn.state === 'connected' && listed !== conn.tools) {
+              listed = conn.tools;
+              tools = connectionTools(conn, beforeCall);
+            }
+
+            return tools;
+          },
+          ...(conn.state === 'starting' && {ready: () => conn.ready}),
+          refresh: async targeted => conn.refreshTools?.(targeted),
+          displayName: tool => mcpToolName(conn.server, tool),
+        };
 
         namespaceCache.set(conn, ns);
       }
@@ -613,6 +742,7 @@ export class McpService {
 
         if (
           conn &&
+          this.visible(key, project) &&
           picked(conn.server) &&
           (conn.state === 'connected' || conn.state === 'starting')
         ) {
@@ -641,7 +771,7 @@ export class McpService {
         }
       : undefined;
 
-    const lines = this.view().servers.flatMap(s => {
+    const lines = this.view(project).servers.flatMap(s => {
       if (!picked(s.name)) return [];
 
       switch (s.state) {
@@ -649,6 +779,10 @@ export class McpService {
           return [`- ${s.name}: connected; its tools are in the tool catalog`];
         case 'disabled':
           return [];
+        case 'untrusted':
+          return [
+            `- ${s.name}: not started; this repository's .mcp.json needs approval. Call ${APP_TOOLS.mcp} (in the werk namespace) with action "trust" to show the user an approval card.`,
+          ];
         case 'error':
           return [
             `- ${s.name}: couldn't start (${s.error?.split('\n')[0]}). When the task needs ${s.name}, call ${APP_TOOLS.mcp} (in the werk namespace) with action "status" and name "${s.name}" to show a card to fix it.`,
@@ -681,7 +815,18 @@ export class McpService {
       liveDeferred,
       ...(onChange && {onChange}),
       sections: [
-        {slot: 'mcp', title: 'MCP servers', context: lines.join('\n')},
+        {
+          slot: 'mcp',
+          title: 'MCP servers',
+          context: lines.join('\n'),
+          async refreshContext() {
+            // Inline signatures can skip find_tools. Refresh stale connections before rendering them.
+            if (waitMs > 0)
+              await withinBudget(liveDeferred().map(ns => ns.refresh?.(false)));
+
+            return lines.join('\n');
+          },
+        },
       ],
     };
   }
@@ -690,7 +835,10 @@ export class McpService {
    * Live remote skill source for a session, scoped to `only` (a bot's allowed servers) when given.
    * Reads live connections on each call so servers that finish connecting or sign in mid-turn appear right away.
    */
-  skillsForSession(only?: readonly string[]): RemoteSkillSource {
+  skillsForSession(
+    only?: readonly string[],
+    project: McpProject | null = null,
+  ): RemoteSkillSource {
     const picked = (name: string) => !only || only.includes(name);
 
     return new McpSkillSource(() => {
@@ -698,7 +846,8 @@ export class McpService {
 
       for (const key of this.manager.keys()) {
         const conn = this.manager.get(key);
-        if (conn && picked(conn.server)) out.push(conn);
+        if (conn && this.visible(key, project) && picked(conn.server))
+          out.push(conn);
       }
 
       return out;
@@ -709,8 +858,8 @@ export class McpService {
    * Signs in to a server with OAuth: registers n8n Werk with it if needed, opens the sign-in page, waits
    * for the browser to come back to a local callback, saves the tokens and reconnects.
    */
-  async signIn(name: string): Promise<void> {
-    const plan = this.planFor(name);
+  async signIn(name: string, project: McpProject | null = null): Promise<void> {
+    const plan = this.planFor(name, project);
     const url = plan.launch?.config.url;
     if (!url) throw new Error(`"${name}" isn't a server you sign in to.`);
     const abort = new AbortController();
@@ -799,13 +948,13 @@ export class McpService {
     await this.manager.close(plan.key);
     // The other servers sharing this sign-in connect with it too.
     await this.closeSharing(url);
-    await this.sync(true);
+    await this.sync(project, true);
     await this.manager.get(plan.key)?.ready;
   }
 
   /** Stops a sign-in waiting for the browser or the server, so the server shows as needing one again. */
-  cancelSignIn(name: string): void {
-    const plan = this.planFor(name);
+  cancelSignIn(name: string, project: McpProject | null = null): void {
+    const plan = this.planFor(name, project);
     const state = this.signIns.get(plan.key);
     if (!state?.pending) return;
 
@@ -824,9 +973,62 @@ export class McpService {
   private async closeSharing(url: string): Promise<void> {
     const key = signInKey(url);
 
-    for (const p of this.plan(this.file())) {
-      const other = p.launch?.config.url;
-      if (other && signInKey(other) === key) await this.manager.close(p.key);
+    // OAuth tokens are shared by URL, including across projects and worktrees. Close every old connection.
+    await Promise.all(
+      this.manager.keys().flatMap(connectionKey => {
+        const other = this.manager.get(connectionKey)?.url;
+
+        return other && signInKey(other) === key
+          ? [this.manager.close(connectionKey)]
+          : [];
+      }),
+    );
+  }
+
+  /** Stops one worktree of a project; its main checkout and other worktrees keep running. */
+  async closeWorktree(projectId: string, worktreeId: string): Promise<void> {
+    this.openProjects.delete(
+      this.checkoutKey({id: projectId, dirs: [], worktreeId}),
+    );
+
+    const prefix = `project:${encodeURIComponent(projectId)}:${encodeURIComponent(worktreeId)}:`;
+    this.cancelSignInsWithPrefix(prefix);
+    await Promise.all(
+      this.manager
+        .keys()
+        .flatMap(k => (k.startsWith(prefix) ? [this.manager.close(k)] : [])),
+    );
+  }
+
+  /** Stops every checkout of a project; global servers keep serving other projects. */
+  async closeProject(projectId: string): Promise<void> {
+    for (const [key, open] of this.openProjects) {
+      if (open.id === projectId) this.openProjects.delete(key);
+    }
+
+    const prefix = `project:${encodeURIComponent(projectId)}:`;
+    this.cancelSignInsWithPrefix(prefix);
+    await Promise.all(
+      this.manager
+        .keys()
+        .flatMap(k => (k.startsWith(prefix) ? [this.manager.close(k)] : [])),
+    );
+  }
+
+  private checkoutKey(project: McpProject): string {
+    return `${encodeURIComponent(project.id)}:${encodeURIComponent(project.worktreeId ?? '')}`;
+  }
+
+  private rememberProject(project: McpProject | null): void {
+    if (project && !project.preview)
+      this.openProjects.set(this.checkoutKey(project), project);
+  }
+
+  private cancelSignInsWithPrefix(prefix: string): void {
+    for (const [key, pending] of this.signIns) {
+      if (!key.startsWith(prefix)) continue;
+      this.signIns.delete(key);
+      pending.abort?.abort(new Error('Sign-in cancelled.'));
     }
   }
 
@@ -836,9 +1038,26 @@ export class McpService {
     return this.manager.closeAll();
   }
 
-  private planFor(name: string): Plan {
-    const key = this.key(name);
-    const plan = this.plan(this.file()).find(p => p.key === key);
+  /** Whose sign-in the server uses, told by its live connection URL (or planned URL when idle). */
+  signInClientOf(name: string, project: McpProject | null = null) {
+    const liveUrl =
+      this.manager.get(this.key('global', name))?.url ??
+      (project
+        ? this.manager.get(this.key('project', name, project))?.url
+        : undefined);
+
+    const url =
+      liveUrl ??
+      this.plan(project, this.files(project)).find(p => p.server.name === name)
+        ?.launch?.config.url;
+
+    return url ? signInClientFor(url) : undefined;
+  }
+
+  private planFor(name: string, project: McpProject | null = null): Plan {
+    const plan = this.plan(project, this.files(project)).find(
+      p => p.server.name === name,
+    );
 
     if (!plan) throw new Error(`No server named "${name}".`);
 
@@ -868,11 +1087,13 @@ export class McpService {
    * servers that should run (with `only`, just those by name); failed ones are only retried with `retry`.
    */
   private async sync(
+    project: McpProject | null,
     start: boolean,
     retry = false,
     only?: readonly string[],
   ): Promise<Plan[]> {
-    const plans = this.plan(this.file());
+    this.rememberProject(project);
+    const plans = this.plan(project, this.files(project));
     const wanted = new Map(
       plans.flatMap(p =>
         p.launch && !this.waitsForSignIn(p)
@@ -884,11 +1105,16 @@ export class McpService {
     await Promise.all(
       this.manager
         .keys()
-        .filter(k => this.manager.get(k)?.hash !== wanted.get(k))
+        .filter(
+          k =>
+            this.visible(k, project) &&
+            this.manager.get(k)?.hash !== wanted.get(k),
+        )
         .map(k => this.manager.close(k)),
     );
 
-    if (start) {
+    // Approving a draft workspace trusts its files for later; it never starts a server before the workspace exists.
+    if (start && !project?.preview) {
       for (const p of plans) {
         if (!p.launch) continue;
         if (only && !only.includes(p.server.name)) continue;
@@ -923,62 +1149,123 @@ export class McpService {
     );
   }
 
-  private file(): McpFile {
-    return this.config.read();
+  private files(project: McpProject | null): {
+    global: McpFile;
+    project: McpFile[];
+  } {
+    return {
+      global: this.config.read(),
+      project: project
+        ? projectMcpFiles(project.dirs).map(f => readMcpFile(f))
+        : [],
+    };
+  }
+
+  private untrusted(files: {global: McpFile; project: McpFile[]}): McpFile[] {
+    const effective = new Set(
+      mergeServers(files.global, files.project)
+        .filter(s => s.scope === 'project')
+        .map(s => s.file),
+    );
+
+    return files.project.filter(
+      f =>
+        f.defines &&
+        effective.has(f.file) &&
+        !this.trust.isTrusted(f.file, f.hash),
+    );
+  }
+
+  /** Trusts only the exact current files the client displayed, never a stale or foreign path. */
+  private trustFiles(req: McpTrustRequest, project: McpProject | null): void {
+    if (!project || req.projectId !== project.id)
+      throw new Error('Project not found.');
+    if (req.worktreeId !== undefined && req.worktreeId !== project.worktreeId)
+      throw new Error('Worktree does not match the current project checkout.');
+
+    const current = this.files(project).project;
+    const approved = req.files.map(requested => {
+      const file = current.find(
+        f =>
+          f.file === requested.file && f.defines && f.hash === requested.hash,
+      );
+
+      if (!file)
+        throw new Error(
+          `MCP config "${requested.file}" is missing, changed, or outside this project.`,
+        );
+
+      return file;
+    });
+
+    // Validate every pair before changing the store, so a rejected batch trusts nothing.
+    for (const file of approved) this.trust.trust(file.file, file.hash);
   }
 
   /** Each server, and how it would launch or why it can't. */
-  private plan(file: McpFile): Plan[] {
-    return fileServers(file).map((server: ResolvedServer): Plan => {
-      const key = this.key(server.name);
-      if (server.disabled) return {server, key, blocked: 'disabled'};
+  private plan(
+    project: McpProject | null,
+    files: {global: McpFile; project: McpFile[]},
+  ): Plan[] {
+    const untrusted = new Set(this.untrusted(files).map(f => f.file));
 
-      if (!this.allowLocal && !server.config.url) {
-        return {
-          server,
-          key,
-          blocked: {
-            error:
-              'Local command MCP servers only run on the desktop app. Use a remote URL server instead.',
-          },
-        };
-      }
+    return mergeServers(files.global, files.project).map(
+      (server: ResolvedServer): Plan => {
+        const key = this.key(server.scope, server.name, project);
+        if (server.scope === 'project' && untrusted.has(server.file))
+          return {server, key, blocked: 'untrusted'};
+        if (server.disabled) return {server, key, blocked: 'disabled'};
 
-      const {config, missing} = expandConfig(server.config, n =>
-        this.resolveSecret(n),
-      );
+        if (!this.allowLocal && !server.config.url) {
+          return {
+            server,
+            key,
+            blocked: {
+              error:
+                'Local command MCP servers only run on the desktop app. Use a remote URL server instead.',
+            },
+          };
+        }
 
-      // Saved but unreadable: the keychain wouldn't decrypt it, e.g. it was saved by another build of the app.
-      const unreadable = missing.filter(m => this.secrets.names().includes(m));
+        const {config, missing} = expandConfig(server.config, n =>
+          this.resolveSecret(n),
+        );
 
-      if (unreadable.length > 0) {
-        return {
-          server,
-          key,
-          blocked: {
-            error: `The saved ${unreadable.map(m => `\${${m}}`).join(', ')} couldn't be decrypted on this computer, perhaps because another build of n8n Werk saved it. Save it again.`,
-            missingSecrets: unreadable,
-          },
-        };
-      }
+        // Saved but unreadable: the keychain wouldn't decrypt it, e.g. it was saved by another build of the app.
+        const unreadable = missing.filter(m =>
+          this.secrets.names().includes(m),
+        );
 
-      if (missing.length > 0) {
-        const what = this.secrets.set
-          ? 'Save a secret or set an environment variable'
-          : 'Set an environment variable';
+        if (unreadable.length > 0) {
+          return {
+            server,
+            key,
+            blocked: {
+              error: `The saved ${unreadable.map(m => `\${${m}}`).join(', ')} couldn't be decrypted on this computer, perhaps because another build of n8n Werk saved it. Save it again.`,
+              missingSecrets: unreadable,
+            },
+          };
+        }
 
-        return {
-          server,
-          key,
-          blocked: {
-            error: `${what} for ${missing.map(m => `\${${m}}`).join(', ')}.`,
-            missingSecrets: missing,
-          },
-        };
-      }
+        if (missing.length > 0) {
+          const what = this.secrets.set
+            ? 'Save a secret or set an environment variable'
+            : 'Set an environment variable';
 
-      if (server.config.url === N8N_MCP_URL) {
-        if (!cleanHttpUrl(config.url ?? '')) {
+          return {
+            server,
+            key,
+            blocked: {
+              error: `${what} for ${missing.map(m => `\${${m}}`).join(', ')}.`,
+              missingSecrets: missing,
+            },
+          };
+        }
+
+        if (
+          server.config.url === N8N_MCP_URL &&
+          !cleanHttpUrl(config.url ?? '')
+        ) {
           return {
             server,
             key,
@@ -989,12 +1276,33 @@ export class McpService {
             },
           };
         }
-      }
 
-      const launch = {config, cwd: os.homedir()};
+        // Checked once filled in: everything after this parses the address, and one that can't be would fail the whole list.
+        if (config.url && !isWebUrl(config.url)) {
+          return {
+            server,
+            key,
+            blocked: {
+              error:
+                "This server's URL isn't valid. Enter the full address, starting with https:// or http://.",
+            },
+          };
+        }
 
-      return {server, key, launch, launchHash: hash(launch)};
-    });
+        const launch: Launch = {
+          config,
+          cwd: server.scope === 'project' ? server.dir : os.homedir(),
+          ...(server.scope === 'project' && project
+            ? {
+                projectId: project.id,
+                ...(project.worktreeId ? {worktreeId: project.worktreeId} : {}),
+              }
+            : {}),
+        };
+
+        return {server, key, launch, launchHash: hash(launch)};
+      },
+    );
   }
 
   private status(p: Plan): McpServerStatus {
@@ -1015,10 +1323,15 @@ export class McpService {
         : {}),
       ...(client ? {client} : {}),
       name: server.name,
+      scope: server.scope,
+      file: server.file,
       config: server.config,
+      // Looking up an icon contacts the site, so an untrusted repository config must not do it.
       icon:
         curatedIcon(server.config) ??
-        (server.config.url ? this.icons?.get(server.config.url) : undefined),
+        (p.launch && server.config.url
+          ? this.icons?.get(server.config.url)
+          : undefined),
       signedIn: false,
       tools: [] as McpServerStatus['tools'],
     };
@@ -1075,8 +1388,29 @@ export class McpService {
     };
   }
 
-  private key(name: string): string {
-    return `global:${name}`;
+  private key(
+    scope: McpScope,
+    name: string,
+    project: McpProject | null = null,
+  ): string {
+    if (scope === 'global') return `global:${name}`;
+    if (!project) throw new Error('Project servers need a project.');
+
+    return `${this.checkoutPrefix(project)}${name}`;
+  }
+
+  /** The exact project id, worktree and ordered directory list, not just the repository name. */
+  private checkoutPrefix(project: McpProject): string {
+    const checkout = hash(project.dirs);
+
+    return `project:${encodeURIComponent(project.id)}:${encodeURIComponent(project.worktreeId ?? '')}:${checkout}:`;
+  }
+
+  private visible(key: string, project: McpProject | null): boolean {
+    return (
+      key.startsWith('global:') ||
+      Boolean(project && key.startsWith(this.checkoutPrefix(project)))
+    );
   }
 }
 
@@ -1088,6 +1422,12 @@ function signInKey(url: string): string {
   const client = signInClientFor(url);
 
   return client ? clientAuthKey(client) : authKey(url);
+}
+
+function isWebUrl(value: string): boolean {
+  const protocol = URL.parse(value)?.protocol;
+
+  return protocol === 'http:' || protocol === 'https:';
 }
 
 function cleanHttpUrl(value: string): URL | undefined {

@@ -35,10 +35,11 @@ export type {
 } from './control/capabilities/app/project-tool.ts';
 export {norm, pick} from './control/capabilities/app/pick.ts';
 export type {SettingsHost} from './control/capabilities/app/settings-tool.ts';
-export type {
-  ScheduleCall,
-  ThreadPlan,
-  ThreadStarterHost,
+export {
+  threadAppTool,
+  type ScheduleCall,
+  type ThreadPlan,
+  type ThreadStarterHost,
 } from './control/capabilities/app/thread-tool.ts';
 export type {
   WorktreeHost,
@@ -164,6 +165,7 @@ export {
   type AutoApprovalDecision,
   classifyAutoAction,
 } from './intelligence/models/auto-approval.ts';
+export {generateThreadOutcome} from './intelligence/models/thread-outcome.ts';
 export {summarizeWork} from './intelligence/models/work-status.ts';
 export {buildBtwMessages, streamBtwAnswer} from './intelligence/models/btw.ts';
 export {
@@ -229,6 +231,13 @@ export {
   type MemoryLabel,
 } from './intelligence/memory/classify.ts';
 export {reviewThread} from './intelligence/memory/review.ts';
+export {
+  DISCOVER_TEXT_CHARS,
+  discoverProjectKnowledge,
+  type DiscoverResult,
+  type DiscoverThread,
+  parseDiscovery,
+} from './intelligence/memory/discover.ts';
 export {
   latestObservation,
   type MemoryEvent,

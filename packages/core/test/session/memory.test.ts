@@ -30,6 +30,7 @@ import {
   type Tool,
 } from '../../src/index.ts';
 import {
+  modelView,
   OBSERVER_SYSTEM,
   observe,
   parseOutput,
@@ -37,6 +38,7 @@ import {
   touchedFiles,
   withObservation,
 } from '../../src/intelligence/memory/index.ts';
+import {withResume} from '../../src/intelligence/memory/marks.ts';
 import {formatTranscript} from '../../src/intelligence/memory/transcript.ts';
 import {
   callChunks,
@@ -3713,4 +3715,581 @@ test('background observation catches up with reflection after blocking compactio
 
   const latest = latestObservation(session.history)?.observation;
   assert.equal(latest?.reflected, true);
+});
+
+test('parseOutput stops unclosed tags at the next section and preserves inline tag mentions', () => {
+  // Missing </observations> must not swallow <current-task>, <suggested-response>, or <working-set>.
+  assert.deepEqual(
+    parseOutput(
+      [
+        '<observations>',
+        'Date: Dec 21, 2026',
+        '* 🔴 (21:00) Ran tests',
+        '<current-task>',
+        '- Primary: fix parser',
+        '</current-task>',
+        '<suggested-response>',
+        'Continue.',
+        '</suggested-response>',
+        '<working-set>',
+        'Commands',
+        '- pnpm test',
+        '</working-set>',
+      ].join('\n'),
+    ),
+    {
+      observations: 'Date: Dec 21, 2026\n* 🔴 (21:00) Ran tests',
+      currentTask: '- Primary: fix parser',
+      suggestedResponse: 'Continue.',
+      workingSet: 'Commands\n- pnpm test',
+      durable: [],
+    },
+  );
+
+  // Nested section blocks inside closed <observations> are stripped, while inline mentions stay intact.
+  const nested = parseOutput(
+    [
+      '<observations>',
+      '* 🟡 Fixed `<working-set>` leak in prompts.ts',
+      '<working-set>',
+      'Plan',
+      '- [x] 1A',
+      '</working-set>',
+      '</observations>',
+    ].join('\n'),
+  );
+
+  assert.equal(
+    nested.observations,
+    '* 🟡 Fixed `<working-set>` leak in prompts.ts',
+  );
+
+  assert.equal(nested.workingSet, 'Plan\n- [x] 1A');
+
+  // Unclosed section after an inline prose mention (even without backticks) still matches the real line-start tag.
+  const unclosedAfterProse = parseOutput(
+    '<observations>\n* 🟡 Fixed the <working-set> parser\n</observations>\n<working-set>\nPlan\n- [x] 1A',
+  );
+
+  assert.equal(
+    unclosedAfterProse.observations,
+    '* 🟡 Fixed the <working-set> parser',
+  );
+
+  assert.equal(unclosedAfterProse.workingSet, 'Plan\n- [x] 1A');
+
+  // Prose that mentions a tag, inside a line or at its start, never cuts off the observations after it.
+  assert.equal(
+    parseOutput(
+      '<observations>\n* Fixed the <durable> parser\n* Next\n<current-task>\n- Ship\n</current-task>',
+    ).observations,
+    '* Fixed the <durable> parser\n* Next',
+  );
+
+  const prose = '* First\n<working-set> is trimmed\n* Next';
+  assert.equal(
+    parseOutput(`<observations>\n${prose}\n</observations>`).observations,
+    prose,
+  );
+
+  assert.equal(
+    parseOutput(`<observations>\n${prose}\n<current-task>\n- Ship`)
+      .observations,
+    prose,
+  );
+});
+
+test('a hint left open in a saved log ends before the observations written after it', () => {
+  const cleaned = (observations: string) =>
+    latestObservation([
+      withObservation(
+        {role: ROLE.assistant, content: 'done'},
+        {observations, tokens: 20, covers: 1, at: 0, files: {}},
+      ),
+    ])?.observation.observations;
+
+  assert.equal(
+    cleaned('* A\n<current-task>\n- Old\n\nDate: Dec 21, 2026\n* Decided B'),
+    '* A\n\nDate: Dec 21, 2026\n* Decided B',
+  );
+
+  // A closing tag quoted there, or another section's on the opening line, doesn't close it.
+  assert.equal(
+    cleaned(
+      '* A\n<current-task>\n- Old\n\nDate: Dec 21, 2026\n* Decided B\n* Quoted </current-task>\n* C',
+    ),
+    '* A\n\nDate: Dec 21, 2026\n* Decided B\n* Quoted </current-task>\n* C',
+  );
+
+  assert.equal(
+    cleaned(
+      '* A\n<current-task>\n- Old\n\n- Decided B\n- Quoted </current-task>\n- C',
+    ),
+    '* A\n\n- Decided B\n- Quoted </current-task>\n- C',
+  );
+
+  // Text after the closing tag doesn't leave it open.
+  assert.equal(
+    cleaned('* A\n<current-task>\n- Old\n</current-task> (done)\n* Decided B'),
+    '* A (done)\n* Decided B',
+  );
+
+  const mismatched =
+    '* A\n<working-set> is trimmed before </observations>\n* B';
+
+  assert.equal(cleaned(mismatched), mismatched);
+  // Nor does it reach for the closing tag of a later one.
+  assert.equal(
+    cleaned(
+      '* A\n<current-task>\n- Old\n\n* Decided B\n<current-task>\n- New\n</current-task>\n\n* C',
+    ),
+    '* A\n\n* Decided B\n\n* C',
+  );
+});
+
+test("a reply's durable details don't count towards the size of its observations", async () => {
+  const memory = memoryModel({
+    text: `<observations>\n* 🔴 ${'a'.repeat(400)}\n</observations>\n<durable>\n- [project] fact (${'d'.repeat(3_600)})\n</durable>`,
+    tokens: 2_000,
+  });
+
+  const result = await observe({
+    memory: {model: memory.model},
+    messages: [{role: ROLE.user, content: 'hi'}],
+  });
+
+  assert.ok(result.tokens < 300, `counted ${result.tokens}`);
+});
+
+test('a rewrite that fails on a log past the ceiling is not tried again until the rest is over', async t => {
+  t.mock.timers.enable({apis: ['Date'], now: Date.now()});
+  const {sandbox} = tempSandbox();
+  const fresh = {
+    text: `<observations>\n* 🔴 ${'a long, detailed observation '.repeat(20)}\n</observations>`,
+    tokens: 100,
+  };
+
+  const memory = scriptedMemory(
+    {...fresh, tokens: 30_000},
+    new Error('overloaded'),
+    fresh,
+    fresh,
+    new Error('still overloaded'),
+    fresh,
+  );
+
+  const session = new Session({
+    model: new MockLanguageModelV4({
+      doStream: async () => textStep('Hi.'),
+    }),
+    contextWindow: 100_000,
+    memory: {
+      model: {model: memory.model},
+      observeAtShare: 0,
+      observeNewShare: 0,
+    },
+    sandbox,
+    onEvent: () => {},
+  });
+
+  for (const minutes of [0, 1, 1, 4]) {
+    t.mock.timers.tick(minutes * 60_000);
+    await session.handle({type: 'session.message', text: 'hello'});
+    await session.settled();
+  }
+
+  session.dispose();
+
+  assert.deepEqual(memory.calls.map(systemOf), [
+    OBSERVER_SYSTEM,
+    REFLECTOR_SYSTEM,
+    OBSERVER_SYSTEM,
+    OBSERVER_SYSTEM,
+    REFLECTOR_SYSTEM,
+    OBSERVER_SYSTEM,
+  ]);
+});
+
+test('observe grounds tracked tokens against actual observation text and triggers reflection on drifted logs', async () => {
+  const bigObs = '* 🟡 ' + 'x'.repeat(35_000); // ~10,000 estimated tokens at 3.5 chars/token
+  const roles: Array<'observer' | 'reflector'> = [];
+  const memory = new MockLanguageModelV4({
+    doStream: async opts => {
+      const role =
+        systemOf(opts) === REFLECTOR_SYSTEM ? 'reflector' : 'observer';
+
+      roles.push(role);
+
+      if (role === 'reflector') {
+        return reply('<observations>\n* 🟡 condensed\n</observations>', 10);
+      }
+
+      // Provider reports artificially tiny outputTokens despite huge observations text.
+      return reply(`<observations>\n${bigObs}\n</observations>`, 50);
+    },
+  });
+
+  // 1. Fresh observation with under-reported outputTokens is floored at estimate(length).
+  const first = await observe({
+    memory: {model: memory},
+    messages: [{role: ROLE.user, content: 'hi'}],
+  });
+
+  assert.ok(
+    first.tokens >= Math.ceil(bigObs.length / 3.5),
+    `expected grounded tokens >= ${Math.ceil(bigObs.length / 3.5)}, got ${first.tokens}`,
+  );
+
+  // 2. Drifted previous.tokens (e.g. legacy 100 tokens for 35k chars) still triggers Reflector.
+  roles.length = 0;
+  const reflected = await observe({
+    memory: {model: memory},
+    previous: {observations: bigObs, tokens: 100},
+    messages: [{role: ROLE.user, content: 'next'}],
+    reflectAboveTokens: 5_000,
+    reflectToTokens: 2_000,
+  });
+
+  assert.equal(reflected.reflected, true);
+  assert.deepEqual(roles, ['reflector', 'observer']);
+});
+
+test('keepFitting does not enter a per-step mid-turn compaction loop when fixed overhead stays near waitAtShare', async () => {
+  const {sandbox} = tempSandbox();
+  let observerCalls = 0;
+  const observer = new MockLanguageModelV4({
+    doStream: async () => {
+      observerCalls++;
+
+      return reply(
+        `<observations>\n* 🟡 step ${observerCalls}\n</observations>`,
+        100,
+      );
+    },
+  });
+
+  // Every step reports 42k input tokens on a 50k window (84% >= 80% waitAtShare, < 100% overLimit),
+  // simulating large fixed overhead (e.g. system prompt + tools + observations) after a mid-turn resume.
+  const nearFullStep = (id: string) => ({
+    stream: simulateReadableStream({
+      chunks: callChunks(['ping', {}, id]).map(c =>
+        c.type === 'finish'
+          ? {
+              ...c,
+              usage: {
+                ...usage,
+                inputTokens: {...usage.inputTokens, total: 42_000},
+              },
+            }
+          : c,
+      ),
+    }),
+  });
+
+  const events: CoreEvent[] = [];
+  const model = new MockLanguageModelV4({
+    doStream: [
+      nearFullStep('c1'),
+      nearFullStep('c2'),
+      nearFullStep('c3'),
+      nearFullStep('c4'),
+      nearFullStep('c5'),
+      textStep('Done.'),
+    ],
+  });
+
+  const session = new Session({
+    model,
+    tools: longTurnTools(0),
+    contextWindow: 50_000,
+    memory: {
+      model: {model: observer, contextWindow: 50_000},
+      observeAtShare: 1,
+      observeNewShare: 0.1,
+    },
+    sandbox,
+    onEvent: e => events.push(e),
+  });
+
+  const result = await session.run('run several small steps');
+  await session.settled();
+  session.dispose();
+
+  assert.equal(result.status, 'completed', result.error);
+  const midTurnResumes = events.filter(
+    e =>
+      e.type === 'memory.updated' &&
+      e.phase === 'resumed' &&
+      e.midTurn === true,
+  );
+
+  // First crossing of waitAtShare compacts once; subsequent small steps must not spin.
+  assert.equal(midTurnResumes.length, 1);
+  assert.equal(observerCalls, 1);
+});
+
+test('keepFitting cools down instead of spinning when an oversized observation block cannot be reflected', async () => {
+  const {sandbox} = tempSandbox();
+  let observerCalls = 0;
+  // Single block with no paragraph break exceeding writable output -> reflect() returns undefined without throwing.
+  const giantSingleBlock = 'x'.repeat(300_000);
+  const observer = new MockLanguageModelV4({
+    doStream: async () => {
+      observerCalls++;
+
+      return reply('<observations>\n* 🟡 small\n</observations>', 50);
+    },
+  });
+
+  const seededHistory: ModelMessage[] = [
+    {role: ROLE.user, content: 'earlier'},
+    withObservation(
+      {role: ROLE.assistant, content: 'done'},
+      {
+        observations: giantSingleBlock,
+        tokens: 85_000,
+        covers: 2,
+        at: Date.now(),
+        files: {},
+      },
+    ),
+  ];
+
+  const nearFullStep = (id: string) => ({
+    stream: simulateReadableStream({
+      chunks: callChunks(['ping', {}, id]).map(c =>
+        c.type === 'finish'
+          ? {
+              ...c,
+              usage: {
+                ...usage,
+                inputTokens: {...usage.inputTokens, total: 170_000},
+              },
+            }
+          : c,
+      ),
+    }),
+  });
+
+  const events: CoreEvent[] = [];
+  const model = new MockLanguageModelV4({
+    doStream: [
+      nearFullStep('c1'),
+      nearFullStep('c2'),
+      nearFullStep('c3'),
+      nearFullStep('c4'),
+      textStep('Done.'),
+    ],
+  });
+
+  const session = new Session({
+    model,
+    tools: longTurnTools(0),
+    contextWindow: 200_000,
+    history: seededHistory,
+    memory: {
+      model: {
+        model: observer,
+        contextWindow: 200_000,
+        maxOutput: 16_000,
+        thinkingTokens: 0,
+      },
+      observeAtShare: 1,
+      observeNewShare: 0.1,
+    },
+    sandbox,
+    onEvent: e => events.push(e),
+  });
+
+  const result = await session.run('run with unshrinkable block');
+  await session.settled();
+  session.dispose();
+
+  assert.equal(result.status, 'completed', result.error);
+  const midTurnResumes = events.filter(
+    e =>
+      e.type === 'memory.updated' &&
+      e.phase === 'resumed' &&
+      e.midTurn === true,
+  );
+
+  assert.equal(midTurnResumes.length, 1);
+  assert.equal(observerCalls, 1);
+});
+
+test('a saved log with leaked sections is cleaned for the model and for the next observation', () => {
+  const observations =
+    '* 🟡 earlier\n<working-set>\nCommands\n- pnpm test\n</working-set>\n\n* 🟡 latest\n<current-task>\n- Old task';
+
+  const history: ModelMessage[] = [
+    {role: ROLE.user, content: 'earlier'},
+    withObservation(
+      {role: ROLE.assistant, content: 'done'},
+      {
+        observations,
+        tokens: 20,
+        covers: 2,
+        at: 0,
+        files: {},
+        // An offset into the text as it was saved.
+        reflecting: 12,
+      },
+    ),
+    withResume(
+      {role: ROLE.user, content: 'go on'},
+      {from: 2, observation: 1, changed: []},
+    ),
+  ];
+
+  const saved = latestObservation(history)?.observation;
+  assert.equal(saved?.observations, '* 🟡 earlier\n\n* 🟡 latest');
+  assert.equal(saved?.reflecting, undefined);
+  const sent = JSON.stringify(modelView(history));
+  assert.match(sent, /earlier.*latest/);
+  assert.doesNotMatch(sent, /pnpm test|Old task/);
+});
+
+test('a rewrite that hardly shortens the log is a failure', async () => {
+  const previous = logOf(['first', 'second'], 20_000);
+  const first = previous.observations.split('\n\n')[0]!;
+  const memory = memoryModel(
+    {
+      text: `<observations>\n${first.slice(0, Math.floor(first.length * 0.98))}\n</observations>`,
+      tokens: 100,
+    },
+    {text: '<observations>\n* 🔴 fresh\n</observations>', tokens: 100},
+  );
+
+  const result = await observe({
+    memory: {model: memory.model},
+    previous,
+    messages: [{role: ROLE.user, content: 'hi'}],
+    reflectAboveTokens: 10_000,
+    reflectToTokens: 6_000,
+  });
+
+  assert.equal(result.reflected, false);
+  assert.match(result.reflectError ?? '', /wasn't shorter/);
+});
+
+/** A turn of `ping` calls, each step reporting the next of `inputTokens` as its context, then a final reply. */
+async function pingTurn(inputTokens: number[]) {
+  const {sandbox} = tempSandbox();
+  const observer = memoryModel(
+    '<observations>\n* 🟡 small step\n</observations>',
+  );
+
+  const events: CoreEvent[] = [];
+
+  const session = new Session({
+    model: new MockLanguageModelV4({
+      doStream: [
+        ...inputTokens.map((total, i) => ({
+          stream: simulateReadableStream({
+            chunks: callChunks(['ping', {}, `c${i}`]).map(c =>
+              c.type === 'finish'
+                ? {
+                    ...c,
+                    usage: {
+                      ...usage,
+                      inputTokens: {...usage.inputTokens, total},
+                    },
+                  }
+                : c,
+            ),
+          }),
+        })),
+        textStep('Done.'),
+      ],
+    }),
+    tools: longTurnTools(0),
+    contextWindow: 200_000,
+    memory: {
+      model: {model: observer.model, contextWindow: 200_000},
+      observeAtShare: 1,
+      observeNewShare: 0.1,
+    },
+    sandbox,
+    onEvent: e => events.push(e),
+  });
+
+  const result = await session.run('go');
+  await session.settled();
+  session.dispose();
+
+  return {
+    result,
+    observations: observer.calls.length,
+    resumes: events.filter(
+      e => e.type === 'memory.updated' && e.phase === 'resumed',
+    ).length,
+  };
+}
+
+test('a turn still over the window after compacting ends as context-full instead of compacting at every step', async () => {
+  const turn = await pingTurn(Array.from({length: 8}, () => 230_000));
+
+  assert.equal(turn.result.status, 'context-full');
+  assert.equal(turn.resumes, 1);
+});
+
+test('after a mid-turn resume, a tiny step is not observed again in the background', async () => {
+  const turn = await pingTurn([170_000, 150_000, 150_000, 150_000]);
+
+  assert.equal(turn.result.status, 'completed', turn.result.error);
+  assert.equal(turn.observations, 1);
+});
+
+test('a turn recovers from a second context overflow once it has added enough since the first', async () => {
+  const {sandbox} = tempSandbox();
+  const observer = memoryModel(
+    '<observations>\n* 🟡 Read a file\n</observations>',
+  );
+
+  let call = 0;
+
+  const session = new Session({
+    model: new MockLanguageModelV4({
+      doStream: async () => {
+        call++;
+        if (call === 2 || call === 5)
+          throw new APICallError({
+            message: 'prompt is too long: 210000 tokens > 200000 maximum',
+            url: 'https://api.example.com/v1/messages',
+            requestBodyValues: {},
+            statusCode: 400,
+            isRetryable: false,
+          });
+
+        return call < 6
+          ? callsStep(['read', {}, `c${call}`])
+          : textStep('Done.');
+      },
+    }),
+    tools: {
+      read: toolFromDef(
+        defineTool({
+          description: 'reads',
+          schema: z.object({}),
+          run: async () => ok('x'.repeat(30_000), 'read'),
+        }),
+      ),
+    },
+    contextWindow: 100_000,
+    memory: {
+      model: {model: observer.model},
+      observeAtShare: 1,
+      observeMidTurnAtShare: 1,
+      waitAtShare: 1,
+    },
+    sandbox,
+    onEvent: () => {},
+  });
+
+  const result = await session.run('go');
+  await session.settled();
+  session.dispose();
+
+  assert.equal(result.status, 'completed', result.error);
+  assert.equal(observer.calls.length, 2);
 });

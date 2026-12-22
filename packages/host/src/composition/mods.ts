@@ -33,7 +33,7 @@ export async function composeMods(ctx: AppContext): Promise<ModManager> {
       const seen = new Set<string>();
 
       for (const project of ctx.store.projects) {
-        if (botProjectIds.has(project.id)) continue;
+        if (project.botId || botProjectIds.has(project.id)) continue;
 
         for (const source of project.sources) {
           if (source.kind !== 'folder') continue;
@@ -57,7 +57,7 @@ export async function composeMods(ctx: AppContext): Promise<ModManager> {
       const botProjectIds = new Set(ctx.bots.all().map(b => b.projectId));
 
       return ctx.store.projects
-        .filter(p => !botProjectIds.has(p.id))
+        .filter(p => !p.botId && !botProjectIds.has(p.id))
         .map(p => ({
           id: p.id,
           name: p.name,
