@@ -9,10 +9,11 @@ import {
 } from 'lucide-react';
 import {type ComponentProps, type ReactNode, useMemo} from 'react';
 
+import {useFeatureFlag} from '@/features/feature-flags';
 import {cn} from '@/lib/utils';
 
 import {groupByPr, type PrGroupKey} from './group-by-pr';
-import {usePlaceFolds} from './place-folds';
+import {folderFoldScope, usePlaceFolds} from './place-folds';
 import {PlaceTree} from './place-tree';
 import {SidebarFold, SidebarFoldRow} from './sidebar-parts';
 
@@ -77,9 +78,10 @@ export function PrGroupedTree(
   const {shared, placement: pl, prs} = props;
   const {project, threads, activeThreadId, draftPlace} = shared;
   const [folds, setFolded] = usePlaceFolds(project.id);
+  const projectsOn = useFeatureFlag('projects');
 
   const groups = useMemo(() => {
-    const worktrees = project.worktrees.filter(
+    const worktrees = shared.visibleWorktrees.filter(
       w => (w.placement ?? 'local') === pl,
     );
 
@@ -89,6 +91,12 @@ export function PrGroupedTree(
         t => t.worktreeId === null && t.placement === pl,
       ),
       prs: prs ?? {},
+      // Outside Default there is no main checkout to list, so an empty fallback group only stays for a worktree being made.
+      emptyFallback:
+        shared.groupId === 'default' ||
+        shared.creating.some(
+          c => c.groupId === shared.groupId && c.placement === pl,
+        ),
     }).map(g => {
       const ids = new Set(g.worktreeIds);
       const main = new Set(g.mainThreadIds);
@@ -101,12 +109,19 @@ export function PrGroupedTree(
         ),
       };
     });
-  }, [project.worktrees, threads, prs, pl]);
+  }, [
+    shared.visibleWorktrees,
+    threads,
+    prs,
+    pl,
+    shared.groupId,
+    shared.creating,
+  ]);
 
   return (
     <>
       {groups.map((g, i) => {
-        const foldKey = `${pl}:pr:${g.defaultFolded ? 'open' : 'folded'}:${g.key}`;
+        const foldKey = `${folderFoldScope(pl, shared.groupId)}:pr:${g.defaultFolded ? 'open' : 'folded'}:${g.key}`;
         const open = g.defaultFolded ? folds.has(foldKey) : !folds.has(foldKey);
         const mainDraft = g.key === 'none' && draftPlace === pl;
         const shown = open
@@ -127,13 +142,16 @@ export function PrGroupedTree(
                 : shown.some(w => w.id === t.worktreeId),
             );
 
-        const count = g.worktrees.length;
+        const count =
+          g.worktrees.length +
+          (shared.groupId === 'default' ? 0 : g.mainThreadIds.length);
 
         return (
           <div
             key={g.key}
             className={cn(
-              i > 0 && 'mt-1 -ml-2 border-t border-hairline-soft pt-1 pl-2',
+              i > 0 && 'mt-1 border-t border-hairline-soft pt-1',
+              i > 0 && !projectsOn && '-ml-2 pl-2',
             )}
           >
             <SidebarFoldRow

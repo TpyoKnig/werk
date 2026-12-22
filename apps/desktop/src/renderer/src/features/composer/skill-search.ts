@@ -1,4 +1,4 @@
-import type {SkillInfo} from '@n8n-werk/protocol';
+import {bareSkillName, type SkillInfo} from '@n8n-werk/protocol';
 
 /** Names starting with the query first, then names containing it, then descriptions mentioning it. */
 export function matchSkills(skills: SkillInfo[], query: string): SkillInfo[] {
@@ -6,9 +6,7 @@ export function matchSkills(skills: SkillInfo[], query: string): SkillInfo[] {
 
   const rank = (s: SkillInfo) => {
     const name = s.name.toLowerCase();
-    const colon = name.indexOf(':');
-    const bare = colon > 0 ? name.slice(colon + 1) : null;
-    if (name.startsWith(q) || (bare !== null && bare.startsWith(q))) return 0;
+    if (name.startsWith(q) || bareSkillName(name).startsWith(q)) return 0;
     if (name.includes(q)) return 1;
     if (s.description.toLowerCase().includes(q)) return 2;
 

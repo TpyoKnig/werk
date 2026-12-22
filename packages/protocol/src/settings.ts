@@ -188,6 +188,7 @@ export const FeatureFlagId = z.enum([
   'todos',
   'voiceControl',
   'mods',
+  'projects',
 ]);
 export type FeatureFlagId = z.infer<typeof FeatureFlagId>;
 
@@ -224,6 +225,11 @@ export const FEATURE_FLAGS: Record<
     label: 'Mods',
     description:
       'Build and run local add-ons with custom panels, sidebar pages, commands, status indicators, and automations.',
+  },
+  projects: {
+    label: 'Projects',
+    description:
+      'Group worktrees and tasks into named projects with a project overview, Catch-up summaries, Linear ticket launches, and a project orchestrator chat.',
   },
 };
 

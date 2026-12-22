@@ -34,6 +34,7 @@ export const ModPermission = z.enum([
   'bots.events',
   'bots.prompt',
   'ui.slots',
+  'browser.open',
   'workspace.read',
   'network',
 ]);
@@ -159,6 +160,7 @@ export const ModStatusPillSlot = z.enum([
   'windowbar',
   'composer',
   'sidebar-footer',
+  'bots',
 ]);
 export type ModStatusPillSlot = z.infer<typeof ModStatusPillSlot>;
 
@@ -173,6 +175,8 @@ export interface ModPanelContribution {
   order?: number;
   mode: 'view' | 'html';
   when?: ModPanelWhen;
+  /** Changes when the mod starts or is reloaded, so an open panel draws again. */
+  version?: number;
 }
 
 /** A full page contributed by an active mod to the left App Rail. */
@@ -185,6 +189,8 @@ export interface ModRailContribution {
   badge?: string | number;
   order?: number;
   mode: 'view' | 'html';
+  /** Changes when the mod starts or is reloaded, so an open page draws again. */
+  version?: number;
 }
 
 /** A command contributed by an active mod to the Command Palette (Cmd+K). */
@@ -209,8 +215,8 @@ export interface ModThreadBadgeContribution {
   tooltip?: string;
 }
 
-/** An item contributed by an active mod to a thread row's right-click context menu. */
-export interface ModThreadMenuContribution {
+/** An item contributed by an active mod to one of the app's menus. */
+export interface ModMenuContribution {
   id: string;
   modId: string;
   modName: string;
@@ -218,7 +224,7 @@ export interface ModThreadMenuContribution {
   icon?: string;
 }
 
-/** A compact status pill contributed by an active mod to the window bar, composer, or sidebar footer. */
+/** A compact status pill contributed by an active mod to the window bar, composer, sidebar footer, or Bots page. */
 export interface ModStatusPillContribution {
   id: string;
   modId: string;
@@ -232,14 +238,33 @@ export interface ModStatusPillContribution {
   rpcPayload?: unknown;
 }
 
+/** A message with an optional button, contributed by an active mod above the message box. */
+export interface ModComposerBannerContribution {
+  id: string;
+  modId: string;
+  modName: string;
+  text: string;
+  detail?: string;
+  icon?: string;
+  tone: ModUiTone;
+  /** Only shown in this thread; in every thread when absent. */
+  threadId?: string;
+  action?: {label: string; rpcMethod: string; rpcPayload?: unknown};
+}
+
 /** Snapshot of all UI contributions currently registered by active mods. */
 export interface ModUiSnapshot {
+  /** Active mods allowed to open local tools in the signed-in browser. */
+  browserOpenModIds?: string[];
   panels: ModPanelContribution[];
   railPages: ModRailContribution[];
   commands: ModCommandContribution[];
   threadBadges: ModThreadBadgeContribution[];
-  threadMenus: ModThreadMenuContribution[];
+  threadMenus: ModMenuContribution[];
+  workspaceMenus: ModMenuContribution[];
+  sourceControlMenus: ModMenuContribution[];
   statusPills: ModStatusPillContribution[];
+  composerBanners: ModComposerBannerContribution[];
 }
 
 /** Active UI context passed from the renderer when rendering a mod slot or running a mod UI action. */
@@ -265,7 +290,12 @@ export type ModUiRenderResult =
 
 export const ModUiActionInput = z.object({
   modId: ModId,
-  kind: z.enum(['command', 'thread-menu']),
+  kind: z.enum([
+    'command',
+    'thread-menu',
+    'workspace-menu',
+    'source-control-menu',
+  ]),
   itemId: z.string().min(1).max(80),
   context: ModRenderContext.optional(),
 });

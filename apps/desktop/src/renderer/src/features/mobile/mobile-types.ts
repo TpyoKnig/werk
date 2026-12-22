@@ -28,6 +28,7 @@ export const STATUS_LABEL: Record<ThreadStateKey, string> = {
 export const PANEL_TAB_LABELS: Record<PanelTab, string> = {
   files: 'Files',
   changes: 'Changes',
+  pulls: 'Pull requests',
   issue: 'Issue',
   agents: 'Agents',
   ports: 'Ports',

@@ -379,9 +379,21 @@ test("deleteCommentArgs builds `gh api -X DELETE` on the comment's REST id", () 
   ]);
 });
 
-test('appendPrFooter avoids duplicating either n8n Werk or legacy n8n Loop footers', () => {
+test('appendPrFooter links to the repo and avoids duplicating current, unlinked, or legacy footers', () => {
+  assert.ok(
+    PR_FOOTER.includes(
+      '<a href="https://github.com/n8n-io/werk"><img src="https://guidelines.n8n.design/downloads/logo/symbol/n8n-symbol-accent.svg"',
+    ),
+  );
+
+  assert.ok(
+    PR_FOOTER.includes('[**n8n Werk**](https://github.com/n8n-io/werk)'),
+  );
+
   const legacy = 'PR body\n\n---\n<sub>Made with **n8n Loop**</sub>';
   assert.equal(appendPrFooter(legacy), legacy);
+  const unlinked = 'PR body\n\n---\n<sub>Made with **n8n Werk**</sub>';
+  assert.equal(appendPrFooter(unlinked), unlinked);
   const current = appendPrFooter('PR body');
   assert.equal(appendPrFooter(current), current);
 });

@@ -30,6 +30,7 @@ import {
 } from '@/features/sidebar/use-worktree-status';
 import {importedSourceLabel} from '@/features/thread-bundle/compare';
 import {archiveThreads} from '@/lib/archive';
+import {orchestratorArchiveLabel} from '@/lib/archive-time';
 import {host} from '@/lib/host';
 import {relativeTime} from '@/lib/relative-time';
 import {cn} from '@/lib/utils';
@@ -98,9 +99,19 @@ function ThreadListRow({
   cloudBranch: string | null;
 }) {
   const archived = Boolean(thread.archivedAt);
+  // An earlier conversation of a live project's Orchestrator: history, neither restored nor deleted from here.
+  const pastOrchestrator =
+    thread.archivedAt &&
+    project.groups?.some(g => g.id === thread.orchestratorGroupId)
+      ? orchestratorArchiveLabel(thread.archivedAt)
+      : null;
+
   const mark = !archived && hasMark(thread);
   const needsYou = mark && thread.status !== 'running';
-  const status = threadStatus(thread, archived);
+  const status = pastOrchestrator
+    ? {label: pastOrchestrator, tone: 'text-muted-soft'}
+    : threadStatus(thread, archived);
+
   const place = threadPlace(thread, project, localBranch, cloudBranch);
   const importedFrom = importedSourceLabel(thread.imported);
 
@@ -190,37 +201,41 @@ function ThreadListRow({
               {relativeTime(thread.updatedAt)}
             </span>
           </span>
-          <span className="pointer-events-none flex items-center justify-end gap-0.5 opacity-0 transition-opacity duration-(--duration-fast) group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100 group-hover/row:pointer-events-auto group-hover/row:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100">
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              className="size-6"
-              title={archived ? 'Unarchive' : 'Archive'}
-              aria-label={archived ? 'Unarchive thread' : 'Archive thread'}
-              onClick={() => void archiveThreads([thread.id], !archived)}
-            >
-              {archived ? (
-                <ArchiveRestoreIcon size={12.5} />
-              ) : (
-                <ArchiveIcon size={12.5} />
-              )}
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              className="size-6"
-              title="Delete"
-              aria-label="Delete thread"
-              onClick={() => {
-                if (confirm(`Delete "${thread.title}"? This can't be undone.`))
-                  void host.deleteThread(thread.id);
-              }}
-            >
-              <TrashIcon size={12.5} />
-            </Button>
-          </span>
+          {!pastOrchestrator && (
+            <span className="pointer-events-none flex items-center justify-end gap-0.5 opacity-0 transition-opacity duration-(--duration-fast) group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100 group-hover/row:pointer-events-auto group-hover/row:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="size-6"
+                title={archived ? 'Unarchive' : 'Archive'}
+                aria-label={archived ? 'Unarchive thread' : 'Archive thread'}
+                onClick={() => void archiveThreads([thread.id], !archived)}
+              >
+                {archived ? (
+                  <ArchiveRestoreIcon size={12.5} />
+                ) : (
+                  <ArchiveIcon size={12.5} />
+                )}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="size-6"
+                title="Delete"
+                aria-label="Delete thread"
+                onClick={() => {
+                  if (
+                    confirm(`Delete "${thread.title}"? This can't be undone.`)
+                  )
+                    void host.deleteThread(thread.id);
+                }}
+              >
+                <TrashIcon size={12.5} />
+              </Button>
+            </span>
+          )}
         </span>
       </div>
     </li>

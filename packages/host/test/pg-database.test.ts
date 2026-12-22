@@ -17,6 +17,8 @@ import {test} from 'node:test';
 import type {SessionInfo} from '@n8n-werk/protocol/host-api/types';
 import {LocalSandbox} from '@n8n-werk/sandbox';
 
+import {copyStorage} from '../src/data/copy-storage.ts';
+import {DataStore} from '../src/data/data-store.ts';
 import {fileStorage} from '../src/data/file-storage.ts';
 import {
   DATABASE_DIR,
@@ -580,5 +582,113 @@ test('re-migrates from files if pg exists without an in-use mark (interrupted fi
     );
   } finally {
     await retried.storage.close().catch(() => {});
+  }
+});
+
+test('PgRecords write.order does not delete or tombstone rows created concurrently by another writer', async () => {
+  const dataDir = realpathSync(mkdtempSync(join(tmpdir(), 'loop-pg-order-')));
+  const opened = await openStorage(dataDir, true);
+
+  try {
+    const specs = [
+      {kind: 'projects', scope: 'account', ordered: true},
+    ] as const;
+
+    const records = opened.storage.workspace;
+
+    interface Row {
+      id: string;
+      name: string;
+      sources: unknown[];
+    }
+    const writerA = await DataStore.open(records, specs);
+    writerA.records<Row>('projects').push({
+      id: 'p1',
+      name: 'First',
+      sources: [],
+    });
+
+    writerA.commit();
+    await writerA.flush();
+
+    const writerB = await DataStore.open(records, specs);
+    writerB.records<Row>('projects').push({
+      id: 'p2',
+      name: 'From B',
+      sources: [],
+    });
+
+    writerB.commit();
+    await writerB.flush();
+
+    // Writer A adds p3 without having reloaded p2 (emitting write.order: ['p1', 'p3']).
+    writerA.records<Row>('projects').push({
+      id: 'p3',
+      name: 'From A',
+      sources: [],
+    });
+
+    writerA.commit();
+    await writerA.flush();
+
+    const reloaded = await DataStore.open(records, specs);
+    assert.deepEqual(
+      reloaded.records<{id: string}>('projects').map(r => r.id),
+      ['p1', 'p3', 'p2'],
+    );
+
+    assert.deepEqual(await opened.storage.tombstones!('projects'), []);
+  } finally {
+    await opened.storage.close().catch(() => {});
+  }
+});
+
+test('copyStorage removes destination rows deleted in the source when switching back to files', async () => {
+  const dataDir = realpathSync(
+    mkdtempSync(join(tmpdir(), 'loop-copy-delete-')),
+  );
+
+  const files = fileStorage(dataDir);
+  const pg = await openStorage(dataDir, true);
+
+  try {
+    interface Row {
+      id: string;
+      name: string;
+      sources: unknown[];
+    }
+
+    const specs = [
+      {kind: 'projects', scope: 'account', ordered: true},
+    ] as const;
+
+    // Seed project A in files and copy to Postgres.
+    const fileStore = await DataStore.open(files.workspace, specs);
+    fileStore.records<Row>('projects').push({
+      id: 'p-a',
+      name: 'Project A',
+      sources: [],
+    });
+
+    fileStore.commit();
+    await fileStore.flush();
+
+    await copyStorage(files, pg.storage);
+
+    // Delete project A in Postgres only (workspace.json still has it).
+    const pgStore = await DataStore.open(pg.storage.workspace, specs);
+    pgStore.records<Row>('projects').splice(0, 1);
+    pgStore.commit();
+    await pgStore.flush();
+
+    // Switch back to files: copyStorage(db, files) must delete p-a from workspace.json.
+    await copyStorage(pg.storage, files);
+
+    const reloaded = await DataStore.open(files.workspace, specs);
+    assert.deepEqual(reloaded.records<Row>('projects'), []);
+  } finally {
+    await pg.storage.close().catch(() => {});
+    await files.close().catch(() => {});
+    rmSync(dataDir, {recursive: true, force: true});
   }
 });

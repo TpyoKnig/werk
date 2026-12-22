@@ -81,18 +81,23 @@ export async function buildContext(
     }),
   );
 
-  const first = mounts[0]!;
-  const workspace = multi
-    ? [
-        '- Workspace folders:',
-        ...mounts.map(m => `  - ${m.name}/ (${m.path})`),
-        `- Paths start with a folder name, e.g. ${first.name}/README.md. The workspace root itself only holds these folders.`,
-        `- Shell commands run in ${first.name}/ unless you pass cwd.`,
-      ].join('\n')
-    : `- Workspace root: ${first.path}\n- All paths are relative to the workspace root.`;
+  const first = mounts[0];
+  let workspace = '- No workspace mounted.';
+
+  if (first) {
+    workspace = multi
+      ? [
+          '- Workspace folders:',
+          ...mounts.map(m => `  - ${m.name}/ (${m.path})`),
+          `- Paths start with a folder name, e.g. ${first.name}/README.md. The workspace root itself only holds these folders.`,
+          `- Shell commands run in ${first.name}/ unless you pass cwd.`,
+        ].join('\n')
+      : `- Workspace root: ${first.path}\n- All paths are relative to the workspace root.`;
+
+    workspace += `\n- Platform: ${sandbox.platform.os} (${sandbox.platform.release}), shell commands run via ${sandbox.platform.shell}`;
+  }
 
   const environment = `${workspace}
-- Platform: ${sandbox.platform.os} (${sandbox.platform.release}), shell commands run via ${sandbox.platform.shell}
 - Sandbox: ${sandbox.description}
 - Approval policy: ${policy}${policy === 'read-only' ? ' (file writes and non-read-only commands will be rejected)' : ''}
 - Today's date: ${new Date().toLocaleDateString('en-US', {weekday: 'long', year: 'numeric', month: 'long', day: 'numeric'})}`;
@@ -101,7 +106,7 @@ export async function buildContext(
     {title: TITLES.environment, body: environment},
   ];
 
-  if (snapshots) {
+  if (snapshots && folders.length) {
     const topLevel = multi
       ? folders.map(f => `## ${f.prefix}\n${f.entries}`).join('\n\n')
       : folders[0]!.entries;

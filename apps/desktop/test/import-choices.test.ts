@@ -4,14 +4,19 @@ import {test} from 'node:test';
 import type {ImportScan} from '@n8n-werk/protocol/host-api/imports';
 
 import {
-  allChosen,
+  appBreakdown,
   appsWithItems,
+  appsWithNewItems,
   chosenItems,
+  detectedApps,
+  nextSkippedProjects,
   emptyChoices,
+  formatRelativeActivity,
   hasNewItems,
-  importSummary,
+  folderHints,
+  importNotice,
+  type ImportChoices,
   kindPreview,
-  kindTitle,
   namesPreview,
   shownItems,
   toSelection,
@@ -33,6 +38,12 @@ const scan: ImportScan = {
   ],
   skills: [{id: 'hex', name: 'hex', from: ['cursor']}],
 };
+
+/** Every app with something in it, picked. */
+const allChosen = (from: ImportScan): ImportChoices => ({
+  ...emptyChoices(),
+  apps: appsWithItems(from),
+});
 
 test('emptyChoices starts with no apps selected and nothing queued to import', () => {
   const choices = emptyChoices();
@@ -112,8 +123,9 @@ test('what n8n Werk already has is shown last and never selected', () => {
 
   const choices = allChosen(mixed);
 
-  // An app whose servers are all here already can still be picked, to see them.
-  assert.ok(choices.apps.has('codex'));
+  // An app whose servers are all here already has nothing to pick it for.
+  assert.ok(appsWithItems(mixed).has('codex'));
+  assert.ok(!appsWithNewItems(mixed).has('codex'));
 
   assert.deepEqual(
     shownItems(mixed, 'connections', choices.apps).map(i => i.id),
@@ -143,28 +155,204 @@ test('what n8n Werk already has is shown last and never selected', () => {
   assert.equal(kindPreview([], 0, 9), 'Already in n8n Werk');
 });
 
-test('titles, previews and the summary read naturally', () => {
-  assert.equal(kindTitle('connections', 13, 13), '13 connections');
-  assert.equal(kindTitle('connections', 8, 13), '8 of 13 connections');
-  assert.equal(kindTitle('skills', 1, 1), '1 skill');
-
+test('previews and the notice read naturally', () => {
   assert.equal(namesPreview([]), 'None selected');
   assert.equal(namesPreview(['a', 'b']), 'a, b');
   assert.equal(namesPreview(['a', 'b', 'c', 'd', 'e']), 'a, b, c and 2 more');
 
-  const result = {connections: 13, projects: 11, skills: 1, problems: []};
-  assert.equal(
-    importSummary(result),
-    'Imported 13 connections, 11 workspaces and 1 skill.',
+  const nothing = {
+    connections: 0,
+    projects: 0,
+    skills: 0,
+    signIns: 0,
+    problems: [],
+  };
+
+  assert.equal(importNotice(nothing), undefined);
+
+  assert.deepEqual(
+    importNotice({...nothing, connections: 13, projects: 11, skills: 1}),
+    {
+      tone: 'done',
+      title: 'Imported 13 connections, 11 workspaces and 1 skill.',
+      lines: [],
+    },
+  );
+
+  // One notice says it all: what came over, what didn't and why, and what comes next.
+  const problem = (name: string) => ({name, reason: 'the disk is full'});
+  assert.deepEqual(
+    importNotice({
+      ...nothing,
+      connections: 2,
+      signIns: 1,
+      problems: ['a', 'b', 'c', 'd', 'e'].map(problem),
+    }),
+    {
+      tone: 'warning',
+      title: 'Imported 2 connections.',
+      lines: [
+        "Couldn't import a: the disk is full.",
+        "Couldn't import b: the disk is full.",
+        "Couldn't import c: the disk is full.",
+        "2 more couldn't be imported.",
+        '1 connection may ask you to sign in on first use.',
+      ],
+    },
   );
 
   assert.equal(
-    importSummary({...result, connections: 0, projects: 0}),
-    'Imported 1 skill.',
+    importNotice({...nothing, problems: [problem('a')]})?.title,
+    'Nothing was imported',
+  );
+});
+
+test('workspaces of the same name are told apart by as few folders as it takes', () => {
+  const at = (path: string) => ({
+    id: path,
+    name: path.split('/').at(-1)!,
+    from: ['cursor' as const],
+    path,
+  });
+
+  assert.deepEqual(
+    [
+      ...folderHints([
+        at('/code/client-a/web'),
+        at('/code/client-b/web'),
+        at('/code/api'),
+        at('/x/apps/site'),
+        at('/y/apps/site'),
+      ]),
+    ],
+    [
+      ['/code/client-a/web', 'client-a'],
+      ['/code/client-b/web', 'client-b'],
+      ['/x/apps/site', 'x/apps'],
+      ['/y/apps/site', 'y/apps'],
+    ],
+  );
+});
+
+test('nextSkippedProjects pre-selects up to 5 new projects and leaves older ones unchecked', () => {
+  const many: ImportScan = {
+    ...scan,
+    projects: [
+      {
+        id: '/p/existing',
+        name: 'existing',
+        from: ['claude-code'],
+        path: '/p/existing',
+        existing: true,
+      },
+      ...Array.from({length: 8}, (_, i) => ({
+        id: `/p/repo-${i + 1}`,
+        name: `repo-${i + 1}`,
+        from: ['claude-code' as const],
+        path: `/p/repo-${i + 1}`,
+      })),
+    ],
+  };
+
+  const untouched = (from: ImportScan) =>
+    nextSkippedProjects(from, new Set(['claude-code']), new Set(), new Set());
+
+  const skipped = untouched(many);
+  assert.deepEqual([...skipped], ['/p/repo-6', '/p/repo-7', '/p/repo-8']);
+
+  // Fewer than or equal to 5 fresh projects selects all of them.
+  const few: ImportScan = {...many, projects: many.projects.slice(0, 6)};
+  assert.equal(untouched(few).size, 0);
+});
+
+test('formatRelativeActivity formats timestamps into short labels', () => {
+  const now = Date.UTC(2026, 11, 21, 12, 0, 0);
+  const day = 24 * 60 * 60 * 1000;
+
+  assert.equal(formatRelativeActivity(undefined, now), undefined);
+  assert.equal(formatRelativeActivity(now - 2 * 60 * 60 * 1000, now), 'today');
+  assert.equal(formatRelativeActivity(now - 5 * day, now), '5d ago');
+  assert.equal(formatRelativeActivity(now - 65 * day, now), '2mo ago');
+  assert.equal(formatRelativeActivity(now - 400 * day, now), '1y ago');
+});
+
+test('appBreakdown summarizes new items per app and falls back when all are already added', () => {
+  assert.equal(appBreakdown(scan, 'claude-code'), '1 connection · 1 workspace');
+  assert.equal(appBreakdown(scan, 'cursor'), '3 connections · 1 skill');
+
+  const alreadyAdded: ImportScan = {
+    ...scan,
+    connections: [{id: 'hex', name: 'hex', from: ['opencode'], existing: true}],
+  };
+
+  assert.equal(appBreakdown(alreadyAdded, 'opencode'), 'Already in n8n Werk');
+});
+
+test('nextSkippedProjects keeps explicit choices and caps newly exposed projects', () => {
+  const multiApp: ImportScan = {
+    ...scan,
+    projects: [
+      {id: '/p/a1', name: 'a1', from: ['claude-code'], path: '/p/a1'},
+      {id: '/p/a2', name: 'a2', from: ['claude-code'], path: '/p/a2'},
+      ...Array.from({length: 8}, (_, i) => ({
+        id: `/p/b${i + 1}`,
+        name: `b${i + 1}`,
+        from: ['cursor' as const],
+        path: `/p/b${i + 1}`,
+      })),
+    ],
+  };
+
+  // User explicitly reviewed a1 (kept) and a2 (unchecked), then turns on cursor with 8 projects.
+  const skipped = nextSkippedProjects(
+    multiApp,
+    new Set(['claude-code', 'cursor']),
+    new Set(['/p/a2']),
+    new Set(['/p/a1', '/p/a2']),
+  );
+
+  // a1 stays selected (1) + 4 from cursor (b1..b4) = 5 total; a2 and b5..b8 are skipped.
+  assert.deepEqual([...skipped].sort(), [
+    '/p/a2',
+    '/p/b5',
+    '/p/b6',
+    '/p/b7',
+    '/p/b8',
+  ]);
+});
+
+test('an app whose data could not be read is listed and says so', () => {
+  const partly: ImportScan = {
+    ...scan,
+    apps: [
+      {id: 'claude-code', name: 'Claude Code', unreadable: 'data'},
+      {id: 'cursor', name: 'Cursor', unreadable: 'settings'},
+      {id: 'opencode', name: 'opencode'},
+      {id: 'codex', name: 'Codex', unreadable: 'settings'},
+      {id: 'orca', name: 'Orca', unreadable: 'data'},
+    ],
+  };
+
+  assert.deepEqual(
+    detectedApps(partly).map(a => a.id),
+    ['claude-code', 'cursor', 'codex', 'orca'],
   );
 
   assert.equal(
-    importSummary({connections: 0, projects: 0, skills: 0, problems: []}),
-    undefined,
+    appBreakdown(partly, 'codex'),
+    "Couldn't read its settings file. Check it for mistakes",
   );
+
+  assert.equal(
+    appBreakdown(partly, 'cursor'),
+    '3 connections · 1 skill · check its settings file for mistakes',
+  );
+
+  assert.equal(appBreakdown(partly, 'orca'), "Couldn't read its data");
+  assert.equal(
+    appBreakdown(partly, 'claude-code'),
+    "1 connection · 1 workspace · some data couldn't be read",
+  );
+
+  assert.ok(!appsWithNewItems(partly).has('orca'));
 });

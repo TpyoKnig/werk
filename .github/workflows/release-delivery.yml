@@ -1,0 +1,31 @@
+name: Verify public downloads
+
+# The visibility change only checks downloads. It never creates a release.
+on:
+  public:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release_id:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  downloads:
+    if: github.repository == 'n8n-io/werk' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          workspace: n8n-werk
+      - name: Verify the anonymous feed, release notes, installers and checksums
+        env:
+          RELEASE_ID: ${{ inputs.release_id }}
+        run: node scripts/release-delivery.mjs

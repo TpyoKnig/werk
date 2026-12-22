@@ -224,14 +224,25 @@ export function applyCheckpoint(
   );
 }
 
-/** The text of the last assistant message: a turn's answer, or a subagent's report. */
+/** A retry can split the final answer across adjacent assistant messages. */
 export function lastAssistantText(messages: readonly ModelMessage[]): string {
-  const last = messages.findLast(m => m.role === ROLE.assistant);
-  if (!last) return '';
-  if (typeof last.content === 'string') return last.content;
+  const end = messages.findLastIndex(m => m.role === ROLE.assistant);
+  const last = messages[end];
+  if (last?.role !== ROLE.assistant) return '';
+  let text =
+    typeof last.content === 'string'
+      ? last.content
+      : last.content
+          .flatMap(p => (p.type === PART.text ? [p.text] : []))
+          .join('');
 
-  return last.content
-    .flatMap(p => (p.type === PART.text ? [p.text] : []))
-    .join('')
-    .trim();
+  // Rejected steps save plain text only. Never cross a tool or user message.
+  for (let i = end - 1; i >= 0; i--) {
+    const prefix = messages[i];
+    if (prefix?.role !== ROLE.assistant || typeof prefix.content !== 'string')
+      break;
+    text = prefix.content + text;
+  }
+
+  return typeof last.content === 'string' ? text : text.trim();
 }

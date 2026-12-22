@@ -5,6 +5,7 @@ import type {
   BotRoutine,
   BotsView,
 } from '@n8n-werk/protocol/host-api/bots';
+import type {ModPanelContribution} from '@n8n-werk/protocol/host-api/mods';
 import type {
   AppSettings,
   Project,
@@ -13,6 +14,7 @@ import type {
   ThreadSummary,
   Workspace,
 } from '@n8n-werk/protocol/host-api/types';
+import {Network} from 'lucide-react';
 import {
   type ComponentProps,
   type ReactNode,
@@ -31,6 +33,7 @@ import {ChangesPage, type ReviewMode} from '@/features/changes';
 import type {ReviewMenuProps} from '@/features/changes/changes-page';
 import {ConflictsPage} from '@/features/conflicts';
 import {ContextPage, type useThreadContext} from '@/features/context-meter';
+import {useFeatureFlag} from '@/features/feature-flags';
 import {
   CloudSetup,
   InlineModelConnect,
@@ -41,7 +44,7 @@ import {
 import {HubPages, type HubView} from '@/features/hub';
 import {McpIconsContext} from '@/features/mcp';
 import {MemoryPage, type MemoryView, type useMemory} from '@/features/memory';
-import {ModSlotRenderer, type ModsState} from '@/features/mods';
+import {modIcon, ModSlotRenderer, type ModsState} from '@/features/mods';
 import {
   OverviewPage,
   ProjectPage,
@@ -61,6 +64,8 @@ import {type KeyFix, KeyFixContext} from '@/features/transcript/key-fix';
 import {StartedThreadsWaiting} from '@/features/transcript/started-waiting';
 import {isAuthError} from '@/features/transcript/transcript-reducer';
 import {UsagePage, type useUsage} from '@/features/usage';
+import {GroupPage} from '@/features/workspace-groups/page';
+import {useGroupPage} from '@/features/workspace-groups/state';
 import {deferred} from '@/lib/deferred';
 import {host, local as localApi} from '@/lib/host';
 import {resolveConflictsRequest} from '@/lib/places';
@@ -144,6 +149,8 @@ interface Props {
   mods: ModsState;
   onAskLoopMod(prompt: string): void;
   modPage?: {modId: string; pageId: string; title: string} | null;
+  /** The mod panels that can be opened now. */
+  modPanels: readonly ModPanelContribution[];
   modContext?: {
     threadId?: string;
     projectId?: string;
@@ -225,6 +232,8 @@ interface Props {
     /** Starts a new thread where the open one works; absent without a project. */
     newThread?: () => void;
     showFiles(): void;
+    /** Opens a mod's panel beside the conversation. */
+    openModPanel(modId: string, panelId: string): void;
     /** Brings a tab to the front without making it the one Ctrl+` returns to. */
     showTab(id: string): void;
     /** Puts a tab the new-artefact page just opened in the pane whose + opened the page. */
@@ -237,6 +246,9 @@ interface Props {
 /** The page in the main card: a page over the thread, one of the thread's pages, or the conversation itself. */
 export function MainPage(props: Props): ReactNode {
   const {kind, workspace, settings, setSettings, session, nav, project} = props;
+  const projectsOn = useFeatureFlag('projects');
+  const rawGroupPage = useGroupPage(project?.id);
+  const groupPage = projectsOn ? rawGroupPage : null;
   const error = session.error;
   const {scroller} = props;
 
@@ -497,6 +509,17 @@ export function MainPage(props: Props): ReactNode {
     }
 
     case 'overview':
+      if (project && groupPage)
+        return (
+          <GroupPage
+            todos={props.todos}
+            key={project.id}
+            project={project}
+            workspace={workspace}
+            create={groupPage.create}
+          />
+        );
+
       return (
         project && (
           <OverviewPage
@@ -525,6 +548,7 @@ export function MainPage(props: Props): ReactNode {
               threads={workspace.threads.filter(
                 t =>
                   t.projectId === project.id &&
+                  !t.orchestratorGroupId &&
                   !t.automationId &&
                   !t.reviewOf &&
                   !t.privateTo,
@@ -648,7 +672,9 @@ export function MainPage(props: Props): ReactNode {
             threads={workspace.threads.filter(t =>
               worktreeId
                 ? t.worktreeId === worktreeId
-                : !t.worktreeId && (t.placement ?? 'local') === placement,
+                : !t.orchestratorGroupId &&
+                  !t.worktreeId &&
+                  (t.placement ?? 'local') === placement,
             )}
             onOpenThread={id => void host.openThread(id)}
             onOpenMcpSettings={() => nav.openSettings('mcp')}
@@ -670,9 +696,17 @@ export function NewArtifact({
   place,
   local,
   nav,
+  modPanels,
 }: Pick<
   Props,
-  'tabs' | 'project' | 'artifacts' | 'session' | 'place' | 'local' | 'nav'
+  | 'tabs'
+  | 'project'
+  | 'artifacts'
+  | 'session'
+  | 'place'
+  | 'local'
+  | 'nav'
+  | 'modPanels'
 >) {
   const threadId = session.threadId ?? null;
   const {artifactTabs, fileTabs, commandTabs, browserTabs, toolTabs} = tabs;
@@ -767,6 +801,20 @@ export function NewArtifact({
         if (open) showTab(open.id);
         else showNew(artifactTabs.open({group, n: null, page: 0}));
       })}
+      modPanels={modPanels.map(p => {
+        const Icon = modIcon(p.icon);
+
+        return {
+          id: `${p.modId}:${p.id}`,
+          title: p.title,
+          modName: p.modName,
+          icon: <Icon size={16} />,
+        };
+      })}
+      onOpenModPanel={leaving((id: string) => {
+        const panel = modPanels.find(p => `${p.modId}:${p.id}` === id);
+        if (panel) nav.openModPanel(panel.modId, panel.id);
+      })}
     />
   );
 }
@@ -790,6 +838,7 @@ function Transcript({
   queued,
   place,
   botWaitingMap,
+  hasItems,
   opening,
   hasEarlierEvents,
   loadingEarlierEvents,
@@ -803,6 +852,28 @@ function Transcript({
 
   const frozen = Boolean(readOnly || archived);
   const cantSend = Boolean(frozen || (!bot && place.conflicts.active));
+
+  if (thread?.orchestratorGroupId && !hasItems && !opening) {
+    const project = workspace.projects.find(p => p.id === thread.projectId);
+    const group = project?.groups?.find(
+      g => g.id === thread.orchestratorGroupId,
+    );
+
+    return (
+      <div className="flex min-h-full flex-1 flex-col items-center justify-center px-6 py-12 text-center select-none">
+        <div className="mb-3 flex size-10 items-center justify-center rounded-xl border border-hairline-soft bg-surface text-muted-ink">
+          <Network size={18} />
+        </div>
+        <h2 className="type-section-title font-medium text-ink">
+          {group ? group.name + ' orchestrator' : thread.title}
+        </h2>
+        <p className="mt-1.5 max-w-md type-small text-muted-ink">
+          Coordinate work across this project. Ask for a plan, delegate tasks to
+          child threads, or review progress in the panel.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <McpIconsContext.Provider value={mcpIcons}>
@@ -823,7 +894,10 @@ function Transcript({
           }}
           // A bot keeps one conversation, so it can't be forked into a second; read-only local threads can't mutate.
           onFork={
-            session.threadId && !bot && !readOnly
+            session.threadId &&
+            !bot &&
+            !thread?.orchestratorGroupId &&
+            !readOnly
               ? turns => void fork(turns)
               : undefined
           }

@@ -85,6 +85,7 @@ export interface McpOAuthProxy {
     req: IncomingMessage,
     res: ServerResponse,
     provider: string,
+    action?: 'token' | 'revoke',
   ): Promise<void>;
 }
 
@@ -105,12 +106,16 @@ function writeJson(
   res.end(payload);
 }
 
+/**
+ * The caller's address. Cloud Run appends the address it saw to `X-Forwarded-For`, so only the last entry can be
+ * trusted: callers can send any earlier ones themselves. A load balancer in front would add another entry.
+ */
 function clientIp(req: IncomingMessage): string {
   const forwarded = req.headers['x-forwarded-for'];
 
   if (typeof forwarded === 'string') {
-    const first = forwarded.split(',')[0]?.trim();
-    if (first) return first;
+    const last = forwarded.split(',').at(-1)?.trim();
+    if (last) return last;
   }
 
   return req.socket.remoteAddress ?? 'unknown';
@@ -154,6 +159,61 @@ class BodyTooLargeError extends Error {
 }
 
 /**
+ * Deletes the user's authorization of the GitHub app, which ends all its tokens. GitHub looks it up by a live access
+ * token, so an expired one is refreshed first. Returns whether nothing usable is left.
+ */
+async function revokeGithub(
+  fetchFn: typeof fetch,
+  creds: McpOAuthClientSecret,
+  accessToken: string,
+  refreshToken: string | null,
+): Promise<boolean> {
+  const deleteGrant = async (token: string) => {
+    const res = await fetchFn(
+      `https://api.github.com/applications/${creds.client_id}/grant`,
+      {
+        method: 'DELETE',
+        headers: {
+          accept: 'application/vnd.github+json',
+          authorization: `Basic ${Buffer.from(`${creds.client_id}:${creds.client_secret}`).toString('base64')}`,
+          'content-type': 'application/json',
+          'user-agent': 'n8n-werk',
+        },
+        body: JSON.stringify({access_token: token}),
+        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      },
+    );
+
+    return res.status;
+  };
+
+  const status = await deleteGrant(accessToken);
+  if (status === 204) return true;
+  if (status !== 404 && status !== 422) return false;
+  if (!refreshToken) return status === 404;
+
+  const res = await fetchFn(MCP_OAUTH_PROVIDERS.github.tokenUrl, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/x-www-form-urlencoded',
+      accept: 'application/json',
+    },
+    body: new URLSearchParams({
+      grant_type: 'refresh_token',
+      refresh_token: refreshToken,
+      client_id: creds.client_id,
+      client_secret: creds.client_secret,
+    }).toString(),
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+  });
+
+  const body = (await res.json()) as {access_token?: string; error?: string};
+  if (body.access_token) return (await deleteGrant(body.access_token)) === 204;
+
+  return body.error === 'bad_refresh_token';
+}
+
+/**
  * Stateless OAuth token-exchange proxy for n8n Werk's built-in MCP providers (Google, Slack, GitHub).
  * Attaches `client_secret` from server-side Secret Manager so the desktop binary never ships secrets.
  */
@@ -189,7 +249,7 @@ export function createMcpOAuthProxy(opts: McpOAuthProxyOptions): McpOAuthProxy {
   };
 
   return {
-    async handle(req, res, provider) {
+    async handle(req, res, provider, action = 'token') {
       if (req.method !== 'POST') {
         writeJson(
           res,
@@ -267,6 +327,39 @@ export function createMcpOAuthProxy(opts: McpOAuthProxyOptions): McpOAuthProxy {
       }
 
       const incoming = new URLSearchParams(rawBody);
+
+      if (action === 'revoke') {
+        const accessToken = incoming.get('access_token');
+
+        if (provider !== 'github' || !accessToken) {
+          writeJson(res, 400, {
+            error: 'invalid_request',
+            error_description:
+              provider === 'github'
+                ? 'access_token is required.'
+                : 'Revoking is only supported for GitHub.',
+          });
+
+          return;
+        }
+
+        const revoked = await revokeGithub(
+          fetchFn,
+          creds,
+          accessToken,
+          incoming.get('refresh_token'),
+        ).catch(() => false);
+
+        if (revoked) res.writeHead(204, {'cache-control': 'no-store'}).end();
+        else
+          writeJson(res, 502, {
+            error: 'temporarily_unavailable',
+            error_description: 'GitHub did not confirm the revocation.',
+          });
+
+        return;
+      }
+
       const grantType = incoming.get('grant_type');
       const outgoing = new URLSearchParams();
 

@@ -60,7 +60,11 @@ export type ServerPush =
   | 'telemetryEnabled';
 
 /** Calls main makes to the server. */
-export type ServerCall = 'placeFolders' | 'runningJobs' | 'dispose';
+export type ServerCall =
+  | 'placeFolders'
+  | 'runningJobs'
+  | 'projectCount'
+  | 'dispose';
 
 /** Pushes from main to the server. */
 export type MainPush =

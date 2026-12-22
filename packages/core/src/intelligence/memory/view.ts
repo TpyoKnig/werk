@@ -11,6 +11,7 @@ import {memoryNotes} from '../context/notes.ts';
 import {reduceCodingLedger, renderCodingLedger} from './coding-ledger.ts';
 import {latestResume, marksOf, turnStarts} from './marks.ts';
 import {collapseRepeatedReads} from './repeated-reads.ts';
+import {withoutLeakedSections} from './sections.ts';
 import type {Observation, Resume} from './types.ts';
 
 /**
@@ -112,7 +113,13 @@ function renderMemory(
   scriptMode = false,
 ): string {
   return renderNotes(
-    memoryNotes(observation, resume.changed, midTurn, codingLedger, scriptMode),
+    memoryNotes(
+      withoutLeakedSections(observation),
+      resume.changed,
+      midTurn,
+      codingLedger,
+      scriptMode,
+    ),
   );
 }
 

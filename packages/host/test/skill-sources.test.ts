@@ -324,6 +324,23 @@ describe('SkillSourcesService', () => {
         ['code-review'],
       );
 
+      const pluginSkills = await listSkills(
+        null,
+        skillRoots(
+          [],
+          homeDir,
+          undefined,
+          undefined,
+          undefined,
+          await svc.extraRoots(),
+        ),
+      );
+
+      assert.deepEqual(
+        pluginSkills.skills.map(s => s.name),
+        ['eng:code-review'],
+      );
+
       assert.deepEqual(await svc.globalSkillDirs(), [
         realpathSync(
           path.join(

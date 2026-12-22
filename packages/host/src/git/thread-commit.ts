@@ -163,7 +163,9 @@ export function ownVersion(head: string, edits: Edit[]): string | null {
     // Already in: its new text is there, and its old text isn't, or only as part of the new.
     if (text.includes(e.new) && (count === 0 || e.new.includes(e.old)))
       continue;
-    if (count === 0 && reworkedLater(e.new, edits.slice(i + 1))) continue;
+    const later = edits.slice(i + 1);
+    if (correctedIn(text, e, later)) continue;
+    if (count === 0 && reworkedLater(e.new, later)) continue;
     if (count === 0 || (count > 1 && !e.all)) return null;
     text = e.all
       ? text.split(e.old).join(e.new)
@@ -171,6 +173,38 @@ export function ownVersion(head: string, edits: Edit[]): string | null {
   }
 
   return text;
+}
+
+/**
+ * Whether `text` already holds what this edit wrote as the thread's later edits left it. An addition keeps the line it
+ * was put after, so without this it would match there again and be added a second time.
+ */
+function correctedIn(
+  text: string,
+  edit: Extract<Edit, {kind: 'edit'}>,
+  later: Edit[],
+): boolean {
+  let written = edit.new;
+
+  for (const l of later) {
+    if (l.kind === 'write') return false;
+    if (l.old.includes(written)) written = l.new;
+    else if (written.includes(l.old))
+      written = l.all
+        ? written.split(l.old).join(l.new)
+        : written.replace(l.old, () => l.new);
+    else continue;
+
+    // Back to what it replaced, there's nothing of the edit to find.
+    if (
+      written !== edit.old &&
+      written.includes(edit.old) &&
+      text.includes(written)
+    )
+      return true;
+  }
+
+  return false;
 }
 
 /** Whether a later edit of the thread's changed the text this edit wrote, so the later one speaks for both. */
@@ -638,13 +672,16 @@ export async function discardFiles(
 }
 
 /**
- * Throws away only what isn't staged: files go back to their staged version, and ones the index lacks are deleted.
+ * Throws away only what isn't staged: files go back to their staged version, and genuinely untracked files (absent from
+ * both the index and HEAD) are deleted. Files tracked in HEAD and staged for removal (`git rm --cached`) stay on disk.
  * `rels` as for {@link discardFiles}.
  */
 export async function discardUnstaged(
   root: string,
   rels: string[],
 ): Promise<void> {
+  if (rels.length === 0) return;
+
   const indexed = new Set(
     (await git(root, [LITERAL, 'ls-files', '-z', '--', ...rels]))
       .split('\0')
@@ -653,8 +690,29 @@ export async function discardUnstaged(
 
   const kept = rels.filter(rel => indexed.has(rel));
   if (kept.length) await git(root, [LITERAL, 'checkout', '--', ...kept]);
-  for (const rel of rels)
-    if (!indexed.has(rel)) rmSync(join(root, rel), {force: true});
+
+  const unindexed = rels.filter(rel => !indexed.has(rel));
+  if (unindexed.length === 0) return;
+
+  const trackedInHead = new Set(
+    (
+      await git(root, [
+        LITERAL,
+        'ls-tree',
+        '-r',
+        '-z',
+        '--name-only',
+        'HEAD',
+        '--',
+        ...unindexed,
+      ]).catch(() => '')
+    )
+      .split('\0')
+      .filter(Boolean),
+  );
+
+  for (const rel of unindexed)
+    if (!trackedInHead.has(rel)) rmSync(join(root, rel), {force: true});
 }
 
 /**
@@ -804,7 +862,7 @@ export async function stageFiles(
   const extra = await otherStaged(root, files);
 
   if (others === 'unstage' && extra.length) {
-    const specs = extra.map(name => `:(top)${name}`);
+    const specs = extra.map(name => `:(top,literal)${name}`);
     const hasHead = Boolean(
       await git(root, ['rev-parse', '-q', '--verify', 'HEAD']).catch(() => ''),
     );
@@ -834,10 +892,10 @@ async function stagedNames(root: string): Promise<string[]> {
   const args = (await git(root, ['rev-parse', '-q', '--verify', 'HEAD']).catch(
     () => '',
   ))
-    ? ['diff', '--cached', '--name-only', '--no-renames']
-    : ['ls-files', '--full-name'];
+    ? ['diff', '--cached', '--name-only', '--no-renames', '-z']
+    : ['ls-files', '--full-name', '-z'];
 
-  return (await git(root, args).catch(() => '')).split('\n').filter(Boolean);
+  return (await git(root, args).catch(() => '')).split('\0').filter(Boolean);
 }
 
 /** A `git diff --name-status` letter's status: added (staged, or intent-to-add when unstaged), deleted, or else modified. */

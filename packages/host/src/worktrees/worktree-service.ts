@@ -156,6 +156,7 @@ export function worktreePlaces(ctx: AppContext) {
     return store.threads.filter(
       t =>
         t.projectId === projectId &&
+        !t.orchestratorGroupId &&
         t.worktreeId === worktreeId &&
         (worktreeId !== null || t.placement === placement),
     );
@@ -529,6 +530,7 @@ export function worktreeService(ctx: AppContext) {
       }
     }
 
+    await ctx.mcp?.closeWorktree?.(projectId, worktreeId);
     store.removeWorktree(projectId, worktreeId);
 
     if (
@@ -985,7 +987,11 @@ export function worktreeService(ctx: AppContext) {
     ];
   }
 
-  const create: Handlers['createWorktree'] = (projectId, input) => {
+  const create = (
+    projectId: string,
+    input: Parameters<Handlers['createWorktree']>[1],
+    activate = true,
+  ) => {
     const placement =
       input.placement ?? (ctx.env.cloudOnly ? 'cloud' : 'local');
 
@@ -1074,7 +1080,7 @@ export function worktreeService(ctx: AppContext) {
           ...(input.adopt && {adopted: true}),
         });
 
-        ctx.activate(projectId, null, id, placement);
+        if (activate) ctx.activate(projectId, null, id, placement);
 
         // Its setup is whoever made it's business: the hooks are for worktrees n8n Werk makes.
         if (placement === 'local' && !input.adopt) {
@@ -1312,8 +1318,11 @@ export function worktreeService(ctx: AppContext) {
     if (!root) return false;
 
     // No prompt for a sign-in: nobody can answer it, and it would hold the fetch up.
+    // Pruned, so a branch deleted on the remote is no longer listed or picked as a base.
     return m.g
-      .git(root, ['fetch', '-q', '--all'], {GIT_TERMINAL_PROMPT: '0'})
+      .git(root, ['fetch', '-q', '--all', '--prune'], {
+        GIT_TERMINAL_PROMPT: '0',
+      })
       .then(
         () => true,
         () => false,
@@ -1443,11 +1452,13 @@ export function worktreeService(ctx: AppContext) {
         assertIdle(projectId, [worktreeId]);
         const repos = w.repos.map(r => ({...r}));
         const remoteBases = repos
-          .filter(r => r.baseBranch?.startsWith('origin/'))
-          .map(r => r.repoRoot);
+          .filter((r): r is typeof r & {baseBranch: string} =>
+            Boolean(r.baseBranch?.startsWith('origin/')),
+          )
+          .map(r => ({root: r.repoRoot, branch: r.baseBranch}));
 
         if (remoteBases.length > 0) {
-          await wt.fetchDefaultBranches(remoteBases, m.g);
+          await wt.fetchRemoteBranches(remoteBases, m.g);
         }
 
         const report = await wt.syncWorktrees(

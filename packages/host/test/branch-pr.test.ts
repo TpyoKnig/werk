@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
+import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {delimiter, join} from 'node:path';
 import {test} from 'node:test';
 
-import {failedAnswer, parsePr, prMatchesCheckout} from '../src/git/branch-pr';
+import {
+  branchPr,
+  failedAnswer,
+  parsePr,
+  prMatchesCheckout,
+} from '../src/git/branch-pr';
 
 const pr = (fields: Record<string, unknown>): string =>
   JSON.stringify({
@@ -324,4 +332,45 @@ test('a failed gh pr view means no PR only when gh says so; anything else could 
     failedAnswer('API rate limit exceeded for user ID 1.\n'),
     undefined,
   );
+});
+
+test('branchPr follows a retargeted pull request, and keeps it while GitHub cannot be asked', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'branch-pr-'));
+  const path = process.env.PATH;
+
+  const answer = (out: string, err = '') => {
+    writeFileSync(join(dir, 'out'), out);
+    writeFileSync(join(dir, 'err'), err);
+  };
+
+  writeFileSync(
+    join(dir, 'gh'),
+    `#!/bin/sh\ncat "${dir}/out"\ncat "${dir}/err" >&2\n[ ! -s "${dir}/err" ]\n`,
+    {mode: 0o755},
+  );
+
+  process.env.PATH = `${dir}${delimiter}${path}`;
+  t.after(() => {
+    process.env.PATH = path;
+    rmSync(dir, {recursive: true, force: true});
+  });
+
+  t.mock.timers.enable({apis: ['Date']});
+  const base = async () => (await branchPr(dir, 'feature'))?.baseRefName;
+
+  answer(pr({baseRefName: 'release'}));
+  assert.equal(await base(), 'release');
+
+  answer(pr({baseRefName: 'main'}));
+  assert.equal(await base(), 'release', 'GitHub is asked once a minute');
+  t.mock.timers.tick(60_001);
+  assert.equal(await base(), 'main');
+
+  answer('', 'error connecting to api.github.com');
+  t.mock.timers.tick(60_001);
+  assert.equal(await base(), 'main');
+
+  answer('', 'no pull requests found for branch "feature"');
+  t.mock.timers.tick(60_001);
+  assert.equal(await base(), undefined);
 });

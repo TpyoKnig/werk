@@ -29,11 +29,12 @@ const MAX_ASK = 500;
 export function usePageMessages(
   frame: RefObject<HTMLIFrameElement | null>,
   onHeight?: (height: number) => void,
+  onEscape?: () => void,
 ): void {
   const {openFile, onDraft} = useArtifacts();
-  const on = useRef({openFile, onDraft, onHeight});
+  const on = useRef({openFile, onDraft, onHeight, onEscape});
   useLayoutEffect(() => {
-    on.current = {openFile, onDraft, onHeight};
+    on.current = {openFile, onDraft, onHeight, onEscape};
   });
 
   useEffect(() => {
@@ -50,6 +51,8 @@ export function usePageMessages(
         if (path && path.length < 1000) on.current.openFile?.(path);
       } else if (msg.type === 'ask' && typeof msg.text === 'string') {
         on.current.onDraft?.(msg.text.slice(0, MAX_ASK));
+      } else if (msg.type === 'escape') {
+        on.current.onEscape?.();
       }
     };
 

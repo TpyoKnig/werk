@@ -19,6 +19,7 @@ import {GitLocks} from '../src/git/git-locks.ts';
 import {
   commitFiles,
   discardFiles,
+  discardUnstaged,
   editsIn,
   headTexts,
   otherStaged,
@@ -109,6 +110,37 @@ test('own version replays edits on HEAD and skips ones already committed', () =>
   assert.equal(ownVersion('[C]\n', [e('a', '[b]'), e('b', 'C')]), '[C]\n');
   // Not yet committed, the chain still replays in order.
   assert.equal(ownVersion('a\nb\n', [e('a', 'x'), e('x', 'c')]), 'c\nb\n');
+});
+
+test('own version skips a committed addition that a later edit corrected', () => {
+  const e = (o: string, n: string) => ({
+    kind: 'edit' as const,
+    old: o,
+    new: n,
+    all: false,
+  });
+
+  // The addition keeps the line it was put after, so that line is still in HEAD to match again.
+  const add = e('start\n', 'start\nlocal()\n  .take()\n');
+  const fix = e('local()\n', 'local\n');
+  const again = e('local\n', 'local?\n');
+  const added = 'start\nlocal\n  .take()\nend\n';
+  const addedAgain = 'start\nlocal?\n  .take()\nend\n';
+
+  assert.equal(ownVersion(added, [add, fix]), added);
+  assert.equal(ownVersion(addedAgain, [add, fix, again]), addedAgain);
+  // Committed between the two corrections: only the last one is left to make.
+  assert.equal(ownVersion(added, [add, fix, again]), addedAgain);
+  // Not committed yet, it's added once.
+  assert.equal(ownVersion('start\nend\n', [add, fix]), added);
+  // The later edit replaced all of the addition, and more around it.
+  assert.equal(
+    ownVersion('start\nnew\nend\n', [
+      e('start\n', 'start\nold\n'),
+      e('start\nold\nend\n', 'start\nnew\nend\n'),
+    ]),
+    'start\nnew\nend\n',
+  );
 });
 
 test("a shared file commits only this thread's edits, leaving the other's unstaged", async () => {
@@ -427,4 +459,62 @@ test('editsIn reads fileEdits recorded on tool.finished (run_script)', () => {
     },
     {path: 'c.txt', edits: [{kind: 'write'}]},
   ]);
+});
+
+test('discardUnstaged preserves tracked files staged for removal with git rm --cached', async () => {
+  const {root: r} = repo();
+  writeFileSync(path.join(r, 'keep.txt'), 'tracked content\n');
+  writeFileSync(path.join(r, 'indexed.txt'), 'v1\n');
+  sh(r, 'add', 'keep.txt', 'indexed.txt');
+  sh(r, 'commit', '-q', '-m', 'init');
+
+  // Stage removal of keep.txt while keeping it on disk; modify indexed.txt; create a genuinely untracked file.
+  sh(r, 'rm', '--cached', '-q', 'keep.txt');
+  writeFileSync(path.join(r, 'indexed.txt'), 'v2\n');
+  writeFileSync(path.join(r, 'untracked.txt'), 'temp\n');
+
+  await discardUnstaged(r, ['keep.txt', 'indexed.txt', 'untracked.txt']);
+
+  assert.equal(
+    readFileSync(path.join(r, 'keep.txt'), 'utf8'),
+    'tracked content\n',
+    'file staged for removal with git rm --cached must not be deleted from disk',
+  );
+
+  assert.equal(
+    readFileSync(path.join(r, 'indexed.txt'), 'utf8'),
+    'v1\n',
+    'indexed file reverts to its staged version',
+  );
+
+  assert.equal(
+    existsSync(path.join(r, 'untracked.txt')),
+    false,
+    'genuinely untracked file is deleted',
+  );
+});
+
+test('stageFiles unstages non-ASCII and special filenames without leaking them into the index', async () => {
+  const {root: r} = repo();
+  const special = ['café.txt', 'note [1].txt'];
+  writeFileSync(path.join(r, 'a.txt'), 'v1\n');
+  for (const name of special) writeFileSync(path.join(r, name), 'v1\n');
+  sh(r, 'add', 'a.txt', ...special);
+  sh(r, 'commit', '-q', '-m', 'init');
+
+  writeFileSync(path.join(r, 'a.txt'), 'v2\n');
+  for (const name of special) writeFileSync(path.join(r, name), 'v2\n');
+  sh(r, 'add', ...special);
+
+  const files = [{path: 'a.txt', rel: 'a.txt', content: 'v2\n'}];
+  assert.deepEqual((await otherStaged(r, files)).sort(), [...special].sort());
+
+  const staged = await stageFiles(r, files, 'unstage');
+  assert.deepEqual(staged, ['a.txt']);
+
+  const cached = sh(r, 'diff', '--cached', '--name-only', '-z')
+    .split('\0')
+    .filter(Boolean);
+
+  assert.deepEqual(cached, ['a.txt']);
 });

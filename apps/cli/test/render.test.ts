@@ -139,6 +139,37 @@ test('show_code_guide renders its references with their comments', () => {
   );
 });
 
+test('show_code_guide says what a step diagram holds', () => {
+  const out = rendered('show_code_guide', {
+    title: 'Flow',
+    references: [
+      {
+        path: 'a.ts',
+        startLine: 1,
+        endLine: 1,
+        title: 'Boxes',
+        comment: 'Why.',
+        diagram: {
+          type: 'diagram',
+          nodes: [{id: 'a'}, {id: 'b'}],
+          edges: [{from: 'a', to: 'b'}],
+        },
+      },
+      {
+        path: 'a.ts',
+        startLine: 1,
+        endLine: 1,
+        title: 'Calls',
+        comment: 'Why.',
+        diagram: {type: 'sequence', actors: ['UI', 'Host'], messages: []},
+      },
+    ],
+  });
+
+  assert.match(out, /│ {4}Why\.\n│ {4}Diagram: 2 boxes, 1 arrows\n/);
+  assert.match(out, /│ {4}Diagram: 2 actors, 0 messages\n/);
+});
+
 test('show_page prints where the page was saved, as a file URL', () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'loop-render-'));
   const dir = join(dataDir, 'threads', 's1', 'previews', previewKey('c1'));

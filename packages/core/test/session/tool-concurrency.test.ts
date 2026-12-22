@@ -471,6 +471,7 @@ test('read_file on spilled TOOL_OUTPUT_DIR files runs concurrently, while symlin
 
     assert.ok(r3Finished && r3Finished.type === 'tool.finished');
     assert.equal(r3Finished.ok, false);
+    assert.ok(!('startedAt' in r3Finished) && !('finishedAt' in r3Finished));
   } finally {
     rmSync(symlinkPath, {force: true});
     rmSync(fileA, {force: true});

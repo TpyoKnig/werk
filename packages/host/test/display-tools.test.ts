@@ -54,6 +54,26 @@ test('non-bot threads defer show_code_guide, show_view and show_page into the di
 
   const viewsSection = provider.sections?.find(s => s.title === 'Views');
   assert.match(viewsSection?.body ?? '', /display namespace/);
+
+  // The guide takes a diagram per step, and the agent is told to add one only where it helps.
+  const guide = provider.deferred?.[0]?.tools.show_code_guide;
+  assert.match(guide?.spec.description ?? '', /diagram.*only where a picture/);
+  assert.equal(
+    guide?.spec.parse({
+      title: 'Guide',
+      references: [
+        {
+          path: 'a.ts',
+          title: 'Step',
+          startLine: 1,
+          endLine: 1,
+          comment: 'Why.',
+          diagram: {type: 'diagram', nodes: [{id: 'a', label: 'A'}]},
+        },
+      ],
+    }).ok,
+    true,
+  );
 });
 
 test('bot threads keep show_view direct while deferring show_code_guide and show_page in display', () => {

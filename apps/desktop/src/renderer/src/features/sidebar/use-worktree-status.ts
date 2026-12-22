@@ -9,6 +9,7 @@ import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {shareStructure} from '@/app/share-structure';
 import {host} from '@/lib/host';
 
+type PrTarget = Pick<ThreadSummary, 'projectId' | 'placement' | 'worktreeId'>;
 type ThreadPrs = Record<string, BranchPr | null>;
 
 /** Aligned with `useGitState` and `useCheckoutGit` so turn-end bursts coalesce. */
@@ -46,7 +47,7 @@ function readCache<T>(key: string): T | null {
   }
 }
 
-export function useThreadPrs(shown: ThreadSummary[]): ThreadPrs {
+export function useThreadPrs(shown: PrTarget[]): ThreadPrs {
   const [prs, setPrs] = useState<ThreadPrs>({});
   useRefreshThreadPrs(shown, setPrs);
 
@@ -88,7 +89,7 @@ function watchPrs(load: () => Promise<void>, poll: boolean) {
 
 /** Refresh only visible worktrees, one project at a time (the host parallelizes branches). */
 function useRefreshThreadPrs(
-  shown: ThreadSummary[],
+  shown: PrTarget[],
   setPrs: React.Dispatch<React.SetStateAction<Record<string, BranchPr | null>>>,
 ): void {
   interface Group {

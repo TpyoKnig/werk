@@ -5,6 +5,7 @@ import {
   BIFROST_PROVIDER_ID,
   bifrostAdapterForModel,
   bifrostEndpointForAdapter,
+  bifrostModelLookup,
   configFromBifrostModel,
   discoverBifrostModels,
   listProviders,
@@ -174,6 +175,51 @@ describe('Bifrost gateway helpers', () => {
     const unknown = configFromBifrostModel('custom-lab/my-model-1', catalog);
     assert.equal(unknown.adapter, 'openai-compatible');
     assert.equal(unknown.contextWindow, 200_000);
+  });
+
+  it('uses offline OpenRouter metadata and keeps the dotted Claude ID on the wire', () => {
+    const catalog = snapshotCatalog();
+    const id = 'openrouter/anthropic/claude-opus-5.5';
+    const config = configFromBifrostModel(id, catalog);
+    const {model, lab} = bifrostModelLookup(catalog, id);
+
+    assert.ok(model);
+    assert.equal(model.providerId, 'openrouter');
+    assert.equal(model.id, 'anthropic/claude-opus-5.5');
+    assert.equal(lab, 'anthropic');
+    assert.equal(model.cost?.input, 4);
+    assert.equal(model.cost?.output, 20);
+    assert.equal(config.contextWindow, 1_000_000);
+    assert.equal(config.effort, 'medium');
+
+    // Lab attribution is preserved for other OpenRouter-routed and tilde-prefixed models offline.
+    assert.equal(
+      bifrostModelLookup(catalog, 'openrouter/openai/gpt-5.4').lab,
+      'openai',
+    );
+
+    assert.equal(
+      bifrostModelLookup(catalog, 'openrouter/~anthropic/claude-opus-latest')
+        .lab,
+      'anthropic',
+    );
+
+    assert.equal(
+      bifrostModelLookup(catalog, 'openrouter/google/gemini-4-neon').lab,
+      'google',
+    );
+
+    const resolved = resolveModel(config, {
+      model: 'sk-bf-test-key',
+      baseURL: 'https://bifrost.example.com',
+    });
+
+    assert.deepEqual(resolved.providerOptions, {
+      openaiCompatible: {reasoningEffort: 'medium'},
+    });
+
+    assert.ok(typeof resolved.model !== 'string');
+    assert.equal(resolved.model.modelId, id);
   });
 
   it('discovers allowed models from /openai/v1/models and filters non-chat models', async () => {

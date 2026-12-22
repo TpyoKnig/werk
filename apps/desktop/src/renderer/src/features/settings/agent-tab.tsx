@@ -386,7 +386,7 @@ export function AgentTab({
           </SettingsRow>
           <SettingsRow
             title="Create worktrees without asking"
-            description="The agent moves its thread into a new or existing worktree without a card. It still asks when there are uncommitted changes."
+            description="The agent moves its thread into a new or existing worktree without a card. Uncommitted changes stay in the original folder. Threads with Full access never ask."
           >
             <Switch
               checked={settings.autoWorktrees}
@@ -396,7 +396,7 @@ export function AgentTab({
           </SettingsRow>
           <SettingsRow
             title="Start threads without asking"
-            description="The agent starts new threads without a card, in the workspace and worktree it picked. A thread in a new worktree also needs worktrees to be allowed."
+            description="The agent starts new threads without a card, in the workspace and worktree it picked. A thread in a new worktree also needs worktrees to be allowed. Threads with Full access never ask."
           >
             <Switch
               checked={settings.autoThreads}

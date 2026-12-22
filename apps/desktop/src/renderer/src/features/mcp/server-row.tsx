@@ -36,7 +36,11 @@ import {
   type ServerRowActions,
   type Tone,
 } from './server-status';
-import {isN8nOnlyClient, type SignInFile} from './sign-in-clients';
+import {
+  GITHUB_INSTALL_URL,
+  isN8nOnlyClient,
+  type SignInFile,
+} from './sign-in-clients';
 import {SignInFileField} from './sign-in-file';
 import {ToolList} from './tool-list';
 
@@ -252,6 +256,22 @@ export function ServerRow({
                 </button>
               </>
             )}
+            {s.client === 'github' &&
+              s.signedIn &&
+              s.state === 'connected' &&
+              !readOnly && (
+                <>
+                  <span aria-hidden>·</span>
+                  <a
+                    href={GITHUB_INSTALL_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    className={cn('shrink-0', LINK)}
+                  >
+                    Choose repositories
+                  </a>
+                </>
+              )}
             {s.state === 'authorizing' && !readOnly && (
               <>
                 {subtitle && <span aria-hidden>·</span>}

@@ -1,7 +1,6 @@
 import type {ModView} from '@n8n-werk/protocol/host-api/mods';
 import {
   AlertCircleIcon,
-  ChevronRightIcon,
   FolderOpenIcon,
   FolderPlusIcon,
   MoreHorizontalIcon,
@@ -23,12 +22,10 @@ import {
 } from '@/components/item-row';
 import {
   SettingsCard,
-  SettingsCount,
   SettingsHeader,
   SettingsRow,
   SettingsSection,
 } from '@/components/settings-group';
-import {StatusDot, type StatusTone} from '@/components/status-dot';
 import {Alert, AlertDescription} from '@/components/ui/alert';
 import {Button} from '@/components/ui/button';
 import {
@@ -77,13 +74,14 @@ const STARTER_IDEAS = [
   },
 ];
 
-function rowTone(mod: ModView, paused: boolean): StatusTone {
-  if (paused) return 'idle';
-  if (mod.status === 'error') return 'bad';
-  if (mod.status === 'needs-review') return 'warn';
-  if (mod.status === 'active') return 'good';
+/** The row's one line under the name: what the mod does, or what it needs from the user. */
+function rowDetail(mod: ModView): string {
+  if (mod.status === 'error') return 'Not working';
 
-  return 'idle';
+  if (mod.status === 'needs-review')
+    return `Shared in ${mod.workspaceName ?? 'this workspace'}. Review it to turn it on.`;
+
+  return mod.description;
 }
 
 export function ModsTab({
@@ -313,8 +311,8 @@ export function ModsTab({
         key={mod.id}
         data-mod-row-id={mod.id}
         className={cn(
-          selected &&
-            '-mx-5 bg-selected !px-5 hover:!bg-selected first:rounded-t-(--radius-card) last:rounded-b-(--radius-card) max-md:-mx-3.5 max-md:!px-3.5',
+          '-mx-5 !px-5 first:rounded-t-(--radius-card) last:rounded-b-(--radius-card) max-md:-mx-3.5 max-md:!px-3.5',
+          selected ? 'bg-selected hover:!bg-selected' : 'hover:!bg-floor-hover',
         )}
       >
         <ItemMain>
@@ -336,39 +334,22 @@ export function ModsTab({
               <RowIcon className="size-4" />
             </ItemIcon>
             <ItemText>
-              <span className="flex items-center gap-2">
-                <StatusDot tone={rowTone(mod, paused)} />
-                <ItemName className={cn(dimmed && 'text-muted-ink')}>
-                  {mod.name}
-                </ItemName>
-                {mod.scope === 'workspace' && (
-                  <span className="shrink-0 rounded-(--radius-xs) bg-floor-hover px-1.5 py-0.5 type-badge text-muted-ink">
-                    {mod.workspaceName ?? 'Workspace'}
-                  </span>
-                )}
-              </span>
-              <ItemDetail>{mod.description}</ItemDetail>
-              {mod.status === 'error' && mod.error && (
-                <span className="mt-1 flex items-center gap-1 type-caption text-error-ink">
-                  <AlertCircleIcon className="size-3 shrink-0" />
-                  <span className="truncate">{mod.error}</span>
-                </span>
-              )}
+              <ItemName className={cn(dimmed && 'text-muted-ink')}>
+                {mod.name}
+              </ItemName>
+              <ItemDetail
+                className={cn(mod.status === 'error' && 'text-error-ink')}
+              >
+                {rowDetail(mod)}
+              </ItemDetail>
             </ItemText>
           </button>
           <div className="flex shrink-0 items-center gap-2">
-            {mod.status === 'needs-review' ? (
+            {mod.status === 'error' && (
               <Button
                 size="sm"
-                variant="secondary"
-                onClick={() => mods.selectMod(mod.id, true)}
-              >
-                Review
-              </Button>
-            ) : mod.status === 'error' ? (
-              <Button
-                size="sm"
-                variant="secondary"
+                variant="outline"
+                aria-label={`Ask n8n Werk to fix ${mod.name}`}
                 onClick={() =>
                   onAskLoop(
                     `My n8n Werk mod "${mod.name}" (${mod.id}) stopped working with this error: ${mod.error ?? 'unknown error'}. Please inspect it and fix it.`,
@@ -376,9 +357,19 @@ export function ModsTab({
                 }
               >
                 <SparklesIcon className="size-3.5" />
-                Ask n8n Werk to fix
+                Fix
               </Button>
-            ) : (
+            )}
+            {mod.status === 'needs-review' ? (
+              <Button
+                size="sm"
+                variant="outline"
+                aria-label={`Review ${mod.name}`}
+                onClick={() => mods.selectMod(mod.id, true)}
+              >
+                Review
+              </Button>
+            ) : mod.status === 'error' && !mod.enabled ? null : (
               <Switch
                 checked={mod.enabled}
                 disabled={paused}
@@ -388,13 +379,6 @@ export function ModsTab({
                 }
               />
             )}
-            <ChevronRightIcon
-              aria-hidden="true"
-              className={cn(
-                'size-3.5 transition-colors',
-                selected ? 'text-ink' : 'text-muted-ink/70',
-              )}
-            />
           </div>
         </ItemMain>
       </ItemRow>
@@ -606,15 +590,7 @@ export function ModsTab({
             No mods match that filter.
           </div>
         ) : (
-          <SettingsSection
-            className="border-t-0"
-            title={
-              <>
-                Needs attention <SettingsCount>{filtered.length}</SettingsCount>
-              </>
-            }
-            hint="Shared workspace mods wait for your approval. Stopped mods can be fixed with n8n Werk."
-          >
+          <SettingsSection className="border-t-0" title="Needs attention">
             <SettingsCard>{filtered.map(renderModRow)}</SettingsCard>
           </SettingsSection>
         )
@@ -624,56 +600,28 @@ export function ModsTab({
         </div>
       ) : (
         grouped.map(({group, items, allInGroup}, index) => {
-          const activeInGroup = allInGroup.filter(
-            m => m.status === 'active',
-          ).length;
-
-          const erroredInGroup = allInGroup.filter(
-            m => m.status === 'error',
-          ).length;
-
-          const reviewInGroup = allInGroup.filter(
-            m => m.status === 'needs-review',
-          ).length;
-
-          const statusParts = [
-            `${activeInGroup} of ${allInGroup.length} on`,
-            ...(erroredInGroup > 0 ? [`${erroredInGroup} stopped`] : []),
-            ...(reviewInGroup > 0 ? [`${reviewInGroup} to review`] : []),
-          ];
-
-          const groupSummary = statusParts.join(' · ');
-
           const anyEnabled = allInGroup.some(m => m.enabled);
-          const canToggle = !paused && allInGroup.some(m => m.approved);
+          // One mod has its own switch; the group's is only worth showing for several.
+          const canToggle =
+            !paused && allInGroup.filter(m => m.approved).length > 1;
 
           return (
             <SettingsSection
               key={group.id}
               className={index === 0 ? 'border-t-0' : undefined}
-              title={
-                <>
-                  {group.name} <SettingsCount>{items.length}</SettingsCount>
-                </>
-              }
+              title={group.name}
               hint={
-                canToggle ? (
-                  <span className="inline-flex items-center gap-1.5">
-                    <span>{groupSummary}</span>
-                    <span aria-hidden="true">·</span>
-                    <button
-                      type="button"
-                      aria-label={`${anyEnabled ? 'Turn off' : 'Turn on'} all mods in ${group.name}`}
-                      onClick={() =>
-                        void mods.setGroupEnabled(group.id, !anyEnabled)
-                      }
-                      className="cursor-pointer rounded-(--radius-xs) text-muted-ink underline-offset-2 transition-colors hover:text-ink hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-                    >
-                      {anyEnabled ? 'Turn off' : 'Turn on'}
-                    </button>
-                  </span>
-                ) : (
-                  groupSummary
+                canToggle && (
+                  <button
+                    type="button"
+                    aria-label={`${anyEnabled ? 'Turn off' : 'Turn on'} all mods in ${group.name}`}
+                    onClick={() =>
+                      void mods.setGroupEnabled(group.id, !anyEnabled)
+                    }
+                    className="cursor-pointer rounded-(--radius-xs) text-muted-ink underline-offset-2 transition-colors hover:text-ink hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                  >
+                    {anyEnabled ? 'Turn all off' : 'Turn all on'}
+                  </button>
                 )
               }
             >
@@ -683,51 +631,22 @@ export function ModsTab({
         })
       )}
 
-      <SettingsSection
-        title="Safety"
-        hint="Pause every mod at once if something misbehaves, or open the folder where mods live."
-      >
-        <SettingsCard>
-          <SettingsRow
-            title="Pause all mods"
-            description="Temporarily stops every mod while keeping your individual switches."
-          >
-            <Switch
-              checked={paused}
-              onCheckedChange={(v: boolean) => void mods.setPaused(v)}
-              aria-label="Pause all mods"
-            />
-          </SettingsRow>
-          <SettingsRow
-            title="Mods folder"
-            description={
-              <span
-                className="block truncate"
-                title={view?.userDir ?? '~/.n8n-werk/mods'}
-              >
-                {view?.userDir ?? '~/.n8n-werk/mods'}
-              </span>
-            }
-          >
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => void mods.refresh()}
+      {allMods.length > 0 && (
+        <SettingsSection title="Safety">
+          <SettingsCard>
+            <SettingsRow
+              title="Pause all mods"
+              description="Your individual switches stay as they are."
             >
-              <RefreshCwIcon className="size-3.5" />
-              Rescan
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => void mods.openFolder()}
-            >
-              <FolderOpenIcon className="size-3.5" />
-              Open folder
-            </Button>
-          </SettingsRow>
-        </SettingsCard>
-      </SettingsSection>
+              <Switch
+                checked={paused}
+                onCheckedChange={(v: boolean) => void mods.setPaused(v)}
+                aria-label="Pause all mods"
+              />
+            </SettingsRow>
+          </SettingsCard>
+        </SettingsSection>
+      )}
 
       <Dialog
         open={newModOpen}

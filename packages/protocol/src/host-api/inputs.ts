@@ -281,7 +281,7 @@ export type SharedChoice = z.infer<typeof SharedChoice>;
 const MergeStrategy = z.enum(['merge', 'rebase']);
 
 /** A branch name git would accept for a new branch; checked again by git itself. */
-const BranchName = z
+export const BranchName = z
   .string()
   .trim()
   .min(1)

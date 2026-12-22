@@ -3,8 +3,15 @@ import {readFileSync, readdirSync} from 'node:fs';
 import {join, relative} from 'node:path';
 import {test} from 'node:test';
 
+import {
+  DEFAULT_KEYMAP,
+  defaultKeymap,
+  type VimKeymap,
+} from '@n8n-werk/protocol/host-api/vim-keymap';
+
 import {windowKeyPush, windowTabKey} from '../src/main/window-keys.ts';
 import {buildShortcutEntries} from '../src/renderer/src/features/settings/shortcut-catalog.ts';
+import {keyToken} from '../src/renderer/src/features/vim/keys.ts';
 import {shortcutLabel} from '../src/renderer/src/lib/shortcut-labels.ts';
 import {
   type KeyPress,
@@ -22,6 +29,8 @@ const SRC = join(import.meta.dirname, '..', 'src');
 const NOT_SHORTCUTS: Record<string, string> = {
   'renderer/src/lib/transcript-links.ts':
     'a modified click opens a link elsewhere',
+  'renderer/src/features/sidebar/pr-mark.tsx':
+    'a modified click opens the PR on GitHub instead of in-app',
   'renderer/src/features/terminal/terminal-links.ts':
     'Cmd/Ctrl-click opens a terminal link',
   'renderer/src/features/terminal/command-terminal.tsx':
@@ -467,4 +476,73 @@ test('labels for tooltips come from the table', () => {
     shortcutLabel('send-message', {mac: true, sendKey: 'mod-enter'}),
     '⌘Enter',
   );
+});
+
+/** The key press a Vim key name stands for, as a US keyboard sends it: `C-d` is Ctrl with the D key. */
+function vimPress(token: string): KeyPress {
+  const [, mod, shift, name = ''] = /^(?:([CA])-)?(S-)?(.+)$/.exec(token) ?? [];
+  const key =
+    ({Esc: 'Escape', Space: ' '} as Record<string, string>)[name] ?? name;
+
+  const code = /^[a-z]$/i.test(key)
+    ? `Key${key.toUpperCase()}`
+    : ({' ': 'Space', ';': 'Semicolon', ':': 'Semicolon'}[key] ?? key);
+
+  return press(key, code, {
+    ctrlKey: mod === 'C',
+    altKey: mod === 'A',
+    shiftKey: Boolean(shift) || /^[A-Z:]$/.test(key),
+  });
+}
+
+/** Plain keys Vim-style navigation shares with the app on purpose, each only where the other doesn't run. */
+const SHARED_VIM_KEYS: Record<string, string[]> = {
+  // Escape closes what's open first; only an Escape nothing took leaves the composer.
+  Esc: ['dismiss', 'terminal-blur'],
+  // Enter opens a sidebar row; it sends a message from the composer.
+  Enter: ['send-message'],
+  // Space starts the Space menu in normal mode; push to talk is Space while voice is on.
+  Space: ['voice-ptt'],
+};
+
+/** Each key of the keymap and the app's shortcuts it is, on one platform; none for the shared keys above. */
+function vimCollisions(keymap: VimKeymap, mac: boolean): string[] {
+  const found: string[] = [];
+
+  for (const [command, binding] of Object.entries(keymap))
+    for (const keys of binding.keys)
+      for (const token of keys.split(' ')) {
+        const e = vimPress(token);
+        assert.equal(keyToken(e), token, `${token} is named as it's pressed`);
+
+        for (const local of [true, false])
+          for (const id of SHORTCUT_IDS)
+            if (
+              matchesShortcut(id, e, {mac, local}) &&
+              !SHARED_VIM_KEYS[token]?.includes(id)
+            )
+              found.push(`${command} ${token}: ${id}${local ? '' : ' (web)'}`);
+      }
+
+  return [...new Set(found)];
+}
+
+test("Vim-style navigation's default keys are none of the app's shortcuts, on each platform", () => {
+  for (const platform of ['darwin', 'linux', 'win32'] as const)
+    assert.deepEqual(
+      vimCollisions(defaultKeymap(platform), platform === 'darwin'),
+      [],
+      platform,
+    );
+
+  // macOS's keys would be the app's off a Mac: what the other platforms' keys are for.
+  assert.deepEqual(vimCollisions(DEFAULT_KEYMAP, false), [
+    'pane.up C-k: palette',
+    'pane.up C-k: palette (web)',
+    'pane.right C-l: toggle-panel',
+    'pane.right C-l: toggle-panel (web)',
+    'scroll.halfDown C-d: split-right',
+    'scroll.halfDown C-d: split-right (web)',
+    'scroll.pageDown C-f: find',
+  ]);
 });

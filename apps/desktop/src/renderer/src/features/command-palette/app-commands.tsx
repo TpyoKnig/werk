@@ -35,17 +35,15 @@ import {
   TerminalIcon,
 } from 'lucide-react';
 
-import {modIcon} from '@/features/mods';
+import {modIcon, runModAction} from '@/features/mods';
 import {
   SETTINGS_TABS,
   type SettingsTabId,
 } from '@/features/settings/settings-tabs';
 import {shownTabs} from '@/features/settings/shown-tabs';
 import {ThreadStatusMark} from '@/features/sidebar/thread-row';
-import {host} from '@/lib/host';
 import {local} from '@/lib/host';
 import {capitalize} from '@/lib/model-format';
-import {notify} from '@/lib/notify';
 import {shortcutHint} from '@/lib/shortcuts';
 
 import type {PaletteCommand} from './command-palette';
@@ -528,21 +526,11 @@ export function appCommands(a: AppCommandsInput): PaletteCommand[] {
       meta: cmd.subtitle ?? cmd.modName,
       keywords: `mod ${cmd.modName} ${cmd.subtitle ?? ''}`,
       icon: <Icon />,
-      run: () => {
-        void host
-          .modsUiAction({
-            modId: cmd.modId,
-            kind: 'command',
-            itemId: cmd.id,
-            context: a.modContext,
-          })
-          .catch(err =>
-            notify(
-              err instanceof Error ? err.message : `Failed to run ${cmd.title}`,
-              'error',
-            ),
-          );
-      },
+      run: () =>
+        void runModAction(
+          {modId: cmd.modId, modName: cmd.modName, label: cmd.title},
+          {kind: 'command', itemId: cmd.id, context: a.modContext},
+        ),
     });
   }
 

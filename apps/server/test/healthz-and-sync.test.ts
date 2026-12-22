@@ -135,7 +135,7 @@ describe('HTTP server /healthz security gating', () => {
 
   it('redirects browser SPA GETs from legacy hosts to canonical publicUrl without redirecting API or healthz', async () => {
     const server = createHttpServer({
-      publicUrl: 'https://werk.n8n.io',
+      publicUrl: 'https://n8n-werk.app',
       gate: {
         refusal: 'Unauthorized',
         routes: async () => false,
@@ -155,7 +155,7 @@ describe('HTTP server /healthz security gating', () => {
       assert.equal(spa.status, 302);
       assert.equal(
         spa.headers.get('location'),
-        'https://werk.n8n.io/threads?foo=1',
+        'https://n8n-werk.app/threads?foo=1',
       );
 
       const health = await fetch(`http://127.0.0.1:${port}/healthz`, {

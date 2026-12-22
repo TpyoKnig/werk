@@ -7,7 +7,7 @@
     "dev": "node --env-file-if-exists=.env --import tsx --import @n8n-werk/host/raw-loader src/main.ts",
     "start": "node --env-file-if-exists=.env --import tsx --import @n8n-werk/host/raw-loader src/main.ts",
     "typecheck": "tsc -p .",
-    "release:cloud": "node ../../scripts/release-cloud.mjs",
+    "release:cloud": "node ../../scripts/release.mjs --cloud-only",
     "test": "node --import tsx --import @n8n-werk/host/raw-loader --test test/*.test.ts"
   },
   "dependencies": {

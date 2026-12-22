@@ -914,7 +914,12 @@ test('discoverChatGptSubscriptionModels matches /v1/models against catalog and r
   assert.equal(denied, undefined);
 });
 
-function createFakeClaudeScript(dir: string, version = '2.1.280'): string {
+/** `thinking` is what the CLI turns on by itself when the request didn't say. */
+function createFakeClaudeScript(
+  dir: string,
+  version = '2.1.280',
+  thinking?: Record<string, unknown>,
+): string {
   const scriptPath = join(dir, 'claude');
 
   writeFileSync(
@@ -951,6 +956,7 @@ rl.on('close', async () => {
       model: 'claude-sonnet-4-6',
       max_tokens: 1024,
       stream: true,
+      ${thinking ? `thinking: ${JSON.stringify(thinking)},` : ''}
       ...extra,
       messages: frames
         .filter(f => f.type === 'user' || f.type === 'assistant')
@@ -1152,6 +1158,105 @@ test('createClaudeCodeFetch returns JSON when stream is omitted, SSE when stream
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
     rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('createClaudeCodeFetch drops sampling settings when the CLI turns thinking on, and keeps them when it is off', async () => {
+  const bodies: Array<Record<string, unknown>> = [];
+
+  // The refusal Anthropic gives, so a setting that slips through fails the call as it does for real.
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<
+      string,
+      unknown
+    >;
+
+    bodies.push(body);
+    const type = (body.thinking as {type?: string} | undefined)?.type;
+
+    if (type && type !== 'disabled' && body.temperature !== undefined) {
+      res.writeHead(400, {'content-type': 'application/json'});
+      res.end(
+        JSON.stringify({
+          type: 'error',
+          error: {
+            type: 'invalid_request_error',
+            message:
+              '`temperature` may only be set to 1 when thinking is enabled.',
+          },
+        }),
+      );
+
+      return;
+    }
+
+    res.writeHead(200, {'content-type': 'text/event-stream'});
+    res.end(
+      `event: message_stop\ndata: ${JSON.stringify({type: 'message_stop'})}\n\n`,
+    );
+  });
+
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const upstream = `http://127.0.0.1:${address.port}`;
+
+  const send = async (
+    native: Record<string, unknown>,
+    asked?: Record<string, unknown>,
+  ) => {
+    const dir = mkdtempSync(join(tmpdir(), 'loop-claude-thinking-'));
+
+    try {
+      const res = await createClaudeCodeFetch({
+        command: createFakeClaudeScript(dir, '2.1.280', native),
+        upstream,
+        startTimeoutMs: 10_000,
+      })('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        body: JSON.stringify({
+          model: 'claude-haiku-4-5',
+          max_tokens: 4000,
+          stream: true,
+          temperature: 0.3,
+          top_p: 0.9,
+          top_k: 40,
+          ...(asked && {thinking: asked}),
+          messages: [{role: 'user', content: 'hi'}],
+        }),
+      });
+
+      await res.text();
+
+      return {status: res.status, body: bodies.at(-1)!};
+    } finally {
+      rmSync(dir, {recursive: true, force: true});
+    }
+  };
+
+  try {
+    for (const native of [
+      {type: 'enabled', budget_tokens: 3999},
+      {type: 'adaptive'},
+    ]) {
+      const {status, body} = await send(native);
+      assert.equal(status, 200);
+      assert.deepEqual(body.thinking, native);
+      assert.equal('temperature' in body, false);
+      assert.equal('top_p' in body, false);
+      assert.equal('top_k' in body, false);
+      assert.equal(body.max_tokens, 4000);
+    }
+
+    const off = await send({type: 'adaptive'}, {type: 'disabled'});
+    assert.equal(off.status, 200);
+    assert.equal(off.body.temperature, 0.3);
+    assert.equal(off.body.top_p, 0.9);
+    assert.equal(off.body.top_k, 40);
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });
 

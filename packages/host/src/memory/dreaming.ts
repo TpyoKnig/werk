@@ -64,12 +64,18 @@ export interface DreamerDeps {
   /** Where dreaming keeps its state; files in the data folder when absent. */
   storage?: DocumentStorage;
   memory: MemoryStore;
-  /** Every scope worth tidying: the user's, each project's and each outside system's. */
+  /** Every scope a run without a list goes over: the user's, each project's and each outside system's. */
   scopes(): MemoryScope[] | Promise<MemoryScope[]>;
   /** The model to dream on, or undefined when none can be called yet. */
   model(): MemoryModel | undefined;
-  /** A thread's transcript, for checking entries against where they came from; undefined when it's gone. */
-  transcript?(threadId: string): Promise<string | undefined>;
+  /**
+   * A thread's transcript, for checking the entries of `scope` against where they came from; undefined when it's
+   * gone, or when that scope may not read it (a named project's memory only reads its own threads).
+   */
+  transcript?(
+    threadId: string,
+    scope: MemoryScope,
+  ): Promise<string | undefined>;
   /** A file's current text, for checking code facts; undefined when it can't be found. */
   readSource?(scope: MemoryScope, from: string): Promise<string | undefined>;
   /** Threads worked in since the last run in a scope's projects, newest first. */
@@ -213,7 +219,9 @@ export class Dreamer {
             scope,
             model,
             runId,
-            ...(this.deps.transcript && {transcript: this.deps.transcript}),
+            ...(this.deps.transcript && {
+              transcript: threadId => this.deps.transcript!(threadId, scope),
+            }),
             ...(this.deps.readSource && {readSource: this.deps.readSource}),
             ...(this.deps.gone && {gone: this.deps.gone}),
             // Asked for by the user: worth looking at more of the backlog than a nightly run does.

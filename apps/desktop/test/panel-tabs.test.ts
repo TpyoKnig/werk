@@ -40,6 +40,11 @@ describe('visiblePanelTabs', () => {
     ]);
   });
 
+  it('shows project pull requests only when asked to', () => {
+    assert.ok(!visiblePanelTabs(true, true, true).includes('pulls'));
+    assert.ok(visiblePanelTabs(true, true, true, [], true).includes('pulls'));
+  });
+
   it('gives the same list for the same tabs', () => {
     assert.equal(visiblePanelTabs(true, true), visiblePanelTabs(true, true));
   });

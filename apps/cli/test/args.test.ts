@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {resolve} from 'node:path';
+import {Writable} from 'node:stream';
 import {test} from 'node:test';
 
 import {parseCliArgs} from '../src/args.ts';
@@ -184,4 +185,29 @@ test('parseCliArgs rejects invalid flag values', () => {
     () => parseCliArgs(['-p', 'hi', '--context-limit', 'lots']),
     /Invalid --context-limit/,
   );
+});
+
+test('werk --version prints the release version and exits without a host', async () => {
+  const {main} = await import('../src/main.ts');
+  const out: string[] = [];
+  const sink = new Writable({
+    write(chunk, _enc, done) {
+      out.push(String(chunk));
+      done();
+    },
+  });
+
+  const code = await main(['--version'], {
+    stdin: process.stdin,
+    stdout: sink,
+    stderr: sink,
+    env: {},
+    cwd: '/w',
+    connect: () => assert.fail('--version must not reach the host'),
+  });
+
+  assert.equal(code, 0);
+  // Run from source, which scripts/build.mjs hasn't given a release version.
+  assert.deepEqual(out, ['dev\n']);
+  assert.equal(parseCliArgs(['--version'], {}, '/w').version, true);
 });

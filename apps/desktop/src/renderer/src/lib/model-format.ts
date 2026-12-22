@@ -89,3 +89,39 @@ export function matchesModelSearch(
       compact.includes(token),
   );
 }
+
+const ROUTE_NAMES: Record<string, string> = {
+  anthropic: 'Anthropic',
+  openai: 'OpenAI',
+  openrouter: 'OpenRouter',
+  vertex: 'Vertex',
+  'google-vertex': 'Vertex',
+  gemini: 'Gemini',
+  google: 'Google',
+  bedrock: 'Bedrock',
+  azure: 'Azure',
+  xai: 'xAI',
+  deepseek: 'DeepSeek',
+  mistral: 'Mistral',
+  groq: 'Groq',
+  cerebras: 'Cerebras',
+  cohere: 'Cohere',
+  perplexity: 'Perplexity',
+  fireworks: 'Fireworks',
+  together: 'Together',
+  huggingface: 'Hugging Face',
+  ollama: 'Ollama',
+  vllm: 'vLLM',
+};
+
+/** The upstream provider of a Bifrost model, from its ID prefix (e.g. "vertex/…" -> "Vertex"); null for other models. */
+export function bifrostRoute(
+  model: Pick<ModelSummary, 'providerId' | 'modelId'>,
+): string | null {
+  if (model.providerId !== 'bifrost') return null;
+  const slash = model.modelId.indexOf('/');
+  if (slash <= 0) return null;
+  const prefix = model.modelId.slice(0, slash).toLowerCase();
+
+  return ROUTE_NAMES[prefix] ?? capitalize(prefix);
+}

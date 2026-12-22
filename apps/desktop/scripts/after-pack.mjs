@@ -309,6 +309,11 @@ export default async function afterPack(context) {
     }
   }
 
+  // 4. Ensure the `werk` launcher (Resources/bin/werk, electron-builder.yml) is executable before signing.
+  if (mac && ensureExecutable(join(resources, 'bin', 'werk'))) {
+    chmodCount += 1;
+  }
+
   if (chmodCount > 0) {
     console.log(
       `  • ensured executable permissions on ${chmodCount} bundled binary(ies)`,

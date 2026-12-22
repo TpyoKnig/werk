@@ -794,6 +794,33 @@ export class TodoService {
     return first.id;
   }
 
+  checkProjectTask(id: string, title: string): void {
+    const item = this.findItem(id);
+    if (item.source === 'linear')
+      throw new Error('Start Linear tickets from the project ticket list.');
+    if (item.title !== title || !this.sourceConfig(item.source).enabled)
+      throw new Error('Task changed. Refresh and review again.');
+    if (item.completed || item.dismissed)
+      throw new Error('Task is completed or dismissed.');
+    if (item.thread) throw new Error('Task already has a thread.');
+  }
+
+  /** Unlike Run in Loop, Start work only links an empty thread. */
+  async attachProjectThread(id: string, threadId: string): Promise<void> {
+    this.setLinkedThread(id, threadId);
+
+    try {
+      await this.save();
+    } catch (error) {
+      const local = this.data.localTasks.find(t => t.id === id);
+      const record = local ?? this.data.overlays[id];
+      if (record?.linkedThreadId === threadId) record.linkedThreadId = null;
+      throw error;
+    }
+
+    this.emitChanged();
+  }
+
   async runInLoop(
     id: string,
     requestedProjectId?: string,

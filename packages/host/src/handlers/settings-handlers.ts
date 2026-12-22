@@ -519,18 +519,25 @@ export function settingsHandlers(
           );
         }
 
+        const {getAccessToken} = probe.keys.subscription;
+        let fingerprint = target.fingerprint;
+
         await ctx.refreshCatalog();
         const discovered = await discoverChatGptSubscriptionModels(
-          probe.keys.subscription.getAccessToken,
+          async forceRefresh => {
+            const token = await getAccessToken(forceRefresh);
+            // Renewing the token can change the fingerprint; the models found belong to the one it has now.
+            fingerprint =
+              settings.credentialDiscoveryTarget(credentialId)?.fingerprint ??
+              fingerprint;
+
+            return token;
+          },
           ctx.catalog,
         );
 
         if (discovered && discovered.length > 0) {
-          settings.setSubscriptionModels(
-            credentialId,
-            discovered,
-            target.fingerprint,
-          );
+          settings.setSubscriptionModels(credentialId, discovered, fingerprint);
         }
 
         ctx.broadcastSession(false);

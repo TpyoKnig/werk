@@ -51,7 +51,11 @@ const echoTool = toolFromDef({
   run: async ({content}) => ok(`len=${content.length}`, 'echoed'),
 });
 
-function makeSession(model: MockLanguageModelV4, history?: ModelMessage[]) {
+function makeSession(
+  model: MockLanguageModelV4,
+  history?: ModelMessage[],
+  onCheckpoint?: (c: {at: number; messages: ModelMessage[]}) => void,
+) {
   const events: CoreEvent[] = [];
   const session = new Session({
     model,
@@ -61,10 +65,340 @@ function makeSession(model: MockLanguageModelV4, history?: ModelMessage[]) {
     policy: 'auto',
     history,
     onEvent: e => events.push(e),
+    onCheckpoint,
   });
 
   return {session, events};
 }
+
+test('tool syntax in text never reaches the user, history or the retry prompt', async () => {
+  const prefix = 'Here is the comparison:\n\n';
+  const model = new MockLanguageModelV4({
+    doStream: [
+      {
+        stream: simulateReadableStream<LanguageModelV4StreamPart>({
+          chunks: [
+            {type: 'tool-input-start', id: 'pending', toolName: 'echo'},
+            {type: 'text-start', id: 't'},
+            {type: 'text-delta', id: 't', delta: prefix + '까ണ്ട to=fun'},
+            {type: 'text-end', id: 't'},
+            {type: 'text-start', id: 'next'},
+            {
+              type: 'text-delta',
+              id: 'next',
+              delta: 'ctions.show_view commentary strayjson {}',
+            },
+            {type: 'text-end', id: 'next'},
+            finishChunk(),
+          ],
+        }),
+      },
+      textStream('Two teams improved.'),
+    ],
+  });
+
+  const {session, events} = makeSession(model);
+  const result = await session.run('compare');
+  assert.equal(result.status, 'completed');
+  assert.equal(model.doStreamCalls.length, 2);
+  const visible = events
+    .flatMap(e => (e.type === 'assistant.delta' ? [e.text] : []))
+    .join('');
+
+  assert.equal(visible, prefix + 'Two teams improved.');
+  assert.equal(result.text, visible);
+  const retry = JSON.stringify(model.doStreamCalls[1]?.prompt);
+  assert.match(retry, /Here is the comparison/);
+  assert.match(retry, /structured tool call/);
+  assert.doesNotMatch(
+    retry + JSON.stringify(session.history),
+    /까ണ്ട|to=functions|strayjson/,
+  );
+
+  assert.ok(
+    events.some(
+      e => e.type === 'tool.finished' && e.callId === 'pending' && !e.ok,
+    ),
+  );
+
+  // Saved history must merge the visible prefix and retry into one assistant message.
+  const assistantMessages = session.history.filter(m => m.role === 'assistant');
+  assert.equal(assistantMessages.length, 1);
+});
+
+test('repeated leaks with visible prefixes merge into one assistant message with no consecutive assistant turns', async () => {
+  const model = new MockLanguageModelV4({
+    doStream: [
+      textStream('Part 1. \n\nto=functions.echo commentary {}'),
+      textStream('Part 2. \n\nto=functions.echo commentary {}'),
+      textStream('Part 3.'),
+    ],
+  });
+
+  const {session, events} = makeSession(model);
+  const result = await session.run('go');
+  assert.equal(result.status, 'completed');
+  assert.equal(model.doStreamCalls.length, 3);
+  const visible = events
+    .flatMap(e => (e.type === 'assistant.delta' ? [e.text] : []))
+    .join('');
+
+  assert.equal(visible, 'Part 1. \n\nPart 2. \n\nPart 3.');
+  assert.equal(result.text, visible);
+
+  // Retry 2's prompt must not contain consecutive assistant messages.
+  const retry2Prompt = model.doStreamCalls[2]?.prompt ?? [];
+
+  for (let i = 1; i < retry2Prompt.length; i++) {
+    assert.notEqual(
+      retry2Prompt[i - 1]?.role === 'assistant' &&
+        retry2Prompt[i]?.role === 'assistant',
+      true,
+      'retry prompt must not have consecutive assistant messages',
+    );
+  }
+
+  const assistantMessages = session.history.filter(m => m.role === 'assistant');
+  assert.equal(assistantMessages.length, 1);
+});
+
+test('a mid-stream drop followed by a leaked tool header preserves priorWritten text', async () => {
+  const model = new MockLanguageModelV4({
+    doStream: [
+      {
+        stream: simulateReadableStream<LanguageModelV4StreamPart>({
+          chunks: [
+            {type: 'text-start', id: 't1'},
+            {
+              type: 'text-delta',
+              id: 't1',
+              delta: 'Already streamed. \n\n',
+            },
+            {
+              type: 'error',
+              error: Object.assign(new Error('socket hang up'), {
+                code: 'ECONNRESET',
+              }),
+            },
+          ],
+        }),
+      },
+      textStream('to=functions.echo commentary {}'),
+      textStream('Final conclusion.'),
+    ],
+  });
+
+  const events: CoreEvent[] = [];
+  const session = new Session({
+    model,
+    modelHarness: baseModelHarness,
+    sandbox: new LocalSandbox({root: process.cwd(), isolation: 'none'}),
+    tools: {echo: echoTool},
+    policy: 'auto',
+    retryBackoffMs: [0, 0],
+    onEvent: e => events.push(e),
+  });
+
+  const result = await session.run('go');
+  assert.equal(result.status, 'completed');
+  const visible = events
+    .flatMap(e => (e.type === 'assistant.delta' ? [e.text] : []))
+    .join('');
+
+  assert.equal(visible, 'Already streamed. \n\nFinal conclusion.');
+  assert.equal(result.text, visible);
+  assert.doesNotMatch(JSON.stringify(session.history), /to=functions/);
+  assert.equal(session.history.filter(m => m.role === 'assistant').length, 1);
+});
+
+test('a safety notice survives a retry after the visible prefix', async () => {
+  const model = new MockLanguageModelV4({
+    doStream: [
+      textStream('Safety limit: Part omitted.\n\nto=functions.echo commentary'),
+      textStream('Here is the summary.'),
+    ],
+  });
+
+  const {session, events} = makeSession(model);
+  const result = await session.run('summarize');
+  assert.equal(result.status, 'completed');
+  assert.ok(
+    events.some(e => e.type === 'safety.notice' && e.kind === 'held-back'),
+  );
+});
+
+test('repeated text leaks fail closed instead of executing the payload or retrying forever', async () => {
+  const model = new MockLanguageModelV4({
+    doStream: async () =>
+      textStream(
+        'Qqqfunction to=functions.echo:commentary simplejson {"content":"oops"}',
+      ),
+  });
+
+  const {session, events} = makeSession(model);
+  const result = await session.run('go');
+  assert.equal(result.status, 'failed');
+  assert.equal(model.doStreamCalls.length, 3);
+  assert.ok(
+    !events.some(
+      e => e.type === 'assistant.delta' || e.type === 'tool.started',
+    ),
+  );
+
+  assert.doesNotMatch(JSON.stringify(session.history), /oops|Qqqfunction/);
+});
+
+test('checkpoints rebuild the merged assistant message and tool call after a leak retry', async () => {
+  let call = 0;
+
+  const model = new MockLanguageModelV4({
+    doStream: async () => {
+      call++;
+
+      if (call === 1) {
+        return textStream(
+          'Checking now.\n\nto=functions.echo commentary {"content":"leaked"}',
+        );
+      }
+
+      if (call === 2) {
+        return {
+          stream: simulateReadableStream<LanguageModelV4StreamPart>({
+            chunks: [
+              {type: 'tool-input-start', id: 'c_retry', toolName: 'echo'},
+              {
+                type: 'tool-call',
+                toolCallId: 'c_retry',
+                toolName: 'echo',
+                input: JSON.stringify({content: 'real'}),
+              },
+              finishChunk('tool-calls'),
+            ],
+          }),
+        };
+      }
+
+      return textStream('Done.');
+    },
+  });
+
+  const checkpoints: {at: number; messages: ModelMessage[]}[] = [];
+  const {session} = makeSession(model, undefined, c =>
+    checkpoints.push(structuredClone(c)),
+  );
+
+  const result = await session.run('check it');
+
+  assert.equal(result.status, 'completed');
+
+  const rebuilt: ModelMessage[] = [];
+
+  for (const c of checkpoints) {
+    rebuilt.splice(c.at, rebuilt.length, ...c.messages);
+  }
+
+  assert.deepEqual(rebuilt, session.history);
+  assert.ok(
+    rebuilt.some(
+      m =>
+        m.role === 'assistant' &&
+        Array.isArray(m.content) &&
+        m.content.some(
+          p => p.type === 'tool-call' && p.toolCallId === 'c_retry',
+        ),
+    ),
+  );
+});
+
+test('mid-stream transport retry inside an open code fence preserves fenced examples', async () => {
+  let call = 0;
+
+  const model = new MockLanguageModelV4({
+    doStream: async () => {
+      call++;
+
+      if (call === 1) {
+        return {
+          stream: simulateReadableStream<LanguageModelV4StreamPart>({
+            chunks: [
+              {type: 'text-start', id: 't1'},
+              {type: 'text-delta', id: 't1', delta: 'Example:\n```text\n'},
+              {
+                type: 'error',
+                error: Object.assign(new Error('socket hang up'), {
+                  code: 'ECONNRESET',
+                }),
+              },
+            ],
+          }),
+        };
+      }
+
+      return textStream(
+        'to=functions.echo commentary {"content":"example"}\n```\nDone.',
+      );
+    },
+  });
+
+  const {session} = makeSession(model);
+  const result = await session.run('show an example');
+
+  assert.equal(result.status, 'completed');
+  assert.equal(call, 2);
+  assert.equal(
+    result.text,
+    'Example:\n```text\nto=functions.echo commentary {"content":"example"}\n```\nDone.',
+  );
+});
+
+test('a tool header split across a provider error retry is still caught by the guard', async () => {
+  let call = 0;
+
+  const model = new MockLanguageModelV4({
+    doStream: async () => {
+      call++;
+
+      if (call === 1) {
+        return {
+          stream: simulateReadableStream<LanguageModelV4StreamPart>({
+            chunks: [
+              {type: 'text-start', id: 't1'},
+              {type: 'text-delta', id: 't1', delta: 'Qqqfunction '},
+              {type: 'text-end', id: 't1'},
+              {
+                type: 'finish',
+                usage: USAGE,
+                finishReason: {unified: 'error', raw: 'error'},
+              },
+            ],
+          }),
+        };
+      }
+
+      if (call === 2) {
+        return textStream('to=functions.echo commentary {"content":"oops"}');
+      }
+
+      return textStream('Recovered cleanly.');
+    },
+  });
+
+  const {session, events} = makeSession(model);
+  const result = await session.run('go');
+
+  assert.equal(result.status, 'completed');
+  assert.equal(call, 3);
+  const streamed = events
+    .filter(e => e.type === 'assistant.delta')
+    .map(e => e.text)
+    .join('');
+
+  assert.doesNotMatch(streamed, /to=functions\.echo|oops/);
+  assert.doesNotMatch(
+    JSON.stringify(session.history),
+    /to=functions\.echo|oops/,
+  );
+});
 
 test('truncateMiddle preserves head, omission count, and tail', () => {
   const raw = 'HEAD_START_' + 'x'.repeat(10_000) + '_TAIL_END';

@@ -92,6 +92,44 @@ beforeEach(() => {
   exit.mock.resetCalls();
 });
 
+test('Settings reads only stable native release notes and omits the build receipt', async t => {
+  const {Updater} = await load();
+  delete process.env.LOOP_UPDATE_FEED;
+  const previous = process.env.WERK_UPDATE_FEED;
+  delete process.env.WERK_UPDATE_FEED;
+  t.after(() => {
+    if (previous !== undefined) process.env.WERK_UPDATE_FEED = previous;
+  });
+
+  const fetch = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json([
+      {tag_name: 'v0.1.39', draft: true},
+      {tag_name: 'v0.1.38', prerelease: true},
+      {tag_name: 'cloud-123'},
+      {
+        tag_name: 'v0.1.37',
+        body: 'Faster startup.\n\n<!-- werk-release {"id":7} -->',
+      },
+    ]),
+  );
+
+  const updater = new Updater(
+    () => {},
+    async () => {},
+  );
+
+  updater.start();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(
+    fetch.mock.calls[0]?.arguments[0],
+    'https://api.github.com/repos/n8n-io/werk/releases?per_page=10',
+  );
+
+  assert.deepEqual((await updater.handlers().updateState()).releases, [
+    {version: '0.1.37', notes: 'Faster startup.'},
+  ]);
+});
+
 test('checks again while ready and replaces a staged update when a newer release ships', async () => {
   const {Updater} = await load();
   const states: UpdateState[] = [];

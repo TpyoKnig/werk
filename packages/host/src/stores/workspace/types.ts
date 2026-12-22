@@ -8,9 +8,11 @@ import type {ThreadBoardState} from '@n8n-werk/protocol/host-api/board';
 import type {ImportedFrom} from '@n8n-werk/protocol/host-api/thread-bundle';
 import type {
   Project,
+  ProjectActivity,
   ThreadIssueLink,
   ThreadTopic,
 } from '@n8n-werk/protocol/host-api/types';
+import type {TelemetryEventMap} from '@n8n-werk/telemetry';
 
 import type {StoredSource, StoredWorktree} from '../../sources';
 
@@ -39,7 +41,11 @@ export interface StoredCloud {
 export interface ThreadMeta {
   id: string;
   projectId: string;
-  /** The worktree the thread works in; null for Local, the project's own folders. */
+  /** A coordinator belongs to a named project, never a checkout. */
+  orchestratorGroupId?: string;
+  /** Named project for a thread without a worktree. Absent for Default. */
+  workspaceGroupId?: string;
+  /** Null for Local or a coordinator without a checkout. */
   worktreeId: string | null;
   /** Where it runs: this computer, or a cloud machine. */
   placement: 'local' | 'cloud';
@@ -62,6 +68,8 @@ export interface ThreadMeta {
   archivedAt?: number;
   /** A turn finished while the user wasn't looking at the thread, and they haven't opened it since. */
   unread?: boolean;
+  /** Start sequence invalidates both cached and in-flight outcomes, including after a rewind. */
+  catchUp?: {turn: number; outcome?: ProjectActivity['outcome']};
   /** Its turn was cut off because the app quit or crashed while it ran, and the user hasn't opened it since. */
   interrupted?: boolean;
   /**
@@ -85,6 +93,8 @@ export interface ThreadMeta {
   automationId?: string;
   /** The thread whose agent started it, when one did. */
   startedBy?: string;
+  /** A bot's work led to it, directly or through other threads, so Full access still asks before app changes. */
+  fromBot?: boolean;
   /** The bot that started it for its own use: hidden from the user's lists until they send it a message. */
   privateTo?: string;
   /** The thread whose changes it reviews, when it's an agent review: hidden from lists, opened from that thread. */
@@ -112,6 +122,8 @@ export interface ThreadMeta {
   topicsCheckedTurns?: number;
   /** The Linear issue it works on, and where that link came from (see issues/issue-link.ts). */
   issue?: ThreadIssueLink;
+  /** One-shot Linear actions already considered, even if skipped or unsuccessful. */
+  linearProgress?: {started?: boolean; review?: boolean};
 }
 
 /**
@@ -126,8 +138,11 @@ export type StoredThreadMeta = Omit<ThreadMeta, 'worktreeId' | 'placement'> & {
 /** What a thread keeps of its own when it's made: the settings it runs with, and who started it if not the user. */
 export type ThreadRunOptions = Pick<
   ThreadMeta,
+  | 'orchestratorGroupId'
+  | 'workspaceGroupId'
   | 'automationId'
   | 'startedBy'
+  | 'fromBot'
   | 'privateTo'
   | 'reviewOf'
   | 'policy'
@@ -141,7 +156,11 @@ export type ThreadRunOptions = Pick<
 > & {
   /** The id to give it, when the caller picked one already; a new one when absent. */
   id?: string;
+  /** What started it, for telemetry; the user when absent. Not saved with the thread. */
+  source?: ThreadSource;
 };
+
+export type ThreadSource = TelemetryEventMap['thread_created']['source'];
 
 export interface ThreadData {
   history: History;
@@ -158,6 +177,7 @@ export interface Selection {
   draftPlacement?: 'cloud' | null;
   /** The thread the blank one will be a sub-thread of, when it's drafted as one. */
   draftParentId?: string | null;
+  draftGroupId?: string;
   /** The project's Overview is open instead of a thread: no thread, and no blank one either. */
   overview?: true | null;
   /** The project's Board is open instead of a thread: no thread, and no blank one either. */

@@ -15,9 +15,17 @@ import {MemoryWatch} from '../memory-watch';
 import {MemoryCallLog} from '../memory-watch/call-log';
 import {eventsTranscript} from '../memory-watch/transcript';
 import {Dreamer} from '../memory/dreaming';
-import {memoryOn, projectMemoryScopes} from '../memory/long-term-memory';
+import {
+  flushGroupMemoryCleanup,
+  memoryOn,
+  projectMemoryScopes,
+} from '../memory/long-term-memory';
 import {importLegacyMemory} from '../memory/memory-import';
-import {goneFromCode, readMemorySource} from '../memory/memory-source';
+import {
+  goneFromCode,
+  memorySourceThread,
+  readMemorySource,
+} from '../memory/memory-source';
 import {buildMemorySnapshot} from '../memory/memory-stats';
 import {moveRepoMemoryToProjects} from '../memory/repo-memory-migration';
 import {SkillWatch} from '../memory/skill-watch';
@@ -49,12 +57,17 @@ export interface MemoryDeps {
 }
 
 /** Long-term memory store implemented by either `PgMemoryStore` (Postgres) or `JsonMemoryStore` (files/memory). */
-type HostMemoryStore = MemoryStore & {
+export type HostMemoryStore = MemoryStore & {
   adopt(
     entries: readonly MemoryEntry[],
     reason: string,
   ): Promise<MemoryEntry[]>;
   rescope(from: MemoryScope, to: MemoryScope, reason: string): Promise<number>;
+  /**
+   * Removes a named project's entries and pending proposals for good, with their history, when the named project is
+   * deleted. Only takes a `group` scope. Returns how many entries it removed.
+   */
+  deleteGroupMemory(scope: MemoryScope): Promise<number>;
   ensureMigrated?(): Promise<void>;
 };
 
@@ -80,6 +93,11 @@ export async function composeMemory(deps: MemoryDeps): Promise<MemoryParts> {
 
   // Idempotently migrate any existing `documents['memory/memory.json']` rows into `memories` table on first open.
   await memory.ensureMigrated?.();
+
+  // Retry any deleted-project memory cleanup that failed in an earlier run.
+  await flushGroupMemoryCleanup(deps.storage, memory, store).catch(err => {
+    console.warn('[memory] pending group cleanup skipped:', err);
+  });
 
   // Backfill `thread_messages.search_text` in the background so older threads become searchable via Postgres FTS.
   if (deps.storage.threadLog.backfillSearchText) {
@@ -191,9 +209,19 @@ export async function composeMemory(deps: MemoryDeps): Promise<MemoryParts> {
 
       return undefined;
     },
-    transcript: async threadId => {
+    transcript: async (threadId, scope) => {
+      // A named project's memory is checked only against its own threads.
+      const from = memorySourceThread(
+        store,
+        scope,
+        `thread:${threadId}`,
+        settings.featureFlag('projects'),
+      );
+
+      if (!from) return undefined;
+
       try {
-        return eventsTranscript((await store.loadThread(threadId)).events);
+        return eventsTranscript((await store.loadThread(from)).events);
       } catch {
         return undefined;
       }

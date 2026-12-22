@@ -33,6 +33,7 @@ import {
   modelGroupLabel,
 } from '@/features/settings/credential-state';
 import {
+  bifrostRoute,
   capitalize,
   effectiveEffort,
   effortBars,
@@ -48,6 +49,14 @@ interface Row {
   label: string;
   group: string | null;
   favorite?: FavoriteModel;
+}
+
+function RouteTag({model}: {model: ModelSummary | undefined}) {
+  const route = model && bifrostRoute(model);
+
+  return route ? (
+    <span className="shrink-0 text-muted-soft">{route}</span>
+  ) : null;
 }
 
 const effortLabel = (model: ModelSummary, level: string) =>
@@ -230,6 +239,9 @@ export function ModelEffortPicker({
       ? (defaultLabel ?? model?.name ?? 'Choose a model')
       : (model?.name ?? 'A removed model');
 
+  const triggerModel = modelId === null ? undefined : model;
+  const triggerRoute = triggerModel && bifrostRoute(triggerModel);
+
   if (isMobile) {
     const providers = [...new Set(models.map(groupOf))];
     const activeLevels = model?.reasoning?.levels ?? [];
@@ -244,7 +256,7 @@ export function ModelEffortPicker({
             'min-w-0 max-w-full px-1.5 text-[0.75rem] font-normal',
             className,
           )}
-          aria-label={`Model ${triggerLabel}`}
+          aria-label={`Model ${triggerLabel}${triggerRoute ? ` via ${triggerRoute}` : ''}`}
           onClick={() => setSheetOpen(true)}
         >
           {model?.reasoning && level && (
@@ -258,6 +270,7 @@ export function ModelEffortPicker({
             />
           )}
           <span className="min-w-0 truncate">{triggerLabel}</span>
+          <RouteTag model={triggerModel} />
           {triggerAuthBadge && (
             <ModelAuthBadge badge={triggerAuthBadge} tooltip={false} compact />
           )}
@@ -267,7 +280,13 @@ export function ModelEffortPicker({
           open={sheetOpen}
           onClose={() => setSheetOpen(false)}
           title="Model & reasoning"
-          subtitle={model ? `${groupOf(model)} · ${model.name}` : undefined}
+          subtitle={
+            model
+              ? [groupOf(model), model.name, bifrostRoute(model)]
+                  .filter(Boolean)
+                  .join(' · ')
+              : undefined
+          }
         >
           {model && (activeLevels.length > 0 || mobileExtra) && (
             <div className="flex flex-col gap-3 border-b border-hairline-soft bg-surface-soft/50 px-4 py-3">
@@ -354,6 +373,7 @@ export function ModelEffortPicker({
                       >
                         <span className="flex min-w-0 items-center gap-1.5">
                           <span className="min-w-0 truncate">{m.name}</span>
+                          <RouteTag model={m} />
                           {authBadge && (
                             <ModelAuthBadge badge={authBadge} tooltip={false} />
                           )}
@@ -407,7 +427,7 @@ export function ModelEffortPicker({
                     'max-w-64 px-1.5 text-[0.75rem] font-normal',
                     className,
                   )}
-                  aria-label={`Model ${triggerLabel}`}
+                  aria-label={`Model ${triggerLabel}${triggerRoute ? ` via ${triggerRoute}` : ''}`}
                 />
               }
             />
@@ -424,6 +444,7 @@ export function ModelEffortPicker({
             />
           )}
           <span className="min-w-0 truncate">{triggerLabel}</span>
+          <RouteTag model={triggerModel} />
           {triggerAuthBadge && (
             <ModelAuthBadge badge={triggerAuthBadge} tooltip={false} compact />
           )}
@@ -535,6 +556,7 @@ export function ModelEffortPicker({
                                 <span className="min-w-0 truncate">
                                   {r.label}
                                 </span>
+                                {r.id !== null && <RouteTag model={r.model} />}
                                 {authBadge && (
                                   <ModelAuthBadge badge={authBadge} />
                                 )}

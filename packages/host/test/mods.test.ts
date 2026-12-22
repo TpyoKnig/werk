@@ -11,19 +11,31 @@ import {readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach, test} from 'node:test';
+import {runInNewContext} from 'node:vm';
 
 import {parseSkill} from '@n8n-werk/core';
+import {Session} from '@n8n-werk/core';
 import type {CoreEvent} from '@n8n-werk/protocol';
+import {LocalSandbox} from '@n8n-werk/sandbox';
 
+import {createAutoGate} from '../src/auto-gate.ts';
+import {botGate} from '../src/bots/bot-gate.ts';
 import {botContext} from '../src/bots/bot-guidance.ts';
 import type {StoredBot} from '../src/bots/bots.ts';
+import {sessionTools} from '../src/composition/tools.ts';
 import {fileStorage} from '../src/data/file-storage.ts';
 import {modHandlers} from '../src/handlers/mod-handlers.ts';
+import {createHost} from '../src/index.ts';
 import {KeyCipher} from '../src/key-cipher.ts';
-import {ModManager, type WorkspaceModRoot} from '../src/mods/mod-manager.ts';
+import {
+  ModManager,
+  type ModManagerDeps,
+  type WorkspaceModRoot,
+} from '../src/mods/mod-manager.ts';
 import {ModStore} from '../src/mods/mod-store.ts';
 import {modAppTool} from '../src/mods/mod-tool.ts';
 import type {ModBotInfo, ModDeliverMessage} from '../src/mods/types.ts';
+import {testEnv} from './host-env.ts';
 
 const tempDirs: string[] = [];
 
@@ -40,7 +52,10 @@ afterEach(() => {
   }
 });
 
-async function createHarness(workspaceRoots: WorkspaceModRoot[] = []) {
+async function createHarness(
+  workspaceRoots: WorkspaceModRoot[] = [],
+  extra: Partial<ModManagerDeps> = {},
+) {
   const dataDir = makeTempDir();
   const storage = fileStorage(dataDir);
   const cipher = new KeyCipher(randomBytes(32));
@@ -94,6 +109,7 @@ async function createHarness(workspaceRoots: WorkspaceModRoot[] = []) {
       size: 4,
     }),
     workspaceDirs: () => [],
+    ...extra,
   });
 
   return {
@@ -860,6 +876,7 @@ test('registers UI slots (panel, rail, command, thread badge/menu, status pills)
 
   assert.equal(htmlRes.kind, 'html');
   assert.match(htmlRes.html, /tmux sidebar/);
+  assert.doesNotMatch(htmlRes.html, /openBrowserTab: function/);
 
   const toggled = (await manager.callRpc('rig-panel', 'toggle', undefined)) as {
     running: boolean;
@@ -902,6 +919,101 @@ test('registers UI slots (panel, rail, command, thread badge/menu, status pills)
   assert.equal(afterDisable.threadMenus.length, 0);
   assert.equal(afterDisable.statusPills.length, 0);
 
+  await manager.stop();
+});
+
+test('only active mods with browser.open get browser access in panel and rail HTML', async () => {
+  const {manager, userDir} = await createHarness();
+  const dir = join(userDir, 'local-tools');
+  mkdirSync(dir, {recursive: true});
+  const manifest = (permissions: string[]) =>
+    writeFileSync(
+      join(dir, 'mod.json'),
+      JSON.stringify({
+        id: 'local-tools',
+        name: 'Tools',
+        description: 'Local tools',
+        host: 'host.ts',
+        permissions,
+      }),
+    );
+
+  manifest(['ui.slots', 'browser.open']);
+  writeFileSync(
+    join(dir, 'host.ts'),
+    `export default {
+    onStart(ctx) {
+      ctx.ui.registerPanel({id: 'tool', title: 'Tool', renderHtml: () => '<p>panel</p>'});
+      ctx.ui.registerRailPage({id: 'tool', title: 'Tool', render: () => ({kind: 'html', html: '<p>rail</p>'})});
+    }
+  }`,
+  );
+
+  await manager.start();
+  assert.deepEqual(manager.uiSnapshot().browserOpenModIds, ['local-tools']);
+
+  const render = async (kind: 'panel' | 'rail') => {
+    const slot = await manager.renderUi({
+      modId: 'local-tools',
+      kind,
+      slotId: 'tool',
+    });
+
+    assert.equal(slot.kind, 'html');
+    const script = slot.html.match(/<script>([\s\S]+?)<\/script>/)?.[1];
+    assert.ok(script);
+    const sent: unknown[] = [];
+    let receive!: (event: {data: unknown}) => void;
+    const frame = {
+      parent: {
+        postMessage: (data: unknown) => sent.push(structuredClone(data)),
+      },
+      addEventListener: (_type: string, fn: typeof receive) => {
+        receive = fn;
+      },
+    };
+
+    const api = runInNewContext(script + ';window.n8nWerkMod', {
+      window: frame,
+      URLSearchParams,
+      location: {search: '?nonce=test'},
+      document: {querySelector: () => null},
+    });
+
+    return {
+      api,
+      sent,
+      respond: (data: object) =>
+        receive({data: {__loopModNonce: 'test', ...data}}),
+    };
+  };
+
+  const {api, sent, respond} = await render('panel');
+  const url = 'http://localhost:8100/';
+  const pending = api.openBrowserTab(url);
+  assert.deepEqual(sent.at(-1), {
+    __loopModNonce: 'test',
+    type: 'open-browser-tab',
+    reqId: 1,
+    method: null,
+    payload: url,
+  });
+
+  respond({type: 'rpc-res', reqId: 1, ok: false, error: 'navigation failed'});
+  await assert.rejects(pending, /navigation failed/);
+  assert.equal(typeof (await render('rail')).api.openBrowserTab, 'function');
+  manifest(['ui.slots']);
+  await manager.refresh();
+  assert.deepEqual(manager.uiSnapshot().browserOpenModIds, []);
+  const rail = await render('rail');
+  assert.equal(rail.api.openBrowserTab, undefined);
+  const rpc = rail.api.rpc('echo', 42);
+  rail.respond({type: 'rpc-res', reqId: 1, ok: true, value: 42});
+  assert.equal(await rpc, 42);
+  const events: string[] = [];
+  rail.api.onEvent((name: string) => events.push(name));
+  rail.respond({type: 'event', event: 'updated'});
+  assert.deepEqual(events, ['updated']);
   await manager.stop();
 });
 
@@ -1114,6 +1226,21 @@ test('enforces declared permissions, re-reviews edited workspace mods, and suppo
   await h.manager.approve('ws-guarded', true);
   assert.equal(await h.manager.callRpc('ws-guarded', 'v', undefined), 1);
 
+  // A new browser grant cannot ride on the previous approval.
+  const manifestPath = join(wsModDir, 'mod.json');
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  manifest.permissions.push('browser.open');
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  const updated = await h.manager.refresh();
+  assert.equal(
+    updated.mods.find(m => m.id === 'ws-guarded')?.status,
+    'needs-review',
+  );
+
+  assert.deepEqual(h.manager.uiSnapshot().browserOpenModIds, []);
+  await h.manager.approve('ws-guarded', true);
+  assert.deepEqual(h.manager.uiSnapshot().browserOpenModIds, ['ws-guarded']);
+
   // Mutate a helper file inside a subdirectory (like git pull) -> must require re-review.
   mkdirSync(join(wsModDir, 'lib'), {recursive: true});
   writeFileSync(join(wsModDir, 'lib', 'helper.mjs'), 'export const x = 2;');
@@ -1134,5 +1261,1201 @@ test('enforces declared permissions, re-reviews edited workspace mods, and suppo
   assert.equal(guarded.approved, false);
   assert.equal(guarded.status, 'needs-review');
 
+  await h.manager.stop();
+});
+
+test('retry starts a failed mod once, asks for approval after an edit, and leaves disabled mods off', async () => {
+  const wsRoot = makeTempDir();
+  const h = await createHarness([
+    {workspaceId: 'ws-1', workspaceName: 'Demo', dir: wsRoot},
+  ]);
+
+  const counter = globalThis as {__modRetryStarts?: number};
+  counter.__modRetryStarts = 0;
+
+  const write = (dir: string, id: string, body: string) => {
+    mkdirSync(dir, {recursive: true});
+    writeFileSync(
+      join(dir, 'mod.json'),
+      JSON.stringify({id, name: id, description: 'Test mod', host: 'host.ts'}),
+    );
+
+    writeFileSync(
+      join(dir, 'host.ts'),
+      `export default {onStart() { globalThis.__modRetryStarts++; ${body} }};`,
+    );
+  };
+
+  const get = (id: string) => h.manager.view().mods.find(m => m.id === id)!;
+  const dir = join(h.userDir, 'flaky');
+  write(dir, 'flaky', "throw new Error('one');");
+  await h.manager.start();
+  await h.manager.setEnabled('flaky', true);
+  assert.equal(get('flaky').status, 'error');
+
+  // A second, running mod whose folder is then deleted: retrying the first must stop it.
+  const goneDir = join(h.userDir, 'gone');
+  mkdirSync(goneDir, {recursive: true});
+  writeFileSync(
+    join(goneDir, 'mod.json'),
+    JSON.stringify({
+      id: 'gone',
+      name: 'gone',
+      description: 'Test mod',
+      host: 'host.ts',
+    }),
+  );
+
+  writeFileSync(
+    join(goneDir, 'host.ts'),
+    'export default {onStart() {}, onStop() { globalThis.__modGoneStopped = true; }};',
+  );
+
+  await h.manager.refresh();
+  await h.manager.setEnabled('gone', true);
+  assert.equal(get('gone').status, 'active');
+  rmSync(goneDir, {recursive: true, force: true});
+
+  // Edited but still failing: one start, not one for the rescan and one for the retry.
+  write(dir, 'flaky', "throw new Error('two');");
+  counter.__modRetryStarts = 0;
+  await h.manager.retry('flaky');
+  assert.equal(counter.__modRetryStarts, 1);
+  assert.match(get('flaky').error ?? '', /two/);
+  assert.equal(get('gone'), undefined);
+  assert.equal(
+    (globalThis as {__modGoneStopped?: boolean}).__modGoneStopped,
+    true,
+  );
+
+  delete (globalThis as {__modGoneStopped?: boolean}).__modGoneStopped;
+
+  write(dir, 'flaky', '');
+  await h.manager.retry('flaky');
+  assert.equal(get('flaky').status, 'active');
+
+  // An unreadable manifest can be turned off, and a retry after the repair keeps it off.
+  writeFileSync(join(dir, 'mod.json'), '{');
+  await h.manager.refresh();
+  assert.equal(get('flaky').status, 'error');
+  await h.manager.setEnabled('flaky', false);
+  assert.equal(get('flaky').enabled, false);
+  await assert.rejects(h.manager.setEnabled('flaky', true));
+  write(dir, 'flaky', '');
+  counter.__modRetryStarts = 0;
+  await h.manager.retry('flaky');
+  assert.equal(get('flaky').status, 'disabled');
+  assert.equal(counter.__modRetryStarts, 0);
+
+  // A repaired workspace mod needs approval again, and says so.
+  const shared = join(wsRoot, '.n8n-werk', 'mods', 'shared');
+  write(shared, 'shared', "throw new Error('three');");
+  await h.manager.refresh();
+  await h.manager.approve('shared');
+  assert.equal(get('shared').status, 'error');
+  write(shared, 'shared', '');
+  counter.__modRetryStarts = 0;
+  await h.manager.retry('shared');
+  assert.equal(get('shared').status, 'needs-review');
+  assert.equal(counter.__modRetryStarts, 0);
+  await h.manager.approve('shared');
+  assert.equal(get('shared').status, 'active');
+
+  await h.manager.stop();
+  delete counter.__modRetryStarts;
+});
+
+test('werk_mods scopes bots to list/rpc and gates mutating actions by policy', async () => {
+  const h = await createHarness();
+  const modDir = join(h.userDir, 'dashboard');
+  mkdirSync(modDir, {recursive: true});
+  writeFileSync(
+    join(modDir, 'mod.json'),
+    JSON.stringify({
+      id: 'dashboard',
+      name: 'Dashboard',
+      description: 'Briefing dashboard.',
+      host: 'host.mjs',
+      permissions: [],
+    }),
+  );
+
+  writeFileSync(
+    join(modDir, 'host.mjs'),
+    `export default {
+      onStart(ctx) {
+        ctx.rpc.handle('push_briefing', payload => ({accepted: true, summary: payload.summary}));
+      },
+    };`,
+  );
+
+  await h.manager.start();
+
+  const botTool = modAppTool(h.manager, {bot: true});
+  const regularTool = modAppTool(h.manager);
+  const runCtx = {} as Parameters<typeof botTool.run>[1];
+  const policyCtx = (policy: 'read-only' | 'ask' | 'auto' | 'yolo') =>
+    ({policy}) as Parameters<NonNullable<typeof botTool.policy.approval>>[1];
+
+  // Bot schema accepts list and rpc, and rejects reload/enable/disable.
+  assert.equal(botTool.spec.parse({action: 'list'}).ok, true);
+  assert.equal(
+    botTool.spec.parse({
+      action: 'rpc',
+      id: 'dashboard',
+      method: 'push_briefing',
+      payload: {summary: 'Morning update'},
+    }).ok,
+    true,
+  );
+
+  for (const action of ['reload', 'enable', 'disable'] as const) {
+    assert.equal(botTool.spec.parse({action, id: 'dashboard'}).ok, false);
+    const direct = await botTool.run({action, id: 'dashboard'}, runCtx);
+    assert.equal(direct.ok, false);
+    assert.match(direct.output, /Bots may only list mods and invoke mod RPC/i);
+  }
+
+  // list and rpc are allowed without approval under all policies (including read-only).
+  for (const policy of ['read-only', 'ask', 'auto', 'yolo'] as const) {
+    assert.equal(
+      await botTool.policy.approval?.({action: 'list'}, policyCtx(policy)),
+      null,
+    );
+
+    assert.equal(
+      await botTool.policy.approval?.(
+        {action: 'rpc', id: 'dashboard', method: 'push_briefing', payload: {}},
+        policyCtx(policy),
+      ),
+      null,
+    );
+
+    assert.equal(
+      await regularTool.policy.approval?.({action: 'list'}, policyCtx(policy)),
+      null,
+    );
+
+    assert.equal(
+      await regularTool.policy.approval?.(
+        {action: 'rpc', id: 'dashboard', method: 'push_briefing', payload: {}},
+        policyCtx(policy),
+      ),
+      null,
+    );
+  }
+
+  // Regular thread mutating mod actions are denied under read-only, asked under ask, allowed under auto/yolo.
+  for (const action of ['reload', 'enable', 'disable'] as const) {
+    const roGate = await regularTool.policy.approval?.(
+      {action, id: 'dashboard'},
+      policyCtx('read-only'),
+    );
+
+    assert.equal(roGate?.decision, 'deny');
+
+    const askGate = await regularTool.policy.approval?.(
+      {action, id: 'dashboard'},
+      policyCtx('ask'),
+    );
+
+    assert.equal(askGate?.decision, 'ask');
+
+    assert.equal(
+      await regularTool.policy.approval?.(
+        {action, id: 'dashboard'},
+        policyCtx('auto'),
+      ),
+      null,
+    );
+
+    assert.equal(
+      await regularTool.policy.approval?.(
+        {action, id: 'dashboard'},
+        policyCtx('yolo'),
+      ),
+      null,
+    );
+  }
+
+  // Bot can list mods and call push_briefing RPC.
+  const listed = await botTool.run({action: 'list'}, runCtx);
+  assert.equal(listed.ok, true);
+  assert.match(listed.output, /dashboard/);
+
+  const pushed = await botTool.run(
+    {
+      action: 'rpc',
+      id: 'dashboard',
+      method: 'push_briefing',
+      payload: {summary: 'All clear'},
+    },
+    runCtx,
+  );
+
+  assert.equal(pushed.ok, true);
+  assert.deepEqual(JSON.parse(pushed.output), {
+    accepted: true,
+    summary: 'All clear',
+  });
+
+  await h.manager.stop();
+});
+
+test('bot sessions expose werk_mods in the werk namespace for list and rpc under read-only policy', async () => {
+  const dir = makeTempDir();
+  const dataDir = join(dir, 'data');
+
+  const host = await createHost({
+    env: {
+      ...testEnv(dataDir),
+      globalSkills: false,
+    },
+    loadCatalog: false,
+  });
+
+  try {
+    const ctx = host.context;
+    const credentialId = ctx.settings.addCredential(
+      {
+        name: 'Test',
+        providerId: 'custom',
+        adapter: 'anthropic',
+        baseURL: 'https://provider.test/v1',
+        apiKey: 'test-key',
+      },
+      [],
+    );
+
+    ctx.settings.addModels(
+      [
+        {
+          kind: 'custom',
+          name: 'Test',
+          modelId: 'test-model',
+          credentialId,
+          contextWindow: 8000,
+          reasoning: [],
+        },
+      ],
+      {},
+    );
+
+    const modDir = join(ctx.mods.view().userDir, 'dashboard');
+    mkdirSync(modDir, {recursive: true});
+    writeFileSync(
+      join(modDir, 'mod.json'),
+      JSON.stringify({
+        id: 'dashboard',
+        name: 'Dashboard',
+        description: 'Briefing dashboard.',
+        host: 'host.mjs',
+        permissions: [],
+      }),
+    );
+
+    writeFileSync(
+      join(modDir, 'host.mjs'),
+      `export default {
+        onStart(ctx) {
+          ctx.rpc.handle('push_briefing', payload => ({ok: true, received: payload}));
+        },
+      };`,
+    );
+
+    await ctx.mods.start();
+
+    const bot = ctx.bots.save(null, {
+      name: 'Dashboard Sync',
+      job: 'Gather briefing and push to dashboard mod.',
+      mcpServers: [],
+      access: {},
+      policy: 'read-only',
+      routines: [],
+    });
+
+    // When mods feature flag is off, werk_mods is not exposed.
+    await ctx.settings.update({featureFlags: {mods: false}});
+    const providerOff = await sessionTools(ctx)(bot.projectId, bot.threadId);
+    const werkOff = providerOff.deferred?.find(ns => ns.name === 'werk');
+    assert.ok(werkOff);
+    assert.equal(werkOff.tools.werk_mods, undefined);
+
+    // When mods feature flag is on, bot gets werk_mods in the werk namespace.
+    await ctx.settings.update({featureFlags: {mods: true}});
+    const providerOn = await sessionTools(ctx)(bot.projectId, bot.threadId);
+    const werkOn = providerOn.deferred?.find(ns => ns.name === 'werk');
+    assert.ok(werkOn);
+    assert.match(werkOn.summary ?? '', /calling mod RPC methods/);
+
+    const werkMods = werkOn.tools.werk_mods;
+    assert.ok(werkMods, 'bot werk namespace should include werk_mods');
+    assert.equal(werkMods.spec.parse({action: 'reload'}).ok, false);
+    assert.equal(
+      await werkMods.policy.approval?.(
+        {action: 'rpc', id: 'dashboard', method: 'push_briefing', payload: {}},
+        {policy: 'read-only'} as Parameters<
+          NonNullable<typeof werkMods.policy.approval>
+        >[1],
+      ),
+      null,
+    );
+
+    const payload = {
+      summary: 'Today looks busy',
+      calendar: [],
+      linear: [],
+      slack: [],
+      gmail: [],
+    };
+
+    const rpcResult = await werkMods.run(
+      {
+        action: 'rpc',
+        id: 'dashboard',
+        method: 'push_briefing',
+        payload,
+      },
+      {} as Parameters<typeof werkMods.run>[1],
+    );
+
+    assert.equal(rpcResult.ok, true);
+    assert.deepEqual(JSON.parse(rpcResult.output), {
+      ok: true,
+      received: payload,
+    });
+  } finally {
+    await host.dispose();
+  }
+});
+
+test('end-to-end bot and regular sessions execute werk_mods via call_tool, run_script, repair, and policy gates', async () => {
+  const dir = makeTempDir();
+  const dataDir = join(dir, 'data');
+  const workspaceDir = join(dir, 'workspace');
+  mkdirSync(workspaceDir, {recursive: true});
+
+  const usage = {
+    inputTokens: {total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0},
+    outputTokens: {total: 5, text: 5, reasoning: 0},
+  };
+
+  const toolCall = (toolName: string, input: object, toolCallId: string) => ({
+    type: 'tool-call',
+    toolCallId,
+    toolName,
+    input: JSON.stringify(input),
+  });
+
+  const finish = (unified: string) => ({
+    type: 'finish',
+    usage,
+    finishReason: {unified, raw: unified},
+  });
+
+  const textChunks = (id: string, delta: string) => [
+    {type: 'text-start', id},
+    {type: 'text-delta', id, delta},
+    {type: 'text-end', id},
+  ];
+
+  const fakeModel = (replies: unknown[][]) => {
+    let next = 0;
+    const seenPrompts: unknown[] = [];
+
+    return {
+      specificationVersion: 'v4',
+      provider: 'fake',
+      modelId: 'fake',
+      supportedUrls: {},
+      seenPrompts,
+      async doGenerate() {
+        throw new Error('unused');
+      },
+      async doStream(opts: {prompt: unknown}) {
+        seenPrompts.push(opts.prompt);
+        const chunks = replies[next++] ?? [
+          ...textChunks('t-end', 'done'),
+          finish('stop'),
+        ];
+
+        return {
+          stream: new ReadableStream({
+            start(c) {
+              for (const chunk of chunks) c.enqueue(chunk);
+              c.close();
+            },
+          }),
+        };
+      },
+    };
+  };
+
+  const host = await createHost({
+    env: {...testEnv(dataDir), globalSkills: false},
+    loadCatalog: false,
+  });
+
+  try {
+    const ctx = host.context;
+    const credentialId = ctx.settings.addCredential(
+      {
+        name: 'Test',
+        providerId: 'custom',
+        adapter: 'anthropic',
+        baseURL: 'https://provider.test/v1',
+        apiKey: 'test-key',
+      },
+      [],
+    );
+
+    ctx.settings.addModels(
+      [
+        {
+          kind: 'custom',
+          name: 'Test',
+          modelId: 'test-model',
+          credentialId,
+          contextWindow: 8000,
+          reasoning: [],
+        },
+      ],
+      {},
+    );
+
+    await ctx.settings.update({featureFlags: {mods: true, scriptMode: true}});
+
+    const modDir = join(ctx.mods.view().userDir, 'dashboard');
+    mkdirSync(modDir, {recursive: true});
+    writeFileSync(
+      join(modDir, 'mod.json'),
+      JSON.stringify({
+        id: 'dashboard',
+        name: 'Dashboard',
+        description: 'Briefing dashboard.',
+        host: 'host.mjs',
+        permissions: ['bots.prompt'],
+      }),
+    );
+
+    writeFileSync(
+      join(modDir, 'host.mjs'),
+      `export default {
+        onStart(ctx) {
+          ctx.extendBotPrompt(bot =>
+            bot.name === 'Dashboard Sync'
+              ? 'Push briefings to dashboard via werk_mods action "rpc" with id "dashboard" and method "push_briefing".'
+              : undefined,
+          );
+          ctx.rpc.handle('push_briefing', payload => {
+            ctx.storage.set('latest', payload);
+            ctx.emit('briefing-updated', payload);
+            return {accepted: true, summary: payload?.summary ?? null};
+          });
+          ctx.rpc.handle('get_state', () => ({
+            latest: ctx.storage.get('latest') ?? null,
+          }));
+          ctx.rpc.handle('throw_err', () => {
+            throw new Error('boom from mod');
+          });
+        },
+      };`,
+    );
+
+    const disDir = join(ctx.mods.view().userDir, 'disabled-mod');
+    mkdirSync(disDir, {recursive: true});
+    writeFileSync(
+      join(disDir, 'mod.json'),
+      JSON.stringify({
+        id: 'disabled-mod',
+        name: 'Disabled Mod',
+        description: 'Off.',
+        host: 'host.mjs',
+        permissions: [],
+      }),
+    );
+
+    writeFileSync(join(disDir, 'host.mjs'), 'export default {onStart() {}};');
+
+    await ctx.mods.start();
+    await ctx.mods.setEnabled('disabled-mod', false);
+
+    const bot = ctx.bots.save(null, {
+      name: 'Dashboard Sync',
+      job: 'Gather briefing and push to dashboard mod.',
+      mcpServers: [],
+      access: {werk: 'read'},
+      policy: 'read-only',
+      routines: [],
+    });
+
+    const botProvider = await sessionTools(ctx)(bot.projectId, bot.threadId);
+    const botModel = fakeModel([
+      [
+        toolCall('find_tools', {namespace: 'werk', tools: ['werk_mods']}, 'c1'),
+        toolCall(
+          'call_tool',
+          {namespace: 'werk', tool: 'werk_mods', arguments: {action: 'list'}},
+          'c2',
+        ),
+        toolCall(
+          'call_tool',
+          {
+            namespace: 'werk',
+            tool: 'werk_mods',
+            arguments: {
+              action: 'rpc',
+              id: 'dashboard',
+              method: 'push_briefing',
+              payload: {summary: 'Morning E2E'},
+            },
+          },
+          'c3',
+        ),
+        toolCall(
+          'call_tool',
+          {namespace: 'werk', tool: 'werk_mods', arguments: {action: 'reload'}},
+          'c4',
+        ),
+        toolCall(
+          'call_tool',
+          {
+            namespace: 'loop',
+            tool: 'loop_mods',
+            arguments: {action: 'list', id: 'dashboard'},
+          },
+          'c5',
+        ),
+        toolCall(
+          'werk_mods',
+          {action: 'rpc', id: 'dashboard', method: 'get_state'},
+          'c6',
+        ),
+        finish('tool-calls'),
+      ],
+      [
+        toolCall(
+          'run_script',
+          {
+            title: 'Call werk_mods from run_script',
+            code: `
+              const state = await call('werk', 'werk_mods', {
+                action: 'rpc',
+                id: 'dashboard',
+                method: 'get_state',
+              });
+              const listed = await werk.werk_mods({action: 'list', id: 'dashboard'});
+              let reloadErr = null;
+              try {
+                await call('werk', 'werk_mods', {action: 'reload'});
+              } catch (e) {
+                reloadErr = e.message;
+              }
+              return {state, hasDashboard: String(listed).includes('dashboard'), reloadErr};
+            `,
+          },
+          'c7',
+        ),
+        finish('tool-calls'),
+      ],
+      [...textChunks('t1', 'Briefing pushed.'), finish('stop')],
+    ]);
+
+    const botEvents: CoreEvent[] = [];
+    let botAsked = false;
+    const sandbox = new LocalSandbox({root: workspaceDir, isolation: 'none'});
+    const botSession = new Session({
+      model: botModel as never,
+      sandbox,
+      policy: 'read-only',
+      loadTools: async () => botProvider,
+      middleware: [botGate(ctx, () => ctx.bots.ofThread(bot.threadId))],
+      onEvent: ev => botEvents.push(ev),
+      askApproval: async () => {
+        botAsked = true;
+
+        return {approved: false};
+      },
+    });
+
+    await botSession.handle({
+      type: 'session.message',
+      text: 'Run morning briefing',
+    });
+
+    assert.equal(botAsked, false);
+
+    const firstPrompt = JSON.stringify(botModel.seenPrompts[0] ?? '');
+    assert.match(firstPrompt, /werk_mods/);
+    assert.match(
+      firstPrompt,
+      /listing installed mods and calling mod RPC methods/,
+    );
+
+    assert.match(firstPrompt, /Push briefings to dashboard via werk_mods/);
+
+    const byId = new Map(
+      botEvents
+        .filter(
+          (ev): ev is Extract<CoreEvent, {type: 'tool.finished'}> =>
+            ev.type === 'tool.finished',
+        )
+        .map(ev => [ev.callId, ev]),
+    );
+
+    // c1: find_tools returns bot-scoped schema (list + rpc only)
+    assert.equal(byId.get('c1')?.ok, true);
+    assert.ok((byId.get('c1')?.output ?? '').includes('"enum":["list","rpc"]'));
+    assert.doesNotMatch(byId.get('c1')?.output ?? '', /"reload"/);
+
+    // c2 & c3: list and push_briefing RPC succeed under read-only
+    assert.equal(byId.get('c2')?.ok, true);
+    assert.match(byId.get('c2')?.output ?? '', /push_briefing/);
+    assert.equal(byId.get('c3')?.ok, true);
+    assert.deepEqual(JSON.parse(byId.get('c3')?.output ?? '{}'), {
+      accepted: true,
+      summary: 'Morning E2E',
+    });
+
+    // c4: reload rejected by bot schema
+    assert.equal(byId.get('c4')?.ok, false);
+    assert.match(
+      byId.get('c4')?.output ?? '',
+      /Invalid arguments for werk_mods/,
+    );
+
+    // c5: legacy loop_mods alias + filtered list summary
+    assert.equal(byId.get('c5')?.ok, true);
+    assert.equal(byId.get('c5')?.summary, 'dashboard: active');
+
+    // c6: direct werk_mods call auto-repaired into call_tool
+    assert.equal(byId.get('c6')?.ok, true);
+    assert.deepEqual(JSON.parse(byId.get('c6')?.output ?? '{}'), {
+      latest: {summary: 'Morning E2E'},
+    });
+
+    // c7: run_script calls werk_mods via call() and werk.werk_mods() under read-only
+    assert.equal(byId.get('c7')?.ok, true);
+    const scriptOut = JSON.parse(byId.get('c7')?.output ?? '{}');
+    assert.deepEqual(scriptOut.result.state, {
+      latest: {summary: 'Morning E2E'},
+    });
+
+    assert.equal(scriptOut.result.hasDashboard, true);
+    assert.match(scriptOut.result.reloadErr ?? '', /Invalid arguments/);
+
+    // Regular thread under 'ask' policy: rpc runs without prompt, reload asks approval
+    const project = ctx.store.createProject({
+      name: 'TestProj',
+      sources: [{kind: 'folder', path: workspaceDir}],
+    });
+
+    const thread = ctx.store.createThread(project.id, 'Regular thread');
+    const regProvider = await sessionTools(ctx)(project.id, thread.id);
+    const regModel = fakeModel([
+      [
+        toolCall(
+          'call_tool',
+          {
+            namespace: 'werk',
+            tool: 'werk_mods',
+            arguments: {action: 'rpc', id: 'dashboard', method: 'get_state'},
+          },
+          'r1',
+        ),
+        toolCall(
+          'call_tool',
+          {
+            namespace: 'werk',
+            tool: 'werk_mods',
+            arguments: {action: 'reload', id: 'dashboard'},
+          },
+          'r2',
+        ),
+        finish('tool-calls'),
+      ],
+      [...textChunks('rt1', 'Done.'), finish('stop')],
+    ]);
+
+    const regApprovals: unknown[] = [];
+    const regEvents: CoreEvent[] = [];
+    const regSession = new Session({
+      model: regModel as never,
+      sandbox,
+      policy: 'ask',
+      loadTools: async () => regProvider,
+      middleware: [createAutoGate({resolveSmall: () => null})],
+      onEvent: ev => regEvents.push(ev),
+      askApproval: async req => {
+        regApprovals.push(req);
+
+        return {approved: true, action: req.action};
+      },
+    });
+
+    await regSession.handle({
+      type: 'session.message',
+      text: 'Reload dashboard',
+    });
+
+    assert.equal(regApprovals.length, 1);
+    assert.deepEqual(regApprovals[0], {
+      decision: 'ask',
+      action: {
+        kind: 'mcp',
+        server: 'werk',
+        tool: 'werk_mods',
+        input: {action: 'reload', id: 'dashboard'},
+        summary: 'reload mod "dashboard"',
+      },
+    });
+
+    // Actionable RPC diagnostics for disabled, missing, unknown method, thrown error, and paused
+    const botTool = botProvider.deferred?.find(n => n.name === 'werk')?.tools
+      .werk_mods;
+
+    assert.ok(botTool);
+    const runCtx = {} as Parameters<typeof botTool.run>[1];
+
+    const errDisabled = await botTool.run(
+      {action: 'rpc', id: 'disabled-mod', method: 'foo'},
+      runCtx,
+    );
+
+    assert.equal(errDisabled.ok, false);
+    assert.match(errDisabled.output, /is disabled/i);
+
+    const errMissing = await botTool.run(
+      {action: 'rpc', id: 'nope', method: 'foo'},
+      runCtx,
+    );
+
+    assert.equal(errMissing.ok, false);
+    assert.match(errMissing.output, /was not found/i);
+
+    const errMethod = await botTool.run(
+      {action: 'rpc', id: 'dashboard', method: 'nope'},
+      runCtx,
+    );
+
+    assert.equal(errMethod.ok, false);
+    assert.match(
+      errMethod.output,
+      /Available: get_state, push_briefing, throw_err/,
+    );
+
+    const errThrow = await botTool.run(
+      {action: 'rpc', id: 'dashboard', method: 'throw_err'},
+      runCtx,
+    );
+
+    assert.equal(errThrow.ok, false);
+    assert.match(errThrow.output, /boom from mod/);
+
+    await ctx.mods.setPaused(true);
+    const errPaused = await botTool.run(
+      {action: 'rpc', id: 'dashboard', method: 'get_state'},
+      runCtx,
+    );
+
+    assert.equal(errPaused.ok, false);
+    assert.match(errPaused.output, /currently paused/i);
+    await ctx.mods.setPaused(false);
+  } finally {
+    await host.dispose();
+  }
+});
+
+/** Starts one mod whose `onStart(ctx)` runs `body`. */
+async function startUiMod(body: string, extra: Partial<ModManagerDeps> = {}) {
+  const h = await createHarness([], extra);
+  const dir = join(h.userDir, 'probe');
+  mkdirSync(dir, {recursive: true});
+
+  writeFileSync(
+    join(dir, 'mod.json'),
+    JSON.stringify({
+      id: 'probe',
+      name: 'Probe',
+      description: 'Misbehaves on purpose.',
+      host: 'host.mjs',
+      permissions: ['ui.slots'],
+    }),
+  );
+
+  writeFileSync(
+    join(dir, 'host.mjs'),
+    `export default {onStart(ctx) {${body}}};`,
+  );
+
+  await h.manager.start();
+  assert.equal(h.manager.view().mods[0]!.enabled, true);
+
+  return {...h, mod: () => h.manager.view().mods[0]!};
+}
+
+test('drops only the UI items that cannot be shown, and shortens long text', async () => {
+  const h = await startUiMod(`
+    const pill = {slot: 'windowbar', label: 'ok'};
+    ctx.ui.setStatusPill('object', {...pill, label: {oops: 1}});
+    ctx.ui.setStatusPill('function', {...pill, label: () => 'x'});
+    ctx.ui.setStatusPill('payload', {...pill, rpcMethod: 'm', rpcPayload: {fn() {}}});
+    ctx.ui.setStatusPill('slot', {...pill, slot: 'nowhere'});
+    ctx.ui.setStatusPill('long', {...pill, label: 'x'.repeat(100000), detail: {a: 1}, tone: 'pink'});
+    ctx.ui.setStatusPill('replaced', pill);
+    ctx.ui.setStatusPill('replaced', {...pill, label: null});
+    ctx.ui.setThreadBadge('t1', {label: ['no']});
+    ctx.ui.setThreadBadge('t1', undefined);
+    ctx.ui.registerPanel(null);
+    ctx.ui.registerCommand({id: 'no-run', title: 'No run'});
+    ctx.ui.registerPanel({id: 'p', title: 'Panel', order: NaN, badge: {}, render: () => ({})});
+  `);
+
+  const ui = h.manager.uiSnapshot();
+  assert.doesNotThrow(() => structuredClone(ui));
+  assert.deepEqual(
+    ui.statusPills.map(p => p.id),
+    ['long'],
+  );
+
+  assert.equal(ui.statusPills[0]!.label.length, 40);
+  assert.equal(ui.statusPills[0]!.detail, undefined);
+  assert.equal(ui.statusPills[0]!.tone, 'neutral');
+  assert.deepEqual(ui.threadBadges, []);
+  assert.deepEqual(ui.commands, []);
+  assert.equal(ui.panels.length, 1);
+  assert.equal(ui.panels[0]!.badge, undefined);
+  assert.equal(ui.panels[0]!.order, undefined);
+
+  // Still on, and the author can see what was left out.
+  assert.equal(h.mod().status, 'active');
+  assert.equal(h.mod().errorCount, 0);
+  assert.match(h.mod().error ?? '', /Couldn't show status pill "object"/);
+  await h.manager.stop();
+});
+
+test('caps how much UI one mod can add, while updates to what it has still work', async () => {
+  const h = await startUiMod(`
+    for (let i = 0; i < 100; i++) {
+      ctx.ui.setStatusPill('p' + i, {slot: 'composer', label: 'n' + i});
+      ctx.ui.setThreadBadge('t1', {id: 'b' + i, label: 'n' + i});
+      ctx.ui.registerCommand({id: 'c' + i, title: 'n' + i, run() {}});
+    }
+    ctx.ui.setStatusPill('p0', {slot: 'composer', label: 'updated'});
+  `);
+
+  const ui = h.manager.uiSnapshot();
+  assert.equal(ui.statusPills.length, 3);
+  assert.equal(ui.statusPills.find(p => p.id === 'p0')?.label, 'updated');
+  assert.equal(ui.threadBadges.length, 3);
+  assert.equal(ui.commands.length, 50);
+  await h.manager.stop();
+});
+
+test('stops waiting for a mod that never answers, and does not turn it off for a slow action', async () => {
+  const h = await startUiMod(
+    `
+    const never = () => new Promise(() => {});
+    ctx.ui.registerPanel({id: 'p', title: 'P', render: never});
+    ctx.ui.registerCommand({id: 'c', title: 'C', run: never});
+    ctx.rpc.handle('r', never);
+  `,
+    {timeouts: {renderMs: 20, actionMs: 20}},
+  );
+
+  for (let i = 0; i < 4; i++) {
+    await assert.rejects(
+      h.manager.runUiAction({modId: 'probe', kind: 'command', itemId: 'c'}),
+      /Probe didn't answer .* may still be running/,
+    );
+
+    await assert.rejects(
+      h.manager.callRpc('probe', 'r', null),
+      /may still be running/,
+    );
+  }
+
+  assert.equal(h.mod().status, 'active');
+  assert.equal(h.mod().errorCount, 0);
+
+  for (let i = 0; i < 3; i++) {
+    await assert.rejects(
+      h.manager.renderUi({modId: 'probe', kind: 'panel', slotId: 'p'}),
+      /Probe didn't answer/,
+    );
+  }
+
+  assert.equal(h.mod().status, 'error');
+  await h.manager.stop();
+});
+
+test('only failures in a row of the same thing turn a mod off', async () => {
+  const h = await startUiMod(`
+    let down = true;
+    ctx.rpc.handle('set', value => { down = value; });
+    ctx.rpc.handle('ok', () => 1);
+    ctx.rpc.handle('sometimes', () => { if (down) throw new Error('offline'); });
+  `);
+
+  const fail = () =>
+    assert.rejects(h.manager.callRpc('probe', 'sometimes', null), /offline/);
+
+  for (let i = 0; i < 3; i++) {
+    await h.manager.callRpc('probe', 'set', true);
+    await fail();
+    await fail();
+    assert.equal(h.mod().errorCount, 2);
+    await h.manager.callRpc('probe', 'set', false);
+    await h.manager.callRpc('probe', 'sometimes', null);
+    assert.equal(h.mod().status, 'active');
+    assert.equal(h.mod().errorCount, 0);
+    assert.equal(h.mod().error, undefined);
+  }
+
+  // Something else working in between doesn't hide a part that is always broken.
+  await h.manager.callRpc('probe', 'set', true);
+
+  for (let i = 0; i < 3; i++) {
+    await h.manager.callRpc('probe', 'ok', null);
+    await fail();
+  }
+
+  assert.equal(h.mod().status, 'error');
+  assert.match(h.mod().error ?? '', /3 errors in a row: offline/);
+  await h.manager.stop();
+});
+
+test('a failure from before a reload does not count against the reloaded mod', async () => {
+  const h = await startUiMod(`
+    ctx.rpc.handle('late', () => new Promise((_, reject) => setTimeout(() => reject(new Error('late')), 30)));
+  `);
+
+  const late = [1, 2, 3].map(() =>
+    assert.rejects(
+      h.manager.callRpc('probe', 'late', null),
+      /Probe stopped before this finished/,
+    ),
+  );
+
+  await h.manager.setEnabled('probe', false);
+  await h.manager.setEnabled('probe', true);
+  await Promise.all(late);
+  // Past when the old mod's own failures come in.
+  await new Promise(r => setTimeout(r, 60));
+  assert.equal(h.mod().status, 'active');
+  assert.equal(h.mod().errorCount, 0);
+  await h.manager.stop();
+});
+
+test('a flood of updates reaches the window as a few, ending with the latest', async () => {
+  let pushes = 0;
+  let read = () => '';
+  let last = '';
+
+  const h = await startUiMod(
+    `
+    ctx.rpc.handle('flood', () => {
+      for (let i = 0; i < 1000; i++) ctx.ui.setStatusPill('p', {slot: 'composer', label: 'n' + i});
+    });
+  `,
+    {
+      uiChanged: () => {
+        pushes += 1;
+        last = read();
+      },
+    },
+  );
+
+  read = () => h.manager.uiSnapshot().statusPills[0]?.label ?? '';
+  await new Promise(r => setTimeout(r, 250));
+  pushes = 0;
+  await h.manager.callRpc('probe', 'flood', null);
+  await new Promise(r => setTimeout(r, 250));
+  assert.ok(pushes <= 2, `${pushes} pushes`);
+  assert.equal(last, 'n999');
+  await h.manager.stop();
+});
+
+test('panels draw again after a reload, not after a failure', async () => {
+  const h = await startUiMod(`
+    ctx.ui.registerPanel({id: 'p', title: 'P', render() { throw new Error('offline'); }});
+  `);
+
+  const version = () => h.manager.uiSnapshot().panels[0]!.version;
+  const first = version();
+
+  await assert.rejects(
+    h.manager.renderUi({modId: 'probe', kind: 'panel', slotId: 'p'}),
+  );
+
+  assert.equal(version(), first);
+  await h.manager.refresh();
+  assert.notEqual(version(), first);
+  await h.manager.stop();
+});
+
+test('drops live events whose data cannot reach the window', async () => {
+  const events: unknown[] = [];
+
+  const h = await startUiMod(
+    `
+    ctx.rpc.handle('go', () => { ctx.emit('bad', {fn() {}}); ctx.emit('good', {n: 1}); });
+  `,
+    {emitEvent: payload => events.push(payload.event)},
+  );
+
+  await h.manager.callRpc('probe', 'go', null);
+  assert.deepEqual(events, ['good']);
+  assert.match(h.mod().error ?? '', /event "bad"/);
+  await h.manager.stop();
+});
+
+test('sets, updates and clears composer banners, leaving out ones that cannot be shown', async () => {
+  const h = await startUiMod(`
+    const action = {label: 'Roll back', rpcMethod: 'rollback', rpcPayload: {env: 'staging'}};
+    ctx.ui.setComposerBanner('down', {text: 'Staging is down', tone: 'bad', threadId: 't1', action});
+    ctx.ui.setComposerBanner('plain', {text: 'x'.repeat(100000), tone: 'pink', detail: {}});
+    ctx.ui.setComposerBanner('cleared', {text: 'Gone'});
+    ctx.ui.setComposerBanner('cleared', null);
+    ctx.ui.setComposerBanner('no-text', {text: {oops: 1}});
+    ctx.ui.setComposerBanner('bad-thread', {text: 'hi', threadId: 7});
+    ctx.ui.setComposerBanner('bad-action', {text: 'hi', action: {label: 'Go'}});
+    ctx.ui.setComposerBanner('bad-payload', {text: 'hi', action: {...action, rpcPayload: {fn() {}}}});
+    ctx.ui.setComposerBanner('missing');
+    ctx.rpc.handle('fill', () => {
+      for (let i = 0; i < 100; i++) ctx.ui.setComposerBanner('b' + i, {text: 'n' + i});
+    });
+  `);
+
+  const banners = () => h.manager.uiSnapshot().composerBanners;
+  assert.doesNotThrow(() => structuredClone(banners()));
+  assert.deepEqual(
+    banners().map(b => b.id),
+    ['down', 'plain'],
+  );
+
+  const [down, plain] = banners();
+  assert.equal(down!.modName, 'Probe');
+  assert.equal(down!.threadId, 't1');
+  assert.deepEqual(down!.action, {
+    label: 'Roll back',
+    rpcMethod: 'rollback',
+    rpcPayload: {env: 'staging'},
+  });
+
+  assert.equal(plain!.text.length, 80);
+  assert.equal(plain!.tone, 'neutral');
+  assert.equal(plain!.detail, undefined);
+  assert.equal(h.mod().status, 'active');
+  assert.match(h.mod().error ?? '', /Couldn't show composer banner "no-text"/);
+
+  await h.manager.callRpc('probe', 'fill', null);
+  assert.equal(banners().length, 20);
+
+  await h.manager.setEnabled('probe', false);
+  assert.deepEqual(banners(), []);
+  await h.manager.stop();
+});
+
+test('adds items to the workspace and Source Control menus and runs the one that was picked', async () => {
+  const h = await startUiMod(`
+    ctx.ui.registerWorkspaceMenu({id: 'same', label: 'Workspace', icon: 'rocket', run: c => ['workspace', c]});
+    ctx.ui.registerThreadMenu({id: 'same', label: 'Thread', run: c => ['thread', c]});
+    ctx.ui.registerSourceControlMenu({id: 'same', label: 'Source', run: c => ['source', c]});
+    ctx.ui.registerWorkspaceMenu({id: 'bad', label: {oops: 1}, run() {}});
+    ctx.ui.registerWorkspaceMenu({id: 'no-run', label: 'No run'});
+    ctx.ui.setStatusPill('bots', {slot: 'bots', label: 'On call'});
+  `);
+
+  const ui = h.manager.uiSnapshot();
+  assert.deepEqual(
+    ui.workspaceMenus.map(m => m.label),
+    ['Workspace'],
+  );
+
+  assert.equal(ui.statusPills[0]?.slot, 'bots');
+
+  assert.deepEqual(
+    ui.sourceControlMenus.map(m => m.label),
+    ['Source'],
+  );
+
+  const context = {projectId: 'p1'};
+  assert.deepEqual(
+    await h.manager.runUiAction({
+      modId: 'probe',
+      kind: 'source-control-menu',
+      itemId: 'same',
+      context,
+    }),
+    ['source', context],
+  );
+
+  assert.deepEqual(
+    await h.manager.runUiAction({
+      modId: 'probe',
+      kind: 'workspace-menu',
+      itemId: 'same',
+      context,
+    }),
+    ['workspace', context],
+  );
+
+  await h.manager.setEnabled('probe', false);
+  assert.deepEqual(h.manager.uiSnapshot().workspaceMenus, []);
+  assert.deepEqual(h.manager.uiSnapshot().sourceControlMenus, []);
+  await h.manager.stop();
+});
+
+test('ends what a mod is still doing when it is turned off, without counting it as a failure', async () => {
+  const h = await startUiMod(`
+    ctx.ui.registerWorkspaceMenu({id: 'hang', label: 'Hang', run: () => new Promise(() => {})});
+  `);
+
+  const action = h.manager.runUiAction({
+    modId: 'probe',
+    kind: 'workspace-menu',
+    itemId: 'hang',
+  });
+
+  const ended = assert.rejects(action, /Probe stopped before this finished/);
+  await h.manager.setEnabled('probe', false);
+  await ended;
+  assert.equal(h.mod().status, 'disabled');
+  assert.equal(h.mod().error ?? null, null);
+  await h.manager.stop();
+});
+
+test('keeps the order of what mods show when one restarts', async () => {
+  const h = await startUiMod(`
+    ctx.ui.setStatusPill('p', {slot: 'bots', label: 'Probe'});
+  `);
+
+  const dir = join(h.userDir, 'another');
+  mkdirSync(dir, {recursive: true});
+  writeFileSync(
+    join(dir, 'mod.json'),
+    JSON.stringify({
+      id: 'another',
+      name: 'Another',
+      description: 'Shows a pill.',
+      host: 'host.mjs',
+      permissions: ['ui.slots'],
+    }),
+  );
+
+  writeFileSync(
+    join(dir, 'host.mjs'),
+    `export default {onStart(ctx) {ctx.ui.setStatusPill('p', {slot: 'bots', label: 'Another'});}};`,
+  );
+
+  await h.manager.refresh();
+  await h.manager.setEnabled('another', true);
+  const labels = () => h.manager.uiSnapshot().statusPills.map(p => p.label);
+  assert.deepEqual(labels(), ['Another', 'Probe']);
+
+  await h.manager.setEnabled('another', false);
+  await h.manager.setEnabled('another', true);
+  assert.deepEqual(labels(), ['Another', 'Probe']);
   await h.manager.stop();
 });

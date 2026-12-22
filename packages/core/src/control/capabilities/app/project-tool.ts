@@ -482,9 +482,15 @@ export function otherPlaceNotes(
           ? `call ${APP_TOOLS.project} through call_tool (namespace werk) with action "move" and to "${place.name}"`
           : `call ${APP_TOOLS.worktree} through call_tool (namespace werk) with action "switch" and to "${place.to}"`;
 
+      // Moves often run without a card: worktree ones by default, and all of them with Full access.
+      const ask =
+        place.kind === 'project'
+          ? 'In a thread with Full access no card is shown, so ask the user first and make the call only if they agree; otherwise make the call and the user answers on a card.'
+          : 'Ask the user first, and make the call only if they agree.';
+
       return {
         key: place.kind,
-        text: `You just worked in ${place.path}, which is in ${place.kind === 'project' ? `the user's ${place.name} workspace` : `${place.name} of this workspace`}, but this thread works in ${place.here}. Offer the user to move this thread there, once: ${how}, with a one-sentence reason. The user answers on a card. If they move, carry on there. If they decline, carry on with the task here exactly as before, with the same access, and don't offer again; move later only if the user asks for it.`,
+        text: `You just worked in ${place.path}, which is in ${place.kind === 'project' ? `the user's ${place.name} workspace` : `${place.name} of this workspace`}, but this thread works in ${place.here}. Offer the user to move this thread there, once: ${how}, with a one-sentence reason. ${ask} If they move, carry on there. If they decline, carry on with the task here exactly as before, with the same access, and don't offer again; move later only if the user asks for it.`,
       };
     },
   };

@@ -1,0 +1,45 @@
+/* Project guides follow the chevron. Thread guides follow the 16px icon slot
+   after the worktree row's 8px inset. Both stay outside the row highlights. */
+.project-tree {
+  --guide: color-mix(in srgb, var(--color-ink) 17%, var(--color-canvas));
+  position: relative;
+  padding-left: 14px;
+}
+
+.project-tree::after,
+.project-tree .place-threads::after {
+  content: '';
+  pointer-events: none;
+  position: absolute;
+  inset: 0 auto 5px 12px;
+  border-left: 1px solid var(--guide);
+}
+
+/* The last worktree already has 4px below its thread list. */
+.project-tree > [data-tree-place]:last-child,
+.project-tree [role='presentation']:last-child > [data-tree-place]:last-child {
+  margin-bottom: 0;
+}
+
+.project-tree > button {
+  margin-left: 7px;
+  width: calc(100% - 7px);
+  padding-left: 2px;
+}
+
+.project-tree > ul > li,
+.project-tree > p {
+  margin-left: 9px;
+}
+
+.project-tree .place-threads {
+  position: relative;
+  margin-left: 0;
+  border: 0;
+  padding-left: 28px;
+}
+
+.project-tree .place-threads::after {
+  left: 15.5px;
+  bottom: 9px;
+}

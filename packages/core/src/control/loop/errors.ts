@@ -107,6 +107,8 @@ export interface CallTiming {
   tries?: number;
   /** Set when our own first-response timeout aborted the attempt before any part arrived. */
   firstResponseTimeoutMs?: number;
+  /** Set when our mid-stream stall timeout aborted the attempt after output stopped arriving. */
+  streamStallTimeoutMs?: number;
   /** True when the model connects via a Claude or ChatGPT subscription rather than an API key. */
   subscription?: boolean;
 }
@@ -200,6 +202,42 @@ function networkReason(
   return undefined;
 }
 
+const TRANSIENT_STREAM_CODES = new Set([
+  'UND_ERR_SOCKET',
+  'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'ECONNRESET',
+  'EPIPE',
+  'ETIMEDOUT',
+  'ECONNREFUSED',
+  'EAI_AGAIN',
+  'ENOTFOUND',
+  'ENETUNREACH',
+]);
+
+const TRANSIENT_STREAM_PATTERN =
+  /\bterminated\b|other side closed|socket hang up|body timeout|connect timeout|premature close|unexpected end of|stream\s+(?:was\s+)?(?:reset|closed|aborted|interrupted)/i;
+
+/**
+ * Whether an error looks like a transient connection or mid-stream drop (socket reset, premature close, body timeout,
+ * etc.) rather than a permanent API error. Deliberately excludes `UND_ERR_HEADERS_TIMEOUT` so a provider that sat
+ * silent until undici's headers timeout is not retried three times.
+ */
+export function isTransientStreamError(err: unknown): boolean {
+  const chain = causes(err);
+  const codes = new Set(chain.map(codeOf).filter(Boolean));
+  if (codes.has('UND_ERR_HEADERS_TIMEOUT')) return false;
+
+  for (const code of codes) {
+    if (code && TRANSIENT_STREAM_CODES.has(code)) return true;
+  }
+
+  const text = chain.map(e => errorMessage(e)).join(' ');
+  if (/headers timeout/i.test(text)) return false;
+
+  return TRANSIENT_STREAM_PATTERN.test(text);
+}
+
 /** Where the call was when it failed: "after 5m with no reply", "after 6m; the reply stopped 5m before". */
 function timingText(t: CallTiming | undefined, phase = false): string {
   if (!t) return '';
@@ -261,6 +299,12 @@ export function turnErrorMessage(err: unknown): string {
     const tries = retries > 1 ? ` (tried ${retries} times)` : '';
 
     return `The model provider did not respond within ${duration(timing.firstResponseTimeoutMs)}${tries}. The model may be overloaded - try again or switch models.`;
+  }
+
+  if (timing?.streamStallTimeoutMs !== undefined) {
+    const tries = retries > 1 ? ` (tried ${retries} times)` : '';
+
+    return `The model provider stopped sending mid-reply for ${duration(timing.streamStallTimeoutMs)}${tries}. Try again or switch models.`;
   }
 
   const chain = causes(err);

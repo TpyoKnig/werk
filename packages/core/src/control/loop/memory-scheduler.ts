@@ -95,12 +95,20 @@ const MAX_OBSERVER_RETRIES = 3;
 
 /**
  * After the Reflector fails, how long observations go without asking it again, so each one isn't held up by another
- * try likely to fail the same way. The log grows meanwhile, up to `REFLECT_CEILING_SHARE`.
+ * try likely to fail the same way. The log grows meanwhile, up to `REFLECT_CEILING_SHARE`; one that fails past that
+ * isn't tried again at all until the rest is over.
  */
 const REFLECT_COOLDOWN_MS = 5 * 60_000;
 
-/** Share of the smaller window past which the log is reflected even during the cooldown: too long to carry around. */
+/** Share of the smaller window past which the log is reflected once more even during the cooldown: too long to carry around. */
 const REFLECT_CEILING_SHARE = 0.25;
+
+/** The least of the window a turn adds after continuing from observations before an overflow is worth covering again. */
+const OVERFLOW_MIN_NEW_SHARE = 0.05;
+
+/** The log size, in tokens, past which it's shortened even while reflection is put off. */
+const reflectCeiling = (window: number, memory: MemorySettings) =>
+  Math.floor(window * Math.max(memory.reflectAtShare, REFLECT_CEILING_SHARE));
 
 /** The session options the memory reads. */
 interface MemorySchedulerOptions {
@@ -151,6 +159,8 @@ export class MemoryScheduler {
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   /** Until when the Reflector rests after failing, as a time rather than a timer: nothing to clear. See `REFLECT_COOLDOWN_MS`. */
   private reflectPausedUntil = 0;
+  /** The same after failing on a log past `REFLECT_CEILING_SHARE`, when nothing cuts the rest short. */
+  private ceilingPausedUntil = 0;
 
   constructor(private readonly host: MemoryHost) {}
 
@@ -237,6 +247,7 @@ export class MemoryScheduler {
     clearTimeout(this.retryTimer);
     this.retryTimer = undefined;
     this.reflectPausedUntil = 0;
+    this.ceilingPausedUntil = 0;
   }
 
   /**
@@ -521,9 +532,11 @@ export class MemoryScheduler {
     if (this.observeFailures >= MAX_FORCED_FAILURES) return;
 
     if (tooFull()) {
-      this.observe(true, this.midTurnCovers(turnStart), false, true);
-      await this.observing;
-      await this.continueMidTurn(turnStart);
+      if (this.worthBlockingMidTurn(turnStart, memory)) {
+        this.observe(true, this.midTurnCovers(turnStart), false, true);
+        await this.observing;
+        await this.continueMidTurn(turnStart);
+      }
     } else if (
       // While an observation runs, `observe` does nothing: no need to work out what the next one would cover.
       !this.observing &&
@@ -532,19 +545,17 @@ export class MemoryScheduler {
       const covers = this.midTurnCovers(turnStart);
       const {messages} = this.host;
       const previous = latestObservation(messages)?.observation;
-      const resumableFloor = Math.max(
-        turnStart,
+      // Where what this turn has written up or continued from ends; not past `turnStart` when nothing is yet.
+      const since = Math.max(
+        previous?.covers ?? 0,
         latestResume(messages)?.from ?? 0,
       );
 
-      const hasMidTurnObs =
-        previous !== undefined && previous.covers > resumableFloor;
-
       const window = this.memoryWindow(memory);
       const enoughNew =
-        !hasMidTurnObs ||
+        since <= turnStart ||
         !window ||
-        estimateTokens(textLength(messages.slice(previous.covers, covers))) >=
+        estimateTokens(textLength(messages.slice(since, covers))) >=
           window * memory.observeNewShare;
 
       if (enoughNew) {
@@ -553,10 +564,47 @@ export class MemoryScheduler {
     }
   }
 
+  /** Tokens added since the turn last continued from observations; undefined when it hasn't yet. */
+  private addedSinceResume(turnStart: number): number | undefined {
+    const {messages} = this.host;
+    const from = latestResume(messages)?.from ?? 0;
+
+    return from > turnStart
+      ? estimateTokens(textLength(messages.slice(from)))
+      : undefined;
+  }
+
   /**
-   * One-shot recovery when a provider rejects a request for context overflow despite the budget estimate: forces a
+   * Whether waiting for an observation frees enough room to be worth it. Compacting only what a step or two added
+   * would lose the prompt cache at every step for nothing, so after the turn's first compaction there has to be enough
+   * new to cover. Over the window, that's more than the overage, or a log the Reflector can still shorten: otherwise the
+   * turn ends as out of context instead of paying for compactions that can't make it fit.
+   */
+  private worthBlockingMidTurn(
+    turnStart: number,
+    memory: MemorySettings,
+  ): boolean {
+    const added = this.addedSinceResume(turnStart);
+    const window = this.memoryWindow(memory);
+    if (added === undefined || !window) return true;
+    const over = this.host.budget.overLimit();
+    if (over <= 0) return added >= window * memory.observeNewShare;
+    if (added > over) return true;
+    const log = latestObservation(this.host.messages)?.observation;
+
+    return (
+      log !== undefined &&
+      Date.now() >= this.ceilingPausedUntil &&
+      Math.max(log.tokens, estimateTokens(log.observations.length)) >
+        reflectCeiling(window, memory)
+    );
+  }
+
+  /**
+   * Recovery when a provider rejects a request for context overflow despite the budget estimate: forces a
    * full observation (no verbatim tail) and resumes from it, either mid-turn or at the turn boundary. Returns whether
-   * the conversation was shortened so the caller can retry the step once.
+   * the conversation was shortened so the caller can retry the step once. Not when the turn just continued from
+   * observations: with little added since, covering that wouldn't make it fit.
    */
   async recoverFromOverflow(turnStart: number): Promise<boolean> {
     const memory = this.settings;
@@ -571,6 +619,15 @@ export class MemoryScheduler {
     const last = messages.length;
 
     if (last > turnStart + 1 && messages[last - 1]?.role === ROLE.tool) {
+      const added = this.addedSinceResume(turnStart);
+      const window = this.memoryWindow(memory);
+      if (
+        added !== undefined &&
+        window &&
+        added < window * OVERFLOW_MIN_NEW_SHARE
+      )
+        return false;
+
       this.observe(true, this.midTurnCovers(turnStart, true), false, true);
       await this.observing;
 
@@ -759,6 +816,7 @@ export class MemoryScheduler {
     // unless the log has crossed the emergency ceiling so a 120–210s Reflector call never
     // stalls a running coding turn. Post-turn background observations still reflect normally.
     const reflectDeferred = skipDurable || Date.now() < this.reflectPausedUntil;
+    const reflectPaused = Date.now() < this.ceilingPausedUntil;
     const timeout = AbortSignal.timeout(300_000);
     const result = await observe({
       ...(longTerm && {longTerm}),
@@ -769,12 +827,11 @@ export class MemoryScheduler {
       messages: before.slice(start),
       priorTurns: turnStarts(before.slice(0, start)).length,
       ...(window && {
-        reflectAboveTokens: Math.floor(
-          window *
-            (reflectDeferred
-              ? Math.max(memory.reflectAtShare, REFLECT_CEILING_SHARE)
-              : memory.reflectAtShare),
-        ),
+        ...(!reflectPaused && {
+          reflectAboveTokens: reflectDeferred
+            ? reflectCeiling(window, memory)
+            : Math.floor(window * memory.reflectAtShare),
+        }),
         reflectToTokens: Math.floor(window * memory.reflectToShare),
         continueReflecting: !reflectDeferred,
         workingSetTokens: Math.floor(window * memory.workingSetShare),
@@ -790,10 +847,19 @@ export class MemoryScheduler {
 
     const covers = start + result.count;
 
-    // A failed rewrite still leaves an observation to keep; the Reflector rests before it's asked again.
-    if (result.reflectError !== undefined)
+    // A failed or non-shrinking rewrite when over the emergency ceiling still leaves an observation
+    // to keep; the Reflector rests before it's asked again so mid-turn compaction cannot spin on an
+    // unshrinkable block.
+    const stillOverCeiling =
+      window !== undefined && result.tokens > reflectCeiling(window, memory);
+
+    if (
+      result.reflectError !== undefined ||
+      (!reflectPaused && !result.reflected && stillOverCeiling)
+    ) {
       this.reflectPausedUntil = Date.now() + REFLECT_COOLDOWN_MS;
-    else if (result.reflected) this.reflectPausedUntil = 0;
+      if (stillOverCeiling) this.ceilingPausedUntil = this.reflectPausedUntil;
+    } else if (result.reflected) this.reflectPausedUntil = 0;
 
     // Use the file hashes captured before `observe()` ran so edits made while the Observer
     // was in flight are accurately flagged by `changedFiles()` on resume.

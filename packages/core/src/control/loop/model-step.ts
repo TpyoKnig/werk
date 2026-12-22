@@ -23,12 +23,15 @@ import {
   decideModelRetry,
   FIRST_RESPONSE_TIMEOUT_MS,
   MAX_MODEL_TRIES,
+  midStreamContinuationHint,
   SLOW_WAIT_MS,
+  STREAM_STALL_TIMEOUT_MS,
 } from './model-retry.ts';
 import {createRepairToolCall} from './repair-tool-call.ts';
-import {hasSafetyLimitMarker, isSafetyFinishReason} from './safety.ts';
+import {isSafetyFinishReason} from './safety.ts';
 import type {SessionOptions} from './session-options.ts';
 import type {PendingCall} from './tool-runner.ts';
+import {ToolTextGuard} from './tool-text.ts';
 
 /**
  * Stream parts that don't mean the model just sent new output: the SDK emits them
@@ -93,16 +96,14 @@ function trackToolInputDelta(stats: ToolInputStats, delta: string): boolean {
 export interface ModelStepResult {
   calls: PendingCall[];
   answered: boolean;
-  /** Neither text nor calls came back; nothing of it was added to the history. */
+  /** No usable completion. A rejected text call may have a clean prefix in history. */
   empty: boolean;
   /** Whether the model emitted reasoning tokens before ending empty. */
   hadReasoning: boolean;
-  /** Why the model stopped, as its provider said it. */
+  /** Provider stop reason or the local reason for rejecting a step. */
   finishReason?: string;
   /** Model id reported by the provider in response metadata, when present. */
   servedModelId?: string;
-  /** Whether the visible reply started with the `Safety limit:` marker. */
-  safetyMarker?: boolean;
 }
 
 interface ModelStepState {
@@ -121,13 +122,87 @@ export interface ModelStepContext {
   request: (
     step: number,
     retryHint?: string,
+    partialAssistant?: string,
   ) => Promise<{
     params: Parameters<typeof streamText>[0];
     names: Record<string, string>;
   }>;
   currentDeferred: () => readonly ToolNamespace[];
   dropThinking: (from: number) => boolean;
+  changedFrom: (index: number) => void;
   lowerImageLimits: (err: unknown) => void;
+}
+
+/** Appends plain assistant text, merging into a trailing plain-string assistant message to avoid consecutive assistant turns. */
+function appendAssistantText(
+  messages: ModelMessage[],
+  text: string,
+  changedFrom: (index: number) => void,
+): void {
+  const last = messages.at(-1);
+
+  if (last?.role === ROLE.assistant && typeof last.content === 'string') {
+    const idx = messages.length - 1;
+    messages[idx] = {...last, content: last.content + text};
+    changedFrom(idx);
+  } else {
+    messages.push({role: ROLE.assistant, content: text});
+  }
+}
+
+/**
+ * Merges partial assistant text emitted before a mid-stream drop into the retry's `responseMessages` so the saved
+ * conversation never ends up with consecutive assistant messages (which strict providers reject on later turns).
+ * Preserves any leading signed `reasoning` blocks in array content.
+ */
+function mergeContinuationMessages(
+  priorText: string,
+  responseMessages: ModelMessage[],
+): ModelMessage[] {
+  if (!priorText) return responseMessages;
+
+  const idx = responseMessages.findIndex(m => m.role === ROLE.assistant);
+
+  if (idx === -1) {
+    return [{role: ROLE.assistant, content: priorText}, ...responseMessages];
+  }
+
+  const msg = responseMessages[idx]! as Extract<
+    ModelMessage,
+    {role: 'assistant'}
+  >;
+
+  let merged: ModelMessage;
+
+  if (typeof msg.content === 'string') {
+    merged = {...msg, content: priorText + msg.content};
+  } else if (Array.isArray(msg.content)) {
+    const parts = [...msg.content];
+    const textIdx = parts.findIndex(p => p.type === 'text');
+
+    if (textIdx !== -1) {
+      const existing = parts[textIdx] as {type: 'text'; text: string};
+      parts[textIdx] = {...existing, text: priorText + existing.text};
+    } else {
+      let insertAt = 0;
+
+      while (insertAt < parts.length && parts[insertAt]?.type === 'reasoning') {
+        insertAt++;
+      }
+
+      parts.splice(insertAt, 0, {type: 'text', text: priorText});
+    }
+
+    merged = {...msg, content: parts} as ModelMessage;
+  } else {
+    return [{role: ROLE.assistant, content: priorText}, ...responseMessages];
+  }
+
+  return [
+    ...responseMessages.slice(0, idx),
+    merged,
+    ...responseMessages.slice(idx + 1),
+  ];
 }
 
 /** One model call. Streams text to the client and returns the tool calls the model made. */
@@ -141,8 +216,14 @@ export async function runModelStep(
   retryHint?: string,
   tries = 1,
   firstStart?: number,
+  priorWritten = '',
 ): Promise<ModelStepResult> {
-  const {params, names} = await ctx.request(step, retryHint);
+  const {params, names} = await ctx.request(
+    step,
+    retryHint,
+    priorWritten.trim() ? priorWritten : undefined,
+  );
+
   const callStart = Date.now();
   const overallStart = firstStart ?? callStart;
   const subKind = subscriptionKindOf(params.model);
@@ -154,8 +235,11 @@ export async function runModelStep(
       ? Math.max(FIRST_RESPONSE_TIMEOUT_MS, 240_000)
       : FIRST_RESPONSE_TIMEOUT_MS);
 
+  const stallCapMs = ctx.opts.streamStallTimeoutMs ?? STREAM_STALL_TIMEOUT_MS;
+
   const responseAbort = new AbortController();
   let timedOutOnFirstResponse = false;
+  let timedOutOnStall = false;
   let responseTimer: ReturnType<typeof setTimeout> | undefined =
     responseCapMs > 0
       ? setTimeout(() => {
@@ -163,6 +247,8 @@ export async function runModelStep(
           responseAbort.abort();
         }, responseCapMs)
       : undefined;
+
+  let stallTimer: ReturnType<typeof setTimeout> | undefined;
 
   // Only emit an attempt-1 `waiting` status once the wait is noticeably slow, so fast turns stay quiet.
   let slowWaitTimer: ReturnType<typeof setTimeout> | undefined =
@@ -191,6 +277,24 @@ export async function runModelStep(
     if (slowWaitTimer !== undefined) {
       clearTimeout(slowWaitTimer);
       slowWaitTimer = undefined;
+    }
+  };
+
+  const clearStallTimer = () => {
+    if (stallTimer !== undefined) {
+      clearTimeout(stallTimer);
+      stallTimer = undefined;
+    }
+  };
+
+  const resetStallTimer = () => {
+    clearStallTimer();
+
+    if (stallCapMs > 0) {
+      stallTimer = setTimeout(() => {
+        timedOutOnStall = true;
+        responseAbort.abort();
+      }, stallCapMs);
     }
   };
 
@@ -232,7 +336,16 @@ export async function runModelStep(
   let degenerateToolInput = false;
   const toolInputStats = new Map<string, ToolInputStats>();
   // What the model has written so far, kept if the user stops it mid-reply.
+  const guard = new ToolTextGuard(priorWritten);
   let written = '';
+
+  const write = (text: string) => {
+    if (!text) return;
+    written += text;
+    ctx.state.writing = true;
+    ctx.emit({type: 'assistant.delta', text});
+  };
+
   let hadReasoning = false;
   // When the reply last moved, so a failed call can say whether the model ever answered.
   let lastPartAt: number | undefined;
@@ -249,6 +362,22 @@ export async function runModelStep(
       if (!SILENT_PARTS.has(part.type)) {
         lastPartAt = Date.now();
         clearResponseTimer();
+        resetStallTimer();
+      }
+
+      // Adjacent text blocks form one visible reply. Flush before a real call
+      // or the end of the step, not between arbitrary provider text blocks.
+      if (
+        part.type === 'tool-input-start' ||
+        part.type === PART.toolCall ||
+        part.type === 'finish-step'
+      ) {
+        write(guard.finish());
+
+        if (guard.leaked) {
+          responseAbort.abort();
+          break;
+        }
       }
 
       switch (part.type) {
@@ -256,9 +385,7 @@ export async function runModelStep(
           if (part.text) hadReasoning = true;
           break;
         case 'text-delta':
-          written += part.text;
-          ctx.state.writing = true;
-          ctx.emit({type: 'assistant.delta', text: part.text});
+          write(guard.push(part.text));
           break;
         // The model started writing a call. Its input can take a while (a whole canvas, say), so the client learns of
         // the call now, without input, and gets it again with its input when it runs.
@@ -283,7 +410,6 @@ export async function runModelStep(
 
           if (trackToolInputDelta(stats, part.delta)) {
             degenerateToolInput = true;
-            responseAbort.abort();
           }
 
           break;
@@ -363,63 +489,148 @@ export async function runModelStep(
           break;
       }
 
-      if (degenerateToolInput) break;
+      if (guard.leaked || degenerateToolInput) {
+        responseAbort.abort();
+        break;
+      }
     }
   } catch (err) {
     if (!signal.aborted) streamError ??= err;
   } finally {
     clearResponseTimer();
+    clearStallTimer();
   }
+
+  if (!signal.aborted && !streamError) write(guard.finish());
+  const accumulated = priorWritten + written;
 
   if (signal.aborted) {
     finishDangling(new Set(), 'Cancelled', () => 'Cancelled');
     // The user saw this text, so the model should too: continuing the turn then picks up mid-sentence.
-    if (written.trim())
-      ctx.messages.push({role: ROLE.assistant, content: written});
+    if (accumulated.trim())
+      appendAssistantText(ctx.messages, accumulated, ctx.changedFrom);
     throw new Error('aborted');
   }
 
-  if (degenerateToolInput) {
-    finishDangling(
-      new Set(),
-      'Invalid tool call',
-      () =>
-        'Aborted degenerate tool call input (excessive whitespace or size).',
+  if (guard.leaked || degenerateToolInput) {
+    // Discard the SDK messages and pending calls together. Keep only the
+    // prefix already shown, so a retry can continue from it.
+    finishDangling(new Set(), 'Invalid tool call', () =>
+      guard.leaked
+        ? 'Tool syntax in assistant text.'
+        : 'Aborted degenerate tool call input (excessive whitespace or size).',
     );
 
     ctx.budget.unmeasure();
+    const hasText = !!accumulated.trim();
+    if (hasText)
+      appendAssistantText(ctx.messages, accumulated, ctx.changedFrom);
 
-    if (!written.trim()) {
-      return {
-        calls: [],
-        answered: false,
-        empty: true,
-        hadReasoning,
-        finishReason: 'MALFORMED_FUNCTION_CALL',
-      };
-    }
-
-    ctx.messages.push({role: ROLE.assistant, content: written});
+    // A real runaway call after prose already has a usable answer. A leaked
+    // header instead means that the answer was interrupted mid-generation.
+    const retry = guard.leaked || !hasText;
+    const reason = guard.leaked ? 'TOOL_IN_TEXT' : 'MALFORMED_FUNCTION_CALL';
 
     return {
       calls: [],
       answered: false,
-      empty: false,
+      empty: retry,
       hadReasoning,
-      finishReason: 'stop',
+      finishReason: retry ? reason : 'stop',
     };
   }
 
   if (timedOutOnFirstResponse && lastPartAt === undefined) {
     streamError ??= new Error('First response timed out');
+  } else if (timedOutOnStall) {
+    streamError ??= new Error('Stream stalled mid-response');
   }
+
+  const retryStep = async (opts: {
+    delayMs: number;
+    reason?: string;
+    interruptedTool: boolean;
+  }): Promise<ModelStepResult> => {
+    const nextAttempt = tries + 1;
+
+    if (opts.interruptedTool) {
+      finishDangling(
+        new Set(),
+        'Interrupted — retrying',
+        () => 'Stream interrupted before tool call completed; retrying.',
+      );
+    }
+
+    ctx.budget.unmeasure();
+
+    if (opts.delayMs > 0) {
+      ctx.emit({
+        type: 'model.status',
+        phase: 'retrying',
+        attempt: nextAttempt,
+        maxAttempts: MAX_MODEL_TRIES,
+        ...(opts.reason && {reason: opts.reason}),
+        delayMs: opts.delayMs,
+        at: Date.now(),
+      });
+
+      try {
+        await sleepAbortable(opts.delayMs, signal);
+      } catch (err) {
+        if (signal.aborted && accumulated.trim()) {
+          appendAssistantText(ctx.messages, accumulated, ctx.changedFrom);
+        }
+
+        throw err;
+      }
+
+      if (signal.aborted) {
+        if (accumulated.trim()) {
+          appendAssistantText(ctx.messages, accumulated, ctx.changedFrom);
+        }
+
+        throw new Error('aborted');
+      }
+    }
+
+    ctx.emit({
+      type: 'model.status',
+      phase: 'waiting',
+      attempt: nextAttempt,
+      maxAttempts: MAX_MODEL_TRIES,
+      ...(opts.reason && {reason: opts.reason}),
+      at: Date.now(),
+    });
+
+    const hasText = Boolean(accumulated.trim());
+    const nextHint =
+      hasText || opts.interruptedTool
+        ? midStreamContinuationHint({
+            hasText,
+            interruptedTool: opts.interruptedTool,
+          })
+        : retryHint;
+
+    return runModelStep(
+      ctx,
+      signal,
+      usage,
+      step,
+      retried,
+      imageRetries,
+      nextHint,
+      nextAttempt,
+      overallStart,
+      accumulated,
+    );
+  };
 
   if (streamError) {
     // The prompt changed under thinking the history still held (new tools, another model, an updated system prompt).
     // Refused before anything was written, so the call is made again without it, once.
     if (
       !retried &&
-      !written &&
+      !accumulated &&
       calls.length === 0 &&
       staleThinking(streamError) &&
       ctx.dropThinking(0)
@@ -441,7 +652,7 @@ export async function runModelStep(
     // itself, and the turn ends for memory to take it in (see `runTurn`).
     if (
       imageRetries < MAX_IMAGE_RETRIES &&
-      !written &&
+      !accumulated &&
       calls.length === 0 &&
       ctx.state.lastSent.images > 0 &&
       contextOverflow(streamError)
@@ -460,73 +671,63 @@ export async function runModelStep(
       );
     }
 
-    // Transient provider failure that came back quickly before anything arrived: retry with backoff and tell the UI.
+    // Transient provider failure (before output or mid-stream) or mid-stream stall: retry with backoff and tell the UI.
     const now = Date.now();
-    const decision =
-      !timedOutOnFirstResponse &&
-      !written &&
-      calls.length === 0 &&
-      lastPartAt === undefined
-        ? decideModelRetry(streamError, {
-            tries,
-            attemptMs: now - callStart,
-            elapsedMs: now - overallStart,
-          })
-        : undefined;
+    const received = lastPartAt !== undefined || Boolean(priorWritten);
+    const decision = !timedOutOnFirstResponse
+      ? decideModelRetry(streamError, {
+          tries,
+          attemptMs: now - callStart,
+          elapsedMs: now - overallStart,
+          received,
+          stalled: timedOutOnStall,
+          backoffMs: ctx.opts.retryBackoffMs,
+        })
+      : undefined;
 
     if (decision?.retry) {
-      const nextAttempt = tries + 1;
-
-      ctx.budget.unmeasure();
-
-      if (decision.delayMs > 0) {
-        ctx.emit({
-          type: 'model.status',
-          phase: 'retrying',
-          attempt: nextAttempt,
-          maxAttempts: MAX_MODEL_TRIES,
-          ...(decision.reason && {reason: decision.reason}),
-          delayMs: decision.delayMs,
-          at: Date.now(),
-        });
-
-        await sleepAbortable(decision.delayMs, signal);
-
-        if (signal.aborted) throw new Error('aborted');
-      }
-
-      ctx.emit({
-        type: 'model.status',
-        phase: 'waiting',
-        attempt: nextAttempt,
-        maxAttempts: MAX_MODEL_TRIES,
-        ...(decision.reason && {reason: decision.reason}),
-        at: Date.now(),
+      return retryStep({
+        delayMs: decision.delayMs,
+        reason: decision.reason,
+        interruptedTool: startedIds.size > 0,
       });
-
-      return runModelStep(
-        ctx,
-        signal,
-        usage,
-        step,
-        retried,
-        imageRetries,
-        retryHint,
-        nextAttempt,
-        overallStart,
-      );
     }
 
     finishDangling(new Set(), 'Interrupted', () => errorMessage(streamError));
+
+    // Preserve partial text the user already saw so a manual Continue or next turn sees it too.
+    if (accumulated.trim()) {
+      appendAssistantText(ctx.messages, accumulated, ctx.changedFrom);
+    }
+
     throw new ModelCallError(streamError, {
       ms: now - overallStart,
-      received: lastPartAt !== undefined,
+      received,
       quietMs: now - (lastPartAt ?? callStart),
       tries,
       ...(subKind ? {subscription: true} : {}),
       ...(timedOutOnFirstResponse && lastPartAt === undefined
         ? {firstResponseTimeoutMs: responseCapMs}
         : {}),
+      ...(timedOutOnStall ? {streamStallTimeoutMs: stallCapMs} : {}),
+    });
+  }
+
+  // Some gateways (e.g. OpenRouter/Vertex) signal a mid-stream reset with `finishReason === 'error'` instead of
+  // dropping the socket. When partial output already arrived, recover using the same bounded continuation path.
+  if (
+    calls.length === 0 &&
+    finishReason?.toLowerCase() === 'error' &&
+    accumulated.trim() &&
+    tries < MAX_MODEL_TRIES
+  ) {
+    const schedule = ctx.opts.retryBackoffMs ?? [2_000, 4_000];
+    const delayMs = schedule[tries - 1] ?? schedule.at(-1) ?? 0;
+
+    return retryStep({
+      delayMs,
+      reason: 'Provider error',
+      interruptedTool: startedIds.size > 0,
     });
   }
 
@@ -543,6 +744,26 @@ export async function runModelStep(
       'Rejected tool call',
       () => 'Tool call was not completed.',
     );
+
+    // If a mid-stream retry returned nothing because the prior partial text was already complete, keep it.
+    if (priorWritten.trim()) {
+      appendAssistantText(ctx.messages, priorWritten, ctx.changedFrom);
+      if (measuredInput > 0)
+        ctx.budget.measure(
+          measuredInput + measuredOutput,
+          ctx.messages.length,
+          ctx.opts.readAttachment ? ctx.state.lastSent.images : undefined,
+        );
+
+      return {
+        calls: [],
+        answered: false,
+        empty: false,
+        hadReasoning,
+        finishReason,
+        ...(servedModelId ? {servedModelId} : {}),
+      };
+    }
 
     if (measuredInput > 0)
       ctx.budget.measure(
@@ -561,7 +782,22 @@ export async function runModelStep(
     };
   }
 
-  ctx.messages.push(...responseMessages);
+  const trailing = ctx.messages.at(-1);
+  let savedPrefix = '';
+
+  if (
+    trailing?.role === ROLE.assistant &&
+    typeof trailing.content === 'string'
+  ) {
+    savedPrefix = trailing.content;
+    ctx.messages.pop();
+    ctx.changedFrom(ctx.messages.length);
+  }
+
+  ctx.messages.push(
+    ...mergeContinuationMessages(savedPrefix + priorWritten, responseMessages),
+  );
+
   if (measuredInput > 0)
     ctx.budget.measure(
       measuredInput + measuredOutput,
@@ -607,6 +843,5 @@ export async function runModelStep(
     hadReasoning,
     finishReason,
     ...(servedModelId ? {servedModelId} : {}),
-    ...(hasSafetyLimitMarker(written) ? {safetyMarker: true} : {}),
   };
 }

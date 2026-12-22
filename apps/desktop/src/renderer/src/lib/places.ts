@@ -13,6 +13,13 @@ export interface Place {
   placement?: Placement;
 }
 
+/** Project chats have no checkout even when synced with local placement. */
+export function usesLocalCheckout(thread: ThreadSummary | undefined): boolean {
+  return (
+    !!thread && !thread.orchestratorGroupId && thread.placement !== 'cloud'
+  );
+}
+
 /** A checkout's key, e.g. for the conflicts page: its worktree, or the main checkout. */
 export const placeKey = (projectId: string, worktreeId: string | null) =>
   `${projectId}:${worktreeId ?? ''}`;
@@ -26,20 +33,36 @@ export const newThreadKey = (
   worktreeId: string | null,
   placement: Placement,
   parentId: string | null = null,
-): string =>
-  `new:${projectId}:${worktreeId ?? placement}${parentId ? `/${parentId}` : ''}`;
+  groupId?: string,
+): string => {
+  const key = `new:${projectId}:${worktreeId ?? placement}`;
+  if (parentId) return `${key}/${parentId}`;
 
-/** A new thread page's key read back: its project, its place ('local', 'cloud' or a worktree's id) and its parent. */
-export function parseNewThreadKey(
-  key: string,
-): {projectId: string; place: string; parentId: string | null} | null {
+  // Plain projects share a checkout. Leave the parent slot empty for their separate drafts.
+  return !worktreeId && groupId && groupId !== 'default'
+    ? `${key}//${groupId}`
+    : key;
+};
+
+/** A new thread page's key read back: its project, its place ('local', 'cloud' or a worktree's id) and its parent or group. */
+export function parseNewThreadKey(key: string): {
+  projectId: string;
+  place: string;
+  parentId: string | null;
+  groupId?: string;
+} | null {
   if (!key.startsWith('new:')) return null;
   const rest = key.slice('new:'.length);
   const at = rest.indexOf(':');
   if (at < 0) return null;
-  const [place = '', parentId] = rest.slice(at + 1).split('/');
+  const [place = '', parentId, groupId] = rest.slice(at + 1).split('/');
 
-  return {projectId: rest.slice(0, at), place, parentId: parentId || null};
+  return {
+    projectId: rest.slice(0, at),
+    place,
+    parentId: parentId || null,
+    groupId,
+  };
 }
 
 /** Whether two places are the same checkout. */
@@ -60,7 +83,14 @@ export function latestThreadIn(
   let latest: ThreadSummary | null = null;
 
   for (const t of threads) {
-    if (t.archivedAt || t.automationId || t.reviewOf || t.privateTo) continue;
+    if (
+      t.orchestratorGroupId ||
+      t.archivedAt ||
+      t.automationId ||
+      t.reviewOf ||
+      t.privateTo
+    )
+      continue;
     if (
       !samePlace(
         {
@@ -139,8 +169,49 @@ const lastViews = (): Record<string, string | null> => kept(VIEWS_KEY);
 /** The place each project was last in, so going back to a project lands in its checkout as it was left. */
 const lastPlaces = (): Record<string, Place> => kept(PROJECT_PLACES_KEY);
 
+/** Project chat has no checkout. Preserve the last place as a fallback if the chat is removed. */
+const orchestratorKey = (projectId: string) => 'lastOrchestrator.' + projectId;
+
+export function rememberOrchestrator(
+  projectId: string,
+  threadId: string | undefined,
+): void {
+  const key = orchestratorKey(projectId);
+  if (viewState.get(key) !== threadId) viewState.set(key, threadId);
+}
+
+async function findThread(
+  threads: readonly ThreadSummary[],
+  projectId: string,
+  last: string,
+): Promise<ThreadSummary | undefined> {
+  let thread = threads.find(t => t.id === last);
+
+  if (!thread && typeof host.listProjectThreads === 'function') {
+    try {
+      let offset = 0;
+
+      for (;;) {
+        const page = await host.listProjectThreads(projectId, {
+          limit: 1000,
+          offset,
+        });
+
+        thread = page.threads.find(t => t.id === last);
+        if (thread || !page.hasMore || page.threads.length === 0) break;
+        offset += page.threads.length;
+      }
+    } catch {
+      // Fall back to local threads if the host query fails.
+    }
+  }
+
+  return thread;
+}
+
 /** Notes what a place shows now (a thread, or null for its new thread view), so going back to it returns there. */
 export function rememberPlaceView(place: Place, threadId: string | null): void {
+  rememberOrchestrator(place.projectId, undefined);
   const key = viewKey(place);
   const views = lastViews();
   const places = lastPlaces();
@@ -169,14 +240,35 @@ export function rememberPlaceView(place: Place, threadId: string | null): void {
 export async function returnToProject(
   threads: readonly ThreadSummary[],
   projectId: string,
+  projectsOn: boolean,
 ): Promise<void> {
+  const id = projectsOn && viewState.get(orchestratorKey(projectId));
+
+  if (typeof id === 'string') {
+    const chat = await findThread(threads, projectId, id);
+
+    if (
+      chat?.projectId === projectId &&
+      chat.orchestratorGroupId &&
+      !chat.archivedAt &&
+      !chat.privateTo &&
+      !chat.automationId &&
+      !chat.reviewOf
+    ) {
+      await host.openThread(chat.id);
+
+      return;
+    }
+  }
+
   const last = lastPlaces()[projectId];
   if (last) return returnToPlace(threads, last);
 
   let latest: ThreadSummary | null = null;
 
   for (const t of threads) {
-    if (t.projectId !== projectId) continue;
+    if (t.projectId !== projectId || (!projectsOn && t.orchestratorGroupId))
+      continue;
     if (t.archivedAt || t.automationId || t.reviewOf || t.privateTo) continue;
     if (!latest || t.updatedAt > latest.updatedAt) latest = t;
   }
@@ -207,29 +299,13 @@ export async function returnToPlace(
     return;
   }
 
-  let thread = last ? threads.find(t => t.id === last) : undefined;
-
-  if (!thread && last && typeof host.listProjectThreads === 'function') {
-    try {
-      let offset = 0;
-
-      for (;;) {
-        const page = await host.listProjectThreads(place.projectId, {
-          limit: 1000,
-          offset,
-        });
-
-        thread = page.threads.find(t => t.id === last);
-        if (thread || !page.hasMore || page.threads.length === 0) break;
-        offset += page.threads.length;
-      }
-    } catch {
-      // Fall back to local threads if the host query fails.
-    }
-  }
+  const thread = last
+    ? await findThread(threads, place.projectId, last)
+    : undefined;
 
   if (
     thread &&
+    !thread.orchestratorGroupId &&
     !thread.archivedAt &&
     samePlace(
       {

@@ -248,7 +248,7 @@ function Explorer({
   const userProjects = useMemo(() => {
     const botProjectIds = new Set(bots.map(b => b.projectId));
 
-    return workspace.projects.filter(p => !botProjectIds.has(p.id));
+    return workspace.projects.filter(p => !p.botId && !botProjectIds.has(p.id));
   }, [workspace.projects, bots]);
 
   const lookup = useMemo(() => {

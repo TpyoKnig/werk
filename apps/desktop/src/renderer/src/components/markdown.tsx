@@ -73,7 +73,7 @@ const LONG_POINT = 100;
 
 /**
  * A list whose points run over a line or so gets room between them, and points opening with a bold phrase get it as
- * a line of their own, so they can be scanned by their leads. Short lists ("**Owner:** Riqwan") stay compact.
+ * a line of their own, so they can be scanned by their leads. Short lists stay compact.
  */
 function list(tag: 'ul' | 'ol', classes: string) {
   return ({

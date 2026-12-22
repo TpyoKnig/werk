@@ -15,6 +15,8 @@ files:
   - '!out/**/*.map'
   - '!**/node_modules/**/*.map'
   - resources/**
+  # The `werk` launcher ships once, as a plain file in Resources/bin (mac.extraResources).
+  - '!resources/bin/**'
   - package.json
 # The skills shipped with the app (canvas, prototype…), as plain files the agent's shell can read: Resources/skills.
 extraResources:
@@ -33,18 +35,27 @@ extraResources:
     filter: [inter-latin-wght-normal.woff2]
   - from: ../../THIRD_PARTY_NOTICES.txt
     to: THIRD_PARTY_NOTICES.txt
-# node-pty, embedded-postgres and @vscode/ripgrep must live outside app.asar.
+# node-pty, embedded-postgres, @vscode/ripgrep and sharp's native module must live outside app.asar.
 asarUnpack:
   - '**/node_modules/node-pty/**'
   - '**/node_modules/embedded-postgres/**'
   - '**/node_modules/@embedded-postgres/**'
   - '**/node_modules/@vscode/ripgrep*/**'
+  - '**/node_modules/sharp/**'
+  - '**/node_modules/@img/**'
 afterPack: scripts/after-pack.mjs
 npmRebuild: true
 # The UI is English-only; Electron's other locale packs are dead weight for the first-launch scan.
 electronLanguages: [en]
 mac:
   category: public.app-category.developer-tools
+  # `werk` in a terminal (Settings › Terminal › Shell): the agent CLI's build (apps/cli/scripts/build.mjs) in
+  # Resources/cli, and the launcher /usr/local/bin/werk links to (src/main/cli-install.ts) in Resources/bin.
+  extraResources:
+    - from: ../cli/dist
+      to: cli
+    - from: resources/bin
+      to: bin
   icon: resources/icon.png
   target:
     # Apple Silicon only: half the size of a universal build, so macOS's first-launch check of the app is faster.
@@ -61,7 +72,7 @@ mac:
   extendInfo:
     NSMicrophoneUsageDescription: n8n Werk uses your microphone for realtime voice control.
   # Notarizes when APPLE_KEYCHAIN_PROFILE (or APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD and APPLE_TEAM_ID) is set; skipped otherwise.
-  # `pnpm release:mac` does the whole signed + notarized DMG in one go.
+  # The release workflow signs and notarizes the app and DMG.
   notarize: true
 dmg:
   artifactName: n8n-Werk-${version}-mac.dmg
@@ -89,7 +100,7 @@ linux:
       to: AppRun
 appImage:
   artifactName: n8n-Werk-${version}-linux-${arch}.AppImage
-# Installed apps check this repo's latest release for updates (src/main/updater.ts); the Release workflow uploads them.
+# Both platforms embed this feed. Keep Settings in src/main/updater.ts in sync.
 publish:
   provider: github
   owner: n8n-io

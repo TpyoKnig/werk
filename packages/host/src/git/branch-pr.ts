@@ -21,15 +21,30 @@ const cache = new Map<string, {at: number; pr: Lookup}>();
 const orNull = (lookup: Lookup): Promise<BranchPr | null> =>
   lookup.then(pr => pr ?? null);
 
+/** The last answer GitHub gave per branch, kept through failed lookups so a dropped connection doesn't lose the PR. */
+const told = new Map<string, BranchPr | null>();
+
+const orLastTold = async (
+  key: string,
+  lookup: Lookup,
+): Promise<BranchPr | null> => {
+  const pr = await lookup;
+  if (pr === undefined) return told.get(key) ?? null;
+  told.set(key, pr);
+
+  return pr;
+};
+
 /**
  * The pull request opened from `branch` in the repository at `root`, the newest when there were several, as the GitHub
- * CLI finds it. Null when there is none, and whenever it can't be told: no `gh`, not signed in, not a GitHub remote.
+ * CLI finds it. Null when there is none. When it can't be told (offline, no `gh`, not signed in, not a GitHub remote),
+ * the last answer GitHub did give, else null.
  */
 export function branchPr(
   root: string,
   branch: string,
 ): Promise<BranchPr | null> {
-  return orNull(lookUpBranchPr(root, branch));
+  return orLastTold(localKey(root, branch), lookUpBranchPr(root, branch));
 }
 
 /**
@@ -75,7 +90,7 @@ export function cachedBranchPrFromGitHub(
 }
 
 const BASE_GH_FIELDS =
-  'number,title,body,url,state,isDraft,author,baseRefName,headRefOid,mergedAt,closedAt';
+  'number,title,body,url,state,isDraft,author,baseRefName,headRefOid,createdAt,mergedAt,closedAt';
 
 const FULL_GH_FIELDS = `${BASE_GH_FIELDS},reviewDecision,statusCheckRollup`;
 
@@ -129,7 +144,10 @@ export function branchPrFromGitHub(
   branch: string,
   token: string,
 ): Promise<BranchPr | null> {
-  return orNull(lookUpBranchPrFromGitHub(slug, branch, token));
+  return orLastTold(
+    gitHubKey(slug, branch),
+    lookUpBranchPrFromGitHub(slug, branch, token),
+  );
 }
 
 /** Like `branchPrFromGitHub`, but undefined when GitHub couldn't be asked, as `lookUpBranchPr` is. */
@@ -182,6 +200,7 @@ async function fetchGitHubPr(
       html_url?: unknown;
       state?: unknown;
       draft?: unknown;
+      created_at?: unknown;
       merged_at?: unknown;
       closed_at?: unknown;
       head?: {sha?: unknown};
@@ -226,6 +245,7 @@ async function fetchGitHubPr(
         state,
         ...(headSha && {headSha}),
         ...(closedAt != null && {closedAt}),
+        ...prCreatedAt(first.created_at),
         ...prBody(first.body),
       },
       failed: false,
@@ -430,6 +450,7 @@ export function parsePr(json: string): BranchPr | null {
       author?: {login?: unknown};
       baseRefName?: unknown;
       headRefOid?: unknown;
+      createdAt?: unknown;
       mergedAt?: unknown;
       closedAt?: unknown;
     };
@@ -481,11 +502,18 @@ export function parsePr(json: string): BranchPr | null {
       ...(baseRefName && {baseRefName}),
       ...(headSha && {headSha}),
       ...(closedAt != null && {closedAt}),
+      ...prCreatedAt(raw.createdAt),
       ...prBody(raw.body),
     };
   } catch {
     return null;
   }
+}
+
+function prCreatedAt(value: unknown): {createdAt?: number} {
+  const createdAt = parseTimestamp(value);
+
+  return createdAt === undefined ? {} : {createdAt};
 }
 
 /** The PR's description as a field to spread in; nothing when it has none, as GitHub gives empty or null then. */

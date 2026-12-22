@@ -326,6 +326,69 @@ export const isSignedIn = (store: AuthStore, key: string) => {
   }
 };
 
+export const savedTokens = (
+  store: AuthStore,
+  key: string,
+): OAuthTokens | undefined => loadSaved(store, key).tokens;
+
+const REVOKE_TIMEOUT_MS = 15_000;
+
+/**
+ * Revokes the user's GitHub authorization through the token broker, since GitHub wants the client secret for it.
+ * Returns whether GitHub access is gone; never throws.
+ */
+export async function revokeGithubSignIn(
+  tokenProxy: NonNullable<PresetClient['tokenProxy']>,
+  tokens: OAuthTokens,
+): Promise<boolean> {
+  try {
+    const res = await fetch(
+      tokenProxy.proxyUrl.replace(/\/token$/, '/revoke'),
+      {
+        method: 'POST',
+        body: new URLSearchParams({
+          access_token: tokens.access_token,
+          ...(tokens.refresh_token
+            ? {refresh_token: tokens.refresh_token}
+            : {}),
+        }),
+        signal: AbortSignal.timeout(REVOKE_TIMEOUT_MS),
+      },
+    );
+
+    return res.status === 204;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Revokes the user's Google authorization, which needs no client secret. Returns whether Google access is gone; never
+ * throws.
+ */
+export async function revokeGoogleSignIn(
+  tokens: OAuthTokens,
+): Promise<boolean> {
+  try {
+    const res = await fetch('https://oauth2.googleapis.com/revoke', {
+      method: 'POST',
+      // Revoking the refresh token ends its access tokens too.
+      body: new URLSearchParams({
+        token: tokens.refresh_token ?? tokens.access_token,
+      }),
+      signal: AbortSignal.timeout(REVOKE_TIMEOUT_MS),
+    });
+
+    if (res.ok) return true;
+    const body = (await res.json()) as {error?: string};
+
+    // Already expired or revoked.
+    return body.error === 'invalid_token';
+  } catch {
+    return false;
+  }
+}
+
 const normalizedUrl = (raw: string): string | undefined => {
   try {
     const u = new URL(raw);

@@ -26,16 +26,19 @@ const count = (n: number, one: string, many: string) =>
   `${n} ${n === 1 ? one : many}`;
 
 /** Whose memory an entry is in, as the Memory page names the places. */
-const placeOf = (scope: MemoryScope) =>
+const placeOf = (scope: MemoryScope, projectName?: string) =>
   scope.kind === 'user'
     ? 'Yours'
     : scope.kind === 'system'
       ? scope.name
-      : 'This workspace';
+      : scope.kind === 'group'
+        ? (projectName ?? 'This project')
+        : 'This workspace';
 
 const WHERE: Record<string, string> = {
   yours: 'Yours',
   project: 'This workspace',
+  'named-project': 'This project',
 };
 
 function Row({
@@ -241,7 +244,7 @@ function LearnedList({learned}: {learned: MemoryLearned[]}) {
           <Row
             key={l.entryId}
             text={l.text}
-            where={`${placeOf(l.scope)}${l.kind === 'updated' ? ' · updated' : ''}`}
+            where={`${placeOf(l.scope, l.projectName)}${l.kind === 'updated' ? ' · updated' : ''}`}
             inferred={l.inferred}
             note={l.current ? undefined : 'Changed since'}
           >

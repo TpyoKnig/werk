@@ -4,6 +4,7 @@ import {
   Attachment,
   ClientMsg,
   type CoreEvent,
+  MAX_ANSWER_CHARS,
   type McpCatalog,
   McpCatalogQuery,
   McpRequest,
@@ -12,6 +13,7 @@ import {
   type MemoryEntry,
   type MemoryLearned,
   type MemoryProposal,
+  type MemoryProposalView,
   MemoryQuery,
   type MemoryRevision,
   MemoryScope,
@@ -94,6 +96,7 @@ import {
 } from './imports.ts';
 import {
   AddModelInput,
+  BranchName,
   Checkout,
   CreateWorktreeInput,
   CredentialInput,
@@ -125,6 +128,12 @@ import {
 } from './inputs.ts';
 import type {invokeChannels, pushChannels} from './ipc-channels.ts';
 import {type LinkPreviewResult, LinkPreviewUrl} from './link-preview.ts';
+import {
+  DiscoveredMemoryItem,
+  MAX_DISCOVERED_ITEMS,
+  type ProjectMemoryDiscovery,
+  type ProjectMemoryDiscoveryProgress,
+} from './memory-discovery.ts';
 import {
   ModCreateGroupInput,
   type ModEventPayload,
@@ -205,6 +214,10 @@ import type {
   PullRequestChoice,
   PlaceTabs,
   LinearIssue,
+  ProjectActivity,
+  ProjectLinearView,
+  GroupLinearIssues,
+  ProjectLaunchResult,
   ProjectIssues,
   ProviderSummary,
   QueuedMessage,
@@ -301,6 +314,29 @@ export interface VoiceRealtimeConnectResult {
   sdp: string;
   model: string;
 }
+
+const GroupId = z
+  .string()
+  .trim()
+  .min(1)
+  .max(200)
+  .regex(/^[\w.-]+$/);
+
+const TaskId = z.string().trim().min(1).max(300);
+
+const GroupLinks = {
+  issueIds: z
+    .array(
+      z
+        .string()
+        .trim()
+        .max(100)
+        .regex(/^[a-z][a-z0-9]*-\d+$/i)
+        .toUpperCase(),
+    )
+    .max(100),
+  linearProjectIds: z.array(GroupId).max(20),
+};
 
 export const VoiceRealtimeSessionInput = z.object({
   provider: z.enum(['google', 'xai']),
@@ -410,6 +446,49 @@ export const invokes = {
   /** Opens the Personal project on ~/n8n Werk/Personal, creating the folder and the project when they don't exist. */
   createPersonalProject: returns()(none),
   updateProject: returns()(z.tuple([Id, ProjectInput])),
+  moveThreadToGroup: returns()(z.tuple([Id, GroupId, Id])),
+  moveWorktreesToGroup: returns()(
+    z.tuple([Id, GroupId, z.array(Id).min(1).max(1000)]),
+  ),
+  workspaceGroupImpact: returns<{
+    name: string;
+    worktrees: number;
+    threads: number;
+    hasOrchestrator: boolean;
+    /** Active entries in the project's own memory, deleted with it. */
+    memories: number;
+    links: number;
+    revision: string;
+  }>()(z.tuple([Id, GroupId])),
+  deleteWorkspaceGroup: returns()(
+    z.tuple([Id, GroupId, z.string().length(64)]),
+  ),
+  openProjectOrchestrator: returns<string>()(z.tuple([Id, GroupId])),
+  /** Archives the project's Orchestrator conversation and starts a fresh one, returning its thread id. */
+  newProjectOrchestrator: returns<string>()(z.tuple([Id, GroupId])),
+  setProjectOrchestration: returns()(
+    z.tuple([
+      Id,
+      GroupId,
+      z.object({autoReplies: z.boolean(), askBeforeStart: z.boolean()}),
+    ]),
+  ),
+  saveWorkspaceGroup: returns()(
+    z.tuple([
+      Id,
+      z.object({
+        id: GroupId,
+        name: z.string().trim().min(1).max(200),
+        description: z.string().max(10_000),
+        worktreeIds: z.array(Id).max(1000),
+        ...GroupLinks,
+        taskIds: z.array(TaskId).max(1000).optional(),
+        notes: z.string().max(100_000),
+        autoLinearStatus: z.boolean().optional(),
+      }),
+      z.enum(['create', 'edit']).optional(),
+    ]),
+  ),
   deleteProject: returns()(z.tuple([Id])),
   /** Moves a project to this position in the sidebar's list. */
   moveProject: returns()(z.tuple([Id, z.number().int().min(0)])),
@@ -417,13 +496,15 @@ export const invokes = {
    * Selects the project with a blank thread; the thread is created when its first message is sent. With a worktree id
    * the thread will work there, else in Local. With `cloud` placement it runs in its own cloud sandbox instead. With a
    * parent thread's id it's a sub-thread of that thread: it works where the parent does and starts linked to it.
+   * Without a worktree or parent, the fifth argument selects its named project.
    */
   newThread: returns()(
     z.tuple([
       Id,
       Id.nullable().optional(),
-      Placement.optional(),
+      Placement.nullable().optional(),
       Id.nullable().optional(),
+      GroupId.optional(),
     ]),
   ),
   /** Creates an empty thread in a checkout so code review (guide, comments, agent review) has a place to live. */
@@ -680,7 +761,7 @@ export const invokes = {
   /** getFileDiff for many files in one call, in the same order; a file that fails gets its error instead. */
   getFileDiffs: returns<(FileDiff | {error: string})[]>()(
     z.tuple([
-      Id,
+      Checkout,
       z.array(z.string().min(1).max(4096)).max(10_000),
       DiffScopeInput.optional(),
     ]),
@@ -736,18 +817,27 @@ export const invokes = {
   ),
   /**
    * The thread's branch in its first repository, with its latest commits; null outside git and for cloud threads. With
-   * `base`, the ahead/behind counts and commit refs compare against it instead of the repository's default branch.
+   * `base`, the ahead/behind counts and commit refs compare against it instead of the repository's default branch. Without
+   * `base`, `prTarget` (the branch the open pull request goes into, which the caller already knows) is used when the
+   * checkout has it, ahead of the branch it was cut from.
    */
   getBranchLog: returns<BranchLog | null>()(
-    z.tuple([Checkout, z.string().max(300).optional()]),
+    z.tuple([
+      Checkout,
+      // A remote host receives an absent `base` before a `prTarget` as null: JSON has no undefined.
+      z.string().max(300).nullish(),
+      z.string().max(300).nullish(),
+    ]),
   ),
   /**
    * The pull request opened from the thread's branch, found with the GitHub CLI; null when there is none, on the default
    * branch, without `gh` or its sign-in, and for cloud threads.
    */
-  getBranchPr: returns<BranchPr | null>()(z.tuple([Id])),
+  getBranchPr: returns<BranchPr | null>()(z.tuple([Checkout])),
   /** Posts a GitHub pull request review (summary + inline comments) using `gh`. */
-  postPrReview: returns<PostPrReviewResult>()(z.tuple([Id, PostPrReviewInput])),
+  postPrReview: returns<PostPrReviewResult>()(
+    z.tuple([Checkout, PostPrReviewInput]),
+  ),
   /**
    * The files in the real git index of the thread's folders, across their repositories. `paths` are the thread's changed
    * files, so staged ones come back named as the thread names them. Empty for cloud threads.
@@ -797,6 +887,87 @@ export const invokes = {
    */
   setThreadIssue: returns()(
     z.tuple([Id, z.string().trim().min(1).max(2000).nullable()]),
+  ),
+  /** Read ticket status and dependencies without a model call. */
+  projectTicketPlan: returns<ProjectLinearView>()(
+    z.tuple([Id, GroupId, z.enum(['refresh', 'cached']).optional()]),
+  ),
+  validateProjectTicket: returns<LinearIssue>()(z.tuple([Id, GroupId, Id])),
+  /** Return cached results and waiting cards. Backfill recent unread turns and the optional resume thread. */
+  projectCatchUp: returns<ProjectActivity[]>()(
+    z.tuple([Id, GroupId, Id.optional()]),
+  ),
+  /**
+   * Reviews a named project's existing threads for what its memory should hold, on the memory model, and returns
+   * candidates without saving any. Only when the user asks. One review per project at a time: a second one stops
+   * the first, which then returns `cancelled`.
+   */
+  discoverProjectMemory: returns<ProjectMemoryDiscovery>()(
+    z.tuple([Id, GroupId]),
+  ),
+  /** Stops a running review of the project's threads, if there is one. */
+  cancelProjectDiscovery: returns()(z.tuple([Id, GroupId])),
+  /**
+   * Keeps the candidates the user picked in the project's memory, each with the thread it came from as its source.
+   * Skips what the memory already has and what came from a thread no longer in the project.
+   */
+  saveDiscoveredMemory: returns<{saved: number; skipped: number}>()(
+    z.tuple([
+      Id,
+      GroupId,
+      z.array(DiscoveredMemoryItem).min(1).max(MAX_DISCOVERED_ITEMS),
+    ]),
+  ),
+  /** Notes the candidates the user left out as dismissed, so a later review doesn't bring them back. */
+  dismissDiscoveredMemory: returns<{dismissed: number}>()(
+    z.tuple([
+      Id,
+      GroupId,
+      z.array(DiscoveredMemoryItem).min(1).max(MAX_DISCOVERED_ITEMS),
+    ]),
+  ),
+  replyProjectQuestions: returns<{threadId: string; error?: string}[]>()(
+    z.tuple([
+      Id,
+      GroupId,
+      z
+        .array(z.strictObject({threadId: Id, requestId: Id}))
+        .min(1)
+        .max(1000),
+      z.string().trim().min(1).max(MAX_ANSWER_CHARS),
+    ]),
+  ),
+  startProjectTask: returns<string>()(
+    z.tuple([
+      Id,
+      GroupId,
+      TaskId.or(z.strictObject({issueId: Id})),
+      BranchName.nullable(),
+      z.string().min(1).max(1000),
+    ]),
+  ),
+  launchProjectTickets: returns<ProjectLaunchResult[]>()(
+    z.tuple([
+      Id,
+      GroupId,
+      z
+        .array(
+          z.strictObject({
+            issueId: Id,
+            branch: z.string().min(1).max(200),
+            revision: z.string().min(1).max(200),
+          }),
+        )
+        .min(1)
+        .max(5),
+    ]),
+  ),
+  /** With a query (even empty), search Linear. Otherwise resolve linked issues and projects. */
+  groupLinearIssues: returns<GroupLinearIssues>()(
+    z.tuple([
+      Id,
+      z.object({query: z.string().trim().max(200), ...GroupLinks}).partial(),
+    ]),
   ),
   /** Assigned and recent Linear issues for the link picker, optionally filtered by a search query. */
   listRecentIssues: returns<LinearIssue[]>()(
@@ -931,6 +1102,8 @@ export const invokes = {
   mcp: returns<McpView>()(z.tuple([McpRequest])),
   /** Known servers to add; answers at once, and `mcpChanged` follows when registry results or logos arrive. */
   mcpCatalog: returns<McpCatalog>()(z.tuple([McpCatalogQuery])),
+  /** Claims a pending `werk://mcp/install` deep-link prefill held by main, if any. */
+  takePendingMcpInstall: returns<McpInstallRequest | null>()(none),
   /** The skills found on disk for a project, or the global ones without `projectId`. Read-only. */
   skills: returns<SkillsView>()(z.tuple([SkillsQuery])),
   openSkill: returns()(z.tuple([SkillOpen])),
@@ -954,6 +1127,13 @@ export const invokes = {
   /** Shows the themes folder in Finder, making it with an example theme the first time. */
   openThemes: returns()(none),
   /**
+   * The user's keys for Vim-style navigation, read from `~/.config/loop/keymap.json`, which is data and never run.
+   * Read-only: with no file there are no keys of the user's, and none is made. Asked for while the navigation is on.
+   */
+  keymap: returns<UserKeymap>()(none),
+  /** Opens `keymap.json` in the user's editor, made first when it isn't there, with its schema beside it. */
+  openKeymap: returns()(none),
+  /**
    * What other coding agents on this computer (Claude Code, Codex, Cursor, opencode) have set up that n8n Werk doesn't
    * have yet: MCP servers, project folders and skills. Reads their files; changes nothing.
    */
@@ -968,6 +1148,11 @@ export const invokes = {
   memoryProposals: returns<MemoryProposal[]>()(
     z.tuple([z.array(MemoryScope).max(10).optional()]),
   ),
+  /**
+   * One proposal as its card in a thread shows it, whatever its state: pending, approved, rejected or expired, and
+   * whether it can still be approved. Null once the store no longer holds it (too old, or its project was deleted).
+   */
+  memoryProposal: returns<MemoryProposalView | null>()(z.tuple([Id])),
   /** Approves a proposal, as proposed or as the user changed it; returns the entry, or null when it removed one. */
   memoryApprove: returns<MemoryEntry | null>()(
     z.tuple([Id, MemoryChange.optional()]),
@@ -1015,14 +1200,16 @@ export const invokes = {
   /**
    * Tidies a project's, the user's and the shared memories: files entries under topics, notes when each applies,
    * merges duplicates and marks what the code no longer has (`tidied` changes, made directly and undoable), then
-   * checks what's left against today's rules; what fails waits in the inbox as proposals.
+   * checks what's left against today's rules; what fails waits in the inbox as proposals. The workspace's named
+   * projects' memories are tidied too. With a named project's id, only that project's memory is tidied (a flat
+   * list: no topics), and `checked` is how many entries it has.
    */
   memoryCleanup: returns<{
     checked: number;
     proposed: number;
     skipped: number;
     tidied: number;
-  }>()(z.tuple([Id])),
+  }>()(z.tuple([Id, Id.optional()])),
   /**
    * Where a path the agent mentioned is in the open project, or null when it isn't an existing file there. `dir` is set
    * when it's a folder (local projects only).
@@ -1231,7 +1418,11 @@ export const invokes = {
   browserClose: returns()(z.tuple([BrowserId])),
   /** Loads an address or search terms in a browser tab. */
   browserNavigate: returns<BrowserTab>()(
-    z.tuple([BrowserId, z.string().trim().min(1).max(8192)]),
+    z.tuple([
+      BrowserId,
+      z.string().trim().min(1).max(8192),
+      z.object({loopbackOnly: z.boolean().optional()}).optional(),
+    ]),
   ),
   browserGo: returns<BrowserTab>()(
     z.tuple([BrowserId, z.enum(['back', 'forward', 'reload', 'stop'])]),
@@ -1297,6 +1488,18 @@ export const invokes = {
   fullDiskAccessStatus: returns<boolean>()(none),
   /** macOS only: opens System Settings to Privacy & Security > Full Disk Access. */
   openFullDiskAccessSettings: returns()(none),
+  /** macOS only: whether `werk` is on PATH as a link to this app's agent CLI (`CliInstallStatus`). */
+  cliInstallStatus: returns<CliInstallStatus>()(none),
+  /** macOS only: links `werk` on PATH to this app's agent CLI, asking for an admin password when needed. Replaces another `werk` there only with `true`. */
+  installCli: returns<CliInstallStatus>()(z.tuple([z.boolean()])),
+  /** macOS only: removes `werk` from PATH when it's this app's link; anything else there stays. */
+  uninstallCli: returns<CliInstallStatus>()(none),
+  /** The worktrees with work that a factory reset would delete. */
+  factoryResetWorktrees: returns<FactoryResetWorktree[]>()(none),
+  /** Deletes all of the app's data on this computer and restarts it. */
+  factoryReset: returns()(none),
+  /** Whether this launch follows a factory reset, so setup shows even with an API key in the environment; true once. */
+  takeFactoryReset: returns<boolean>()(none),
   /** When this computer is kept from sleeping, and whether it is right now. */
   keepAwake: returns<KeepAwakeState>()(none),
   /** Chooses when this computer is kept from sleeping (and whether to keep the screen on); saved on this computer only. */
@@ -1509,6 +1712,8 @@ export const invokes = {
   modsList: returns<ModsView>()(none),
   /** Rescans mod folders on disk and returns the updated mods view. */
   modsRefresh: returns<ModsView>()(none),
+  /** Re-reads a broken mod from disk and starts it again. */
+  modsRetry: returns<ModsView>()(z.tuple([ModId])),
   /** Turns a mod on or off. */
   modsSetEnabled: returns<ModsView>()(z.tuple([ModSetEnabledInput])),
   /** Approves a workspace mod (and optionally enables it). */
@@ -1561,6 +1766,11 @@ export interface Pushes {
   sessionChanged: SessionInfo;
   /** A change since the last push, or the whole workspace (see workspace-delta.ts); transports apply it. */
   workspaceChanged: WorkspaceUpdate;
+  /** The latest turn has a cached outcome. Refresh an open project drawer. */
+  projectCatchUpChanged: {threadId: string};
+  projectLinearChanged: {projectId: string; groupId: string};
+  /** How far a review of a project's threads for its memory is. */
+  projectMemoryDiscoveryProgress: ProjectMemoryDiscoveryProgress;
   /** A thread's queued messages changed. */
   queueChanged: {
     threadId: string;
@@ -1655,6 +1865,8 @@ export interface Pushes {
   keepAwakeChanged: KeepAwakeState;
   /** A theme in the themes folder was added, edited or removed; theme lists should fetch again. */
   themesChanged: null;
+  /** The user's `keymap.json` was saved, made or removed; the keys should be fetched again. */
+  keymapChanged: null;
   /** Desktop cloud account state changed (signed in, signed out, uploading, error). */
   accountChanged: AccountStatus;
   /** A project's scripts, hooks, or running script output changed; Scripts panels for it should refresh. */
@@ -1663,10 +1875,36 @@ export interface Pushes {
   todosChanged: null;
   /** Main has an Open in Loop link waiting. The signed URL never reaches the page. */
   threadImportRequested: null;
+  /** Main has a `werk://mcp/install` deep link waiting for the MCP settings dialog. */
+  mcpInstallRequested: null;
   /** The global voice-control shortcut was pressed; the page toggles or starts voice control. */
   voiceToggle: null;
   /** Electron's fallback context-menu event, rendered in the app's own menu style. */
   contextMenu: ContextMenuRequest;
+}
+
+/**
+ * A change the user's `keymap.json` makes, in the order it applies: keys given to a command, or taken away from one
+ * command (from every command when none is named). The host doesn't check the commands; the window does.
+ */
+export type KeymapOp =
+  | {op: 'map'; keys: string; command: string}
+  | {op: 'unmap'; keys: string; command?: string};
+
+/** What the user's `keymap.json` asks for. */
+export interface UserKeymap {
+  /** Where the file is, or would be. */
+  path: string;
+  /** Empty when there's no file, and when anything in it is wrong: half a keymap is never the one in use. */
+  ops: KeymapOp[];
+  /** Why the file couldn't be read, with where in it when that's known. */
+  error?: string;
+}
+
+/** Prefill payload from a `werk://mcp/install` (or legacy `loop://mcp/install`) deep link. */
+export interface McpInstallRequest {
+  name: string;
+  url: string;
 }
 
 /** A theme the user added: its folder's name and its `theme.css`, applied over the n8n theme's tokens. */
@@ -1720,6 +1958,13 @@ export interface UpdateState {
 }
 
 /** When the desktop app keeps this computer from sleeping (`KeepAwakeMode`), and whether it's doing so now. */
+export interface FactoryResetWorktree {
+  /** Its repository and branch, e.g. "relay/retry-webhooks". */
+  name: string;
+  /** Files with uncommitted changes; null when git couldn't say. */
+  files: number | null;
+}
+
 export interface KeepAwakeState {
   mode: KeepAwakeMode;
   /** Also keep the screen from turning off and locking while awake. */
@@ -1727,6 +1972,20 @@ export interface KeepAwakeState {
   /** Kept awake right now: the mode is `always`, or it's `agents` and an agent is working. */
   active: boolean;
 }
+
+/**
+ * Whether `werk` is on PATH as this app's agent CLI: `installed` is a link at `path` to this app's launcher,
+ * `other` is anything else there (`target` when it's a link), and `unavailable` says why this app can't install it.
+ */
+export type CliInstallStatus =
+  | {
+      state: 'unavailable';
+      reason: 'not-mac' | 'not-packaged' | 'not-in-applications';
+    }
+  | {state: 'missing'; path: string}
+  /** `shadowedBy`: another `werk` earlier on the login shell's PATH, which a new terminal runs instead. */
+  | {state: 'installed'; path: string; shadowedBy?: string}
+  | {state: 'other'; path: string; target?: string};
 
 /** A published release of the app and its notes (Markdown). */
 export interface ReleaseInfo {
@@ -1736,6 +1995,10 @@ export interface ReleaseInfo {
 
 /** A built-in browser tab: it belongs to one thread, like an artifact. */
 export interface BrowserTab extends BrowserState {
+  /** Set on a failed browserNavigate response, not on subsequent tab snapshots. */
+  loadFailed?: boolean;
+  /** Set on a browserNavigate response whose own redirect chain landed on the current URL. */
+  redirected?: boolean;
   /** Starts with `browser:`, so it never clashes with other tab ids. */
   id: string;
   threadId: string;

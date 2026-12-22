@@ -1,14 +1,22 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
+import type {LanguageModelV4StreamPart} from '@ai-sdk/provider';
 import type {CoreEvent} from '@n8n-werk/protocol';
 import {APICallError, simulateReadableStream} from 'ai';
 import {MockLanguageModelV4} from 'ai/test';
+import {z} from 'zod';
 
+import {
+  defineTool,
+  ok,
+  toolFromDef,
+} from '../../src/control/capabilities/tools/define-tool.ts';
 import {
   decideModelRetry,
   FAST_FAILURE_MS,
   MAX_MODEL_TRIES,
+  MAX_STALL_RETRIES,
   shortRetryReason,
 } from '../../src/control/loop/model-retry.ts';
 import {Session} from '../../src/index.ts';
@@ -279,6 +287,7 @@ test('Session preserves quietMs when SDK flushes reasoning-end right before a st
     const session = new Session({
       model,
       sandbox,
+      retryBackoffMs: [0, 0],
       onEvent: e => events.push(e),
     });
 
@@ -291,4 +300,525 @@ test('Session preserves quietMs when SDK flushes reasoning-end right before a st
   } finally {
     Date.now = realNow;
   }
+});
+
+const TEST_USAGE = {
+  inputTokens: {total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0},
+  outputTokens: {total: 5, text: 5, reasoning: 0},
+};
+
+function stopFinish(): LanguageModelV4StreamPart {
+  return {
+    type: 'finish',
+    finishReason: {unified: 'stop', raw: undefined},
+    usage: TEST_USAGE,
+  };
+}
+
+function socketResetError(): Error {
+  return Object.assign(new Error('terminated'), {code: 'ECONNRESET'});
+}
+
+test('decideModelRetry handles mid-stream socket errors, bypasses fast-failure cap once received, and caps stall retries', () => {
+  const sockErr = socketResetError();
+
+  // Mid-stream socket reset after 45s (> FAST_FAILURE_MS) still retries.
+  assert.deepEqual(
+    decideModelRetry(sockErr, {
+      tries: 1,
+      attemptMs: 45_000,
+      elapsedMs: 45_000,
+      received: true,
+    }),
+    {retry: true, delayMs: 2_000, reason: 'Connection reset'},
+  );
+
+  // Headers timeout is not retried.
+  const headersTimeout = Object.assign(new Error('Headers Timeout Error'), {
+    code: 'UND_ERR_HEADERS_TIMEOUT',
+  });
+
+  assert.deepEqual(
+    decideModelRetry(headersTimeout, {
+      tries: 1,
+      attemptMs: 500,
+      elapsedMs: 500,
+    }),
+    {retry: false, delayMs: 0},
+  );
+
+  // Mid-stream stall retries once (MAX_STALL_RETRIES) and stops after.
+  assert.deepEqual(
+    decideModelRetry(new Error('Stream stalled mid-response'), {
+      tries: 1,
+      attemptMs: 120_000,
+      elapsedMs: 120_000,
+      received: true,
+      stalled: true,
+    }),
+    {retry: true, delayMs: 2_000, reason: 'Stream stalled'},
+  );
+
+  assert.deepEqual(
+    decideModelRetry(new Error('Stream stalled mid-response'), {
+      tries: MAX_STALL_RETRIES + 1,
+      attemptMs: 120_000,
+      elapsedMs: 240_000,
+      received: true,
+      stalled: true,
+    }),
+    {retry: false, delayMs: 0},
+  );
+});
+
+test('Session recovers from mid-stream drop during reasoning-only without adding partial assistant text', async () => {
+  const {sandbox} = tempSandbox();
+  let calls = 0;
+  const seenPrompts: unknown[] = [];
+
+  const model = new MockLanguageModelV4({
+    doStream: async opts => {
+      calls++;
+      seenPrompts.push(opts.prompt);
+
+      if (calls === 1) {
+        return {
+          stream: simulateReadableStream<LanguageModelV4StreamPart>({
+            chunks: [
+              {type: 'reasoning-start', id: 'r1'},
+              {type: 'reasoning-delta', id: 'r1', delta: 'thinking hard...'},
+              {type: 'error', error: socketResetError()},
+            ],
+          }),
+        };
+      }
+
+      return {
+        stream: simulateReadableStream<LanguageModelV4StreamPart>({
+          chunks: [
+            {type: 'text-start', id: 't1'},
+            {type: 'text-delta', id: 't1', delta: 'All good!'},
+            {type: 'text-end', id: 't1'},
+            stopFinish(),
+          ],
+        }),
+      };
+    },
+  });
+
+  const events: CoreEvent[] = [];
+  const session = new Session({
+    model,
+    sandbox,
+    retryBackoffMs: [0, 0],
+    onEvent: e => events.push(e),
+  });
+
+  const result = await session.run('hello');
+  assert.equal(result.status, 'completed');
+  assert.equal(result.text, 'All good!');
+  assert.equal(calls, 2);
+
+  // Retry prompt should not include any partial assistant message since only hidden reasoning arrived.
+  const retryPrompt = seenPrompts[1] as Array<{role: string}>;
+  assert.equal(retryPrompt.filter(m => m.role === 'assistant').length, 0);
+});
+
+test('Session recovers from mid-stream drop after partial text and merges into one assistant message', async () => {
+  const {sandbox} = tempSandbox();
+  let calls = 0;
+  const seenPrompts: unknown[] = [];
+
+  const model = new MockLanguageModelV4({
+    doStream: async opts => {
+      calls++;
+      seenPrompts.push(opts.prompt);
+
+      if (calls === 1) {
+        return {
+          stream: simulateReadableStream<LanguageModelV4StreamPart>({
+            chunks: [
+              {type: 'text-start', id: 't1'},
+              {type: 'text-delta', id: 't1', delta: 'Part one, '},
+              {type: 'error', error: socketResetError()},
+            ],
+          }),
+        };
+      }
+
+      return {
+        stream: simulateReadableStream<LanguageModelV4StreamPart>({
+          chunks: [
+            {type: 'text-start', id: 't2'},
+            {type: 'text-delta', id: 't2', delta: 'part two.'},
+            {type: 'text-end', id: 't2'},
+            stopFinish(),
+          ],
+        }),
+      };
+    },
+  });
+
+  const events: CoreEvent[] = [];
+  const session = new Session({
+    model,
+    sandbox,
+    retryBackoffMs: [0, 0],
+    onEvent: e => events.push(e),
+  });
+
+  const result = await session.run('explain');
+  assert.equal(result.status, 'completed');
+  assert.equal(result.text, 'Part one, part two.');
+  assert.equal(calls, 2);
+
+  // Retry prompt includes the partial assistant text followed by a continuation reminder.
+  const retryPrompt = seenPrompts[1] as Array<{role: string; content: unknown}>;
+  const assistantMsgs = retryPrompt.filter(m => m.role === 'assistant');
+  assert.equal(assistantMsgs.length, 1);
+
+  // Saved history must have a single merged assistant message (no consecutive assistant messages).
+  const savedAssistant = session.history.filter(m => m.role === 'assistant');
+  assert.equal(savedAssistant.length, 1);
+  const content = savedAssistant[0]!.content;
+  const text =
+    typeof content === 'string'
+      ? content
+      : Array.isArray(content)
+        ? content
+            .filter((p): p is {type: 'text'; text: string} => p.type === 'text')
+            .map(p => p.text)
+            .join('')
+        : '';
+
+  assert.equal(text, 'Part one, part two.');
+});
+
+test('Session recovers from mid-stream drop during tool-call streaming without executing the tool twice', async () => {
+  const {sandbox} = tempSandbox();
+  let calls = 0;
+  let toolRuns = 0;
+
+  const pingTool = toolFromDef(
+    defineTool({
+      description: 'ping',
+      schema: z.object({value: z.string()}),
+      async run({value}) {
+        toolRuns++;
+
+        return ok(`pong:${value}`, `pong:${value}`);
+      },
+    }),
+  );
+
+  const model = new MockLanguageModelV4({
+    doStream: async () => {
+      calls++;
+
+      if (calls === 1) {
+        return {
+          stream: simulateReadableStream<LanguageModelV4StreamPart>({
+            chunks: [
+              {type: 'text-start', id: 't1'},
+              {type: 'text-delta', id: 't1', delta: 'Running ping. '},
+              {type: 'tool-input-start', id: 'c1', toolName: 'ping'},
+              {type: 'tool-input-delta', id: 'c1', delta: '{"val'},
+              {type: 'error', error: socketResetError()},
+            ],
+          }),
+        };
+      }
+
+      if (calls === 2) {
+        return {
+          stream: simulateReadableStream<LanguageModelV4StreamPart>({
+            chunks: [
+              {type: 'tool-input-start', id: 'c2', toolName: 'ping'},
+              {type: 'tool-input-delta', id: 'c2', delta: '{"value":"ok"}'},
+              {type: 'tool-input-end', id: 'c2'},
+              {
+                type: 'tool-call',
+                toolCallId: 'c2',
+                toolName: 'ping',
+                input: '{"value":"ok"}',
+              },
+              {
+                type: 'finish',
+                finishReason: {unified: 'tool-calls', raw: undefined},
+                usage: TEST_USAGE,
+              },
+            ],
+          }),
+        };
+      }
+
+      return {
+        stream: simulateReadableStream<LanguageModelV4StreamPart>({
+          chunks: [
+            {type: 'text-start', id: 't3'},
+            {type: 'text-delta', id: 't3', delta: 'Done.'},
+            {type: 'text-end', id: 't3'},
+            stopFinish(),
+          ],
+        }),
+      };
+    },
+  });
+
+  const events: CoreEvent[] = [];
+  const session = new Session({
+    model,
+    sandbox,
+    tools: {ping: pingTool},
+    policy: 'auto',
+    retryBackoffMs: [0, 0],
+    onEvent: e => events.push(e),
+  });
+
+  const result = await session.run('run ping');
+  assert.equal(result.status, 'completed');
+  assert.equal(toolRuns, 1);
+
+  // Dangling tool.started c1 must have a matching tool.finished(ok: false).
+  const c1Finished = events.find(
+    e => e.type === 'tool.finished' && e.callId === 'c1',
+  );
+
+  assert.ok(c1Finished && c1Finished.type === 'tool.finished');
+  assert.equal(c1Finished.ok, false);
+});
+
+test('Session preserves completed tool results when step 2 drops mid-reply and does not rerun step 1 tool', async () => {
+  const {sandbox} = tempSandbox();
+  let calls = 0;
+  let toolRuns = 0;
+
+  const sideEffectTool = toolFromDef(
+    defineTool({
+      description: 'mutate',
+      schema: z.object({id: z.string()}),
+      async run({id}) {
+        toolRuns++;
+
+        return ok(`mutated:${id}`, `mutated:${id}`);
+      },
+    }),
+  );
+
+  const model = new MockLanguageModelV4({
+    doStream: async () => {
+      calls++;
+
+      if (calls === 1) {
+        return {
+          stream: simulateReadableStream<LanguageModelV4StreamPart>({
+            chunks: [
+              {type: 'tool-input-start', id: 'c1', toolName: 'mutate'},
+              {type: 'tool-input-delta', id: 'c1', delta: '{"id":"42"}'},
+              {type: 'tool-input-end', id: 'c1'},
+              {
+                type: 'tool-call',
+                toolCallId: 'c1',
+                toolName: 'mutate',
+                input: '{"id":"42"}',
+              },
+              {
+                type: 'finish',
+                finishReason: {unified: 'tool-calls', raw: undefined},
+                usage: TEST_USAGE,
+              },
+            ],
+          }),
+        };
+      }
+
+      if (calls === 2) {
+        return {
+          stream: simulateReadableStream<LanguageModelV4StreamPart>({
+            chunks: [
+              {type: 'text-start', id: 't1'},
+              {type: 'text-delta', id: 't1', delta: 'Updated '},
+              {type: 'error', error: socketResetError()},
+            ],
+          }),
+        };
+      }
+
+      return {
+        stream: simulateReadableStream<LanguageModelV4StreamPart>({
+          chunks: [
+            {type: 'text-start', id: 't2'},
+            {type: 'text-delta', id: 't2', delta: 'item 42.'},
+            {type: 'text-end', id: 't2'},
+            stopFinish(),
+          ],
+        }),
+      };
+    },
+  });
+
+  const session = new Session({
+    model,
+    sandbox,
+    tools: {mutate: sideEffectTool},
+    policy: 'auto',
+    retryBackoffMs: [0, 0],
+    onEvent: () => {},
+  });
+
+  const result = await session.run('mutate 42');
+  assert.equal(result.status, 'completed');
+  assert.equal(result.text, 'Updated item 42.');
+  assert.equal(toolRuns, 1);
+  assert.equal(calls, 3);
+});
+
+test('Session recovers from non-throwing finishReason error mid-reply', async () => {
+  const {sandbox} = tempSandbox();
+  let calls = 0;
+
+  const model = new MockLanguageModelV4({
+    doStream: async () => {
+      calls++;
+
+      if (calls === 1) {
+        return {
+          stream: simulateReadableStream<LanguageModelV4StreamPart>({
+            chunks: [
+              {type: 'text-start', id: 't1'},
+              {type: 'text-delta', id: 't1', delta: 'Hello '},
+              {type: 'text-end', id: 't1'},
+              {
+                type: 'finish',
+                finishReason: {unified: 'error', raw: 'error'},
+                usage: TEST_USAGE,
+              },
+            ],
+          }),
+        };
+      }
+
+      return {
+        stream: simulateReadableStream<LanguageModelV4StreamPart>({
+          chunks: [
+            {type: 'text-start', id: 't2'},
+            {type: 'text-delta', id: 't2', delta: 'world!'},
+            {type: 'text-end', id: 't2'},
+            stopFinish(),
+          ],
+        }),
+      };
+    },
+  });
+
+  const session = new Session({
+    model,
+    sandbox,
+    retryBackoffMs: [0, 0],
+    onEvent: () => {},
+  });
+
+  const result = await session.run('greet');
+  assert.equal(result.status, 'completed');
+  assert.equal(result.text, 'Hello world!');
+  assert.equal(calls, 2);
+});
+
+test('Session aborts a mid-stream stall, retries once, and recovers', async () => {
+  const {sandbox} = tempSandbox();
+  let calls = 0;
+
+  const model = new MockLanguageModelV4({
+    doStream: async ({abortSignal}) => {
+      calls++;
+
+      if (calls === 1) {
+        let sent = false;
+
+        return {
+          stream: new ReadableStream<LanguageModelV4StreamPart>({
+            pull(controller) {
+              if (!sent) {
+                sent = true;
+                controller.enqueue({type: 'text-start', id: 't1'});
+                controller.enqueue({
+                  type: 'text-delta',
+                  id: 't1',
+                  delta: 'Before stall, ',
+                });
+
+                return;
+              }
+
+              return new Promise((_resolve, reject) => {
+                abortSignal?.addEventListener('abort', () => {
+                  reject(abortSignal.reason ?? new Error('aborted'));
+                });
+              });
+            },
+          }),
+        };
+      }
+
+      return {
+        stream: simulateReadableStream<LanguageModelV4StreamPart>({
+          chunks: [
+            {type: 'text-start', id: 't2'},
+            {type: 'text-delta', id: 't2', delta: 'after stall.'},
+            {type: 'text-end', id: 't2'},
+            stopFinish(),
+          ],
+        }),
+      };
+    },
+  });
+
+  const session = new Session({
+    model,
+    sandbox,
+    streamStallTimeoutMs: 50,
+    retryBackoffMs: [0, 0],
+    onEvent: () => {},
+  });
+
+  const result = await session.run('stream');
+  assert.equal(result.status, 'completed');
+  assert.equal(result.text, 'Before stall, after stall.');
+  assert.equal(calls, 2);
+});
+
+test('Session bounds repeated mid-stream drops to MAX_MODEL_TRIES and preserves partial text in history', async () => {
+  const {sandbox} = tempSandbox();
+  let calls = 0;
+
+  const model = new MockLanguageModelV4({
+    doStream: async () => {
+      calls++;
+
+      return {
+        stream: simulateReadableStream<LanguageModelV4StreamPart>({
+          chunks: [
+            {type: 'text-start', id: `t${calls}`},
+            {type: 'text-delta', id: `t${calls}`, delta: `chunk${calls} `},
+            {type: 'error', error: socketResetError()},
+          ],
+        }),
+      };
+    },
+  });
+
+  const session = new Session({
+    model,
+    sandbox,
+    retryBackoffMs: [0, 0],
+    onEvent: () => {},
+  });
+
+  const result = await session.run('keep dropping');
+  assert.equal(result.status, 'failed');
+  assert.equal(calls, MAX_MODEL_TRIES);
+
+  const savedAssistant = session.history.filter(m => m.role === 'assistant');
+  assert.equal(savedAssistant.length, 1);
+  assert.equal(savedAssistant[0]!.content, 'chunk1 chunk2 chunk3 ');
 });

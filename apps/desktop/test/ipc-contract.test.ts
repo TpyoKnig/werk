@@ -121,6 +121,22 @@ test('MCP requests are validated before they reach config files', () => {
   );
 
   assert.throws(() => parse('mcp', {type: 'mcp.trust'}));
+
+  const draft = {
+    type: 'mcp.list',
+    projectId: 'draft',
+    projectDirs: ['/new-workspace'],
+  };
+
+  assert.deepEqual(parse('mcp', draft), [draft]);
+  assert.throws(
+    () =>
+      parse('mcp', {
+        ...draft,
+        projectDirs: ['relative'],
+      }),
+    /absolute path/,
+  );
 });
 
 test('catalog lookups take an optional query or id', () => {

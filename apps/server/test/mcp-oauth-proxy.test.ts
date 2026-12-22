@@ -23,7 +23,7 @@ async function startProxy(
 ): Promise<string> {
   const proxy = createMcpOAuthProxy(opts);
   const server = createServer((req, res) => {
-    const match = /^\/oauth\/mcp\/([a-z0-9_-]+)\/token$/.exec(
+    const match = /^\/oauth\/mcp\/([a-z0-9_-]+)\/(token|revoke)$/.exec(
       new URL(req.url ?? '/', 'http://host').pathname,
     );
 
@@ -33,7 +33,7 @@ async function startProxy(
       return;
     }
 
-    void proxy.handle(req, res, match[1]!);
+    void proxy.handle(req, res, match[1]!, match[2] as 'token' | 'revoke');
   });
 
   servers.push(server);
@@ -293,4 +293,104 @@ test('enforces method, provider, content-type, PKCE, redirect_uri, grant_type, b
 
   nowMs += 61_000;
   assert.equal((await post()).status, 200);
+});
+
+test('a made-up X-Forwarded-For entry does not get around the rate limit', async () => {
+  const baseUrl = await startProxy({
+    clients: {github: {client_id: 'gh-id', client_secret: 'gh-sec'}},
+    allowedRedirectUris: [DESKTOP_OAUTH_REDIRECT_URI],
+    rateLimit: {max: 1},
+    fetchFn: async () => new Response('{}', {status: 200}),
+  });
+
+  const post = (forwarded: string) =>
+    fetch(`${baseUrl}/oauth/mcp/github/token`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        'x-forwarded-for': forwarded,
+      },
+      body: 'grant_type=refresh_token&refresh_token=r1',
+    });
+
+  assert.equal((await post('1.1.1.1, 203.0.113.7')).status, 200);
+  assert.equal((await post('2.2.2.2, 203.0.113.7')).status, 429);
+  assert.equal((await post('1.1.1.1, 203.0.113.8')).status, 200);
+});
+
+test('revoking deletes the GitHub authorization, refreshing an expired token first', async () => {
+  const seen: string[] = [];
+  let refresh: Record<string, string> = {access_token: 'fresh'};
+
+  const baseUrl = await startProxy({
+    clients: {
+      github: {client_id: 'gh-id', client_secret: 'gh-sec'},
+      google: {client_id: 'g-id', client_secret: 'g-sec'},
+    },
+    allowedRedirectUris: [],
+    fetchFn: async (input, init) => {
+      if (String(input) === MCP_OAUTH_PROVIDERS.github.tokenUrl) {
+        seen.push('refresh');
+
+        return Response.json(refresh);
+      }
+
+      assert.equal(
+        String(input),
+        'https://api.github.com/applications/gh-id/grant',
+      );
+
+      assert.equal(init?.method, 'DELETE');
+      assert.equal(
+        new Headers(init?.headers).get('authorization'),
+        `Basic ${Buffer.from('gh-id:gh-sec').toString('base64')}`,
+      );
+
+      const {access_token} = JSON.parse(String(init?.body));
+      seen.push(access_token);
+
+      return new Response(null, {
+        status:
+          access_token === 'broken'
+            ? 500
+            : access_token === 'expired'
+              ? 404
+              : 204,
+      });
+    },
+  });
+
+  const revoke = async (body: Record<string, string>, provider = 'github') =>
+    (
+      await fetch(`${baseUrl}/oauth/mcp/${provider}/revoke`, {
+        method: 'POST',
+        body: new URLSearchParams(body),
+      })
+    ).status;
+
+  assert.equal(await revoke({access_token: 'live', refresh_token: 'r'}), 204);
+  assert.deepEqual(seen.splice(0), ['live']);
+
+  assert.equal(
+    await revoke({access_token: 'expired', refresh_token: 'r'}),
+    204,
+  );
+
+  assert.deepEqual(seen.splice(0), ['expired', 'refresh', 'fresh']);
+
+  refresh = {error: 'bad_refresh_token'};
+  assert.equal(
+    await revoke({access_token: 'expired', refresh_token: 'r'}),
+    204,
+  );
+
+  refresh = {error: 'incorrect_client_credentials'};
+  assert.equal(
+    await revoke({access_token: 'expired', refresh_token: 'r'}),
+    502,
+  );
+
+  assert.equal(await revoke({access_token: 'broken'}), 502);
+  assert.equal(await revoke({}), 400);
+  assert.equal(await revoke({access_token: 'live'}, 'google'), 400);
 });
