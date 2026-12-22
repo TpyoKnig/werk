@@ -145,8 +145,16 @@ export class LocalSandbox implements Sandbox {
   }
 
   locate(workspacePath: string): Location[] {
-    if (this.mounts.length > 1 && isRootPath(workspacePath))
-      return this.mounts.map(mount => ({mount, abs: mount.path}));
+    if (this.mounts.length > 1 && isRootPath(workspacePath)) {
+      // Each folder gets the check a path into it would: a folder that is, or sits inside, a hidden path is left out.
+      const open = this.mounts.filter(
+        m => !this.isHidden(resolveRealPath(m.path)),
+      );
+
+      if (!open.length) throw secretsError(workspacePath);
+
+      return open.map(mount => ({mount, abs: mount.path}));
+    }
 
     return [this.locateOne(workspacePath)];
   }
@@ -245,6 +253,10 @@ export class LocalSandbox implements Sandbox {
     this.allowed.add(resolveRealPath(dir));
   }
 
+  private isHidden(real: string): boolean {
+    return this.hidden.some(h => hides(h, real));
+  }
+
   private allowedMount(real: string): Mount | undefined {
     for (const dir of this.allowed)
       if (inside(dir, real)) return {name: dir, path: dir};
@@ -301,10 +313,7 @@ export class LocalSandbox implements Sandbox {
       path.relative(existing, abs),
     );
 
-    if (this.hidden.some(h => hides(h, real)))
-      throw new Error(
-        `This path holds n8n Werk's own secrets and can't be opened: ${workspacePath}`,
-      );
+    if (this.isHidden(real)) throw secretsError(workspacePath);
 
     const left = this.moved.find(
       m => inside(m.from, real) && !this.mounts.some(n => inside(n.path, real)),
@@ -495,6 +504,11 @@ function resolveRealPath(p: string): string {
 
 const inside = (dir: string, p: string) =>
   p === dir || p.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
+
+const secretsError = (workspacePath: string) =>
+  new Error(
+    `This path holds n8n Werk's own secrets and can't be opened: ${workspacePath}`,
+  );
 
 /** Folders on macOS and Windows ignore case by default, so another spelling of a hidden path is still that path. */
 const foldCase = process.platform === 'darwin' || process.platform === 'win32';

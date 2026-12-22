@@ -82,6 +82,41 @@ test('file tools refuse hidden paths inside a mount, and other spellings of them
   );
 });
 
+test('the root of a multi-folder workspace leaves out a folder that is or sits inside a hidden path', () => {
+  const {data, worktree, hidden} = dataFolder();
+  const db = path.join(data, 'database');
+  const pg = path.join(db, 'pg-data');
+  mkdirSync(pg);
+  const refused = /n8n Werk's own secrets/;
+  const mounts = (...dirs: string[]) =>
+    new LocalSandbox({
+      mounts: dirs.map((p, i) => ({name: `m${i}`, path: p})),
+      isolation: 'none',
+      hidden,
+    });
+
+  for (const secret of [db, pg]) {
+    const sandbox = mounts(worktree, secret);
+
+    assert.deepEqual(
+      sandbox.locate('.').map(l => l.abs),
+      [worktree],
+    );
+
+    assert.throws(() => sandbox.locate('m1'), refused);
+  }
+
+  // A folder that only contains a hidden path stays: the tools skip the secrets inside it.
+  assert.deepEqual(
+    mounts(worktree, data)
+      .locate('.')
+      .map(l => l.abs),
+    [worktree, data],
+  );
+
+  assert.throws(() => mounts(db, pg).locate('.'), refused);
+});
+
 test('a hidden path outside the mounts is refused rather than offered for approval', () => {
   const {worktree, data, hidden} = dataFolder();
   const sandbox = new LocalSandbox({root: worktree, isolation: 'none', hidden});

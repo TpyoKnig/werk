@@ -5,11 +5,15 @@ import path from 'node:path';
 import {test} from 'node:test';
 
 import {LocalSandbox} from '@n8n-werk/sandbox';
+import {MockLanguageModelV4} from 'ai/test';
 
 import {listFiles} from '../../src/control/capabilities/tools/list-files.ts';
 import {readFile} from '../../src/control/capabilities/tools/read-file.ts';
+import {runScriptTool} from '../../src/control/capabilities/tools/run-script.ts';
 import {search} from '../../src/control/capabilities/tools/search.ts';
+import {Session} from '../../src/control/loop/session.ts';
 import {hiddenGlobs} from '../../src/execution/sandbox.ts';
+import {callsStep, textStep} from '../helpers.ts';
 
 function ctx(sandbox: LocalSandbox) {
   return {
@@ -106,4 +110,73 @@ test('list_files leaves the secrets out and read_file refuses them', async () =>
   );
 
   assert.match(code.output, /NEEDLE in code/);
+});
+
+/** A workspace of two folders, one of them the app's database folder (added by hand, or by a parent folder). */
+function databaseMounted() {
+  const {home, data} = homeProject();
+  const db = path.join(data, 'database');
+
+  return new LocalSandbox({
+    mounts: [
+      {name: 'notes', path: home},
+      {name: 'db', path: db},
+    ],
+    isolation: 'none',
+    hidden: [path.join(data, 'auth.json'), db],
+  });
+}
+
+test('search and list_files over every folder of the workspace skip a folder that is hidden', async () => {
+  const sandbox = databaseMounted();
+  const found = await search.run({pattern: 'NEEDLE'}, ctx(sandbox));
+
+  assert.equal(found.ok, true, found.output);
+  assert.match(found.output, /NEEDLE in notes/);
+  assert.doesNotMatch(found.output, /sk-/);
+
+  const list = await listFiles.run({}, ctx(sandbox));
+
+  assert.equal(list.ok, true, list.output);
+  assert.match(list.output, /notes\.txt/);
+  assert.doesNotMatch(list.output, /\bpg\b|auth\.json/);
+});
+
+test("run_script's fs.search over every folder of the workspace skips a folder that is hidden", async () => {
+  const sandbox = databaseMounted();
+  let step = 0;
+  let output = '';
+  const model = new MockLanguageModelV4({
+    doStream: async () =>
+      step++ === 0
+        ? callsStep([
+            'run_script',
+            {
+              title: 'search everywhere',
+              code: `return {
+                matches: await fs.search('NEEDLE', '.'),
+                files: await fs.search('NEEDLE', '.', {filesOnly: true}),
+              };`,
+            },
+            'c1',
+          ])
+        : textStep('done'),
+  });
+
+  const session = new Session({
+    model,
+    sandbox,
+    policy: 'yolo',
+    watchWorkspace: false,
+    loadTools: async () => ({tools: {run_script: runScriptTool()}}),
+    onEvent: ev => {
+      if (ev.type === 'tool.finished' && ev.callId === 'c1')
+        output = ev.output ?? '';
+    },
+  });
+
+  await session.run('search');
+
+  assert.match(output, /NEEDLE in notes/);
+  assert.doesNotMatch(output, /sk-|\bpg\b/);
 });
