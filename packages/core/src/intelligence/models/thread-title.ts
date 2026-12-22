@@ -61,7 +61,7 @@ Find what the developer actually wants done. Messages often open with context, a
 the real request last ("I couldn't open the link earlier… Explain the sandbox init step in this PR" is about the \
 sandbox init step, not the link). Ignore pasted URLs, logs, code and stack traces except for what they name.
 
-Give only the title: 3 to 6 words, sentence case, no quotes, no trailing punctuation. Make it specific: \
+For the title: 3 to 6 words, sentence case, no quotes, no trailing punctuation. Make it specific: \
 name the concrete thing (the feature, file, PR, error, component), not a generic verb ("Explain sandbox init in \
 n8n PR", not "Code explanation"). Name the task, not the user ("Add dark mode toggle", not "User wants dark \
 mode"). Reply in the language of the message.`;
@@ -97,14 +97,18 @@ export async function generateThreadNames(opts: {
   branch?: boolean;
   abortSignal?: AbortSignal;
 }): Promise<ThreadNames> {
+  const trimmed = opts.message.trim();
+  if (!trimmed) return {title: null, slug: null};
+
   const title = z
     .string()
     .describe(
       'A 3 to 6 word title naming what the developer wants done; never a reply to the message.',
     );
 
+  // Required for OpenAI's strict mode, but providers that don't enforce the schema may leave it out.
   const slug = z
-    .string()
+    .preprocess(s => s ?? '', z.string())
     .describe(
       'A 3 to 6 word kebab-case git branch slug naming the task; never a reply to the message.',
     );
@@ -116,9 +120,9 @@ export async function generateThreadNames(opts: {
       model: opts.model,
       providerOptions: opts.providerOptions,
       system: opts.branch ? SYSTEM + BRANCH_RULES : SYSTEM,
-      prompt: `<message>\n${excerpt(opts.message.trim())}\n</message>`,
+      prompt: `<message>\n${excerpt(trimmed)}\n</message>`,
       output: Output.object({
-        name: 'thread_names',
+        name: opts.branch ? 'thread_names' : 'thread_title',
         schema: opts.branch ? z.object({title, slug}) : z.object({title}),
       }),
       // Room for a little reasoning on models that can't turn it off.
@@ -148,6 +152,8 @@ export async function generateThreadTitle(opts: {
 /** A model's slug reduced to lowercase a-z, 0-9 and single hyphens, at most 40 characters on a word boundary; null when empty. */
 export function cleanBranchSlug(text: string): string | null {
   const words = text
+    .trim()
+    .replace(/^(refs\/heads\/|werk\/)+/i, '')
     .toLowerCase()
     .replace(/[^a-z0-9\s-]/g, ' ')
     .split(/[\s-]+/)

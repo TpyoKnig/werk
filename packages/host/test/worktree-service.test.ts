@@ -15,6 +15,7 @@ import {test} from 'node:test';
 
 import {sessionTools} from '../src/composition/tools.ts';
 import {createHost} from '../src/index.ts';
+import {worktreeService} from '../src/worktrees/worktree-service.ts';
 import {testEnv} from './host-env.ts';
 
 const git = (cwd: string, ...args: string[]) =>
@@ -894,4 +895,103 @@ test('syncWorktree fetches non-default remote base branches (origin/<branch>) be
   assert.equal(readFileSync(join(wtPath, 'release-v2.txt'), 'utf8'), 'v2\n');
 
   host.dispose();
+});
+
+test('createForNewThread prefers the suggested slug, avoids local and origin collisions, and skips non-git projects', async () => {
+  const {dir, origin, work, h, ctx, projectId, stored, host} = await setup();
+
+  const wt = worktreeService(ctx);
+
+  try {
+    // Suggested slug wins over raw prompt text.
+    const firstId = await wt.createForNewThread(
+      projectId,
+      'local',
+      'it seems like whenever i start a new thread it picks bad names',
+      async () => 'fix-login-redirect',
+    );
+
+    assert.ok(firstId);
+    assert.equal(stored(firstId)!.repos[0]!.branch, 'werk/fix-login-redirect');
+
+    // Local collision appends -2 instead of discarding the slug.
+    const secondId = await wt.createForNewThread(
+      projectId,
+      'local',
+      'some prompt',
+      'fix-login-redirect',
+    );
+
+    assert.ok(secondId);
+    assert.equal(
+      stored(secondId)!.repos[0]!.branch,
+      'werk/fix-login-redirect-2',
+    );
+
+    // Remote origin collision also increments to -3.
+    const other = join(dir, 'other');
+    git(dir, 'clone', '-q', origin, other);
+    git(other, 'checkout', '-q', '-b', 'werk/fix-login-redirect-3');
+    commit(other, 'remote-collision.txt', 'taken\n');
+    git(other, 'push', '-q', '-u', 'origin', 'werk/fix-login-redirect-3');
+    git(work, 'fetch', '-q', 'origin', 'werk/fix-login-redirect-3');
+
+    const thirdId = await wt.createForNewThread(
+      projectId,
+      'local',
+      'some prompt',
+      'fix-login-redirect',
+    );
+
+    assert.ok(thirdId);
+    assert.equal(
+      stored(thirdId)!.repos[0]!.branch,
+      'werk/fix-login-redirect-4',
+    );
+
+    // Null/unusable suggestion falls back to message text; unusable message falls back to werk/<id>.
+    const msgId = await wt.createForNewThread(
+      projectId,
+      'local',
+      'Add dark mode toggle',
+      null,
+    );
+
+    assert.equal(stored(msgId!)!.repos[0]!.branch, 'werk/add-dark-mode-toggle');
+
+    const uuidId = await wt.createForNewThread(
+      projectId,
+      'local',
+      '???',
+      '???',
+    );
+
+    assert.match(stored(uuidId!)!.repos[0]!.branch, /^werk\/[0-9a-f]{8}$/);
+
+    // A non-git project returns null without invoking the slug callback.
+    const plain = join(dir, 'plain');
+    mkdirSync(plain);
+    await h.createProject({
+      name: 'Plain',
+      sources: [{kind: 'folder', path: plain}],
+    });
+
+    const plainProjectId = ctx.store.activeProjectId!;
+    let called = false;
+    const none = await wt.createForNewThread(
+      plainProjectId,
+      'local',
+      'Do something',
+      async () => {
+        called = true;
+
+        return 'should-not-run';
+      },
+    );
+
+    assert.equal(none, null);
+    assert.equal(called, false);
+  } finally {
+    host.dispose();
+  }
 });
