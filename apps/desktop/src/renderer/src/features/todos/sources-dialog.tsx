@@ -112,7 +112,7 @@ function sourceSubtitle(src: TodoSourceStatus): string {
     case 'github':
       return 'Pulls open issues and PR reviews into your list.';
     case 'notion':
-      return 'Shows pages from your Notion workspace and updates status.';
+      return 'Shows database tasks assigned to you, with their status.';
     case 'gmail':
       return 'Triage starred threads and save reply drafts from n8n Werk.';
   }
@@ -342,11 +342,16 @@ export function SourcesDialog({
                     {src.id === 'notion' && (
                       <SettingRow
                         label="Search filter"
-                        hint="Pages matching this query appear in Tasks"
+                        hint="Leave blank for database tasks assigned to you, or search pages"
                       >
                         <input
                           type="text"
-                          defaultValue={src.config.scope ?? 'assigned-to-me'}
+                          defaultValue={
+                            src.config.scope === 'assigned-to-me'
+                              ? ''
+                              : (src.config.scope ?? '')
+                          }
+                          placeholder="Assigned to me"
                           onBlur={e =>
                             void onUpdateSource({
                               id: 'notion',

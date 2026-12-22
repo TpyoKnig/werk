@@ -217,6 +217,23 @@ describe('notion todo sync', () => {
     );
   });
 
+  it('fetches untyped search results to find the tasks database', async () => {
+    const {mcp} = fakeMcp({
+      ...workspace,
+      'notion-search': () =>
+        json({
+          results: SEARCH.results.map(({type: _, ...rest}) => rest),
+        }),
+    });
+
+    const res = await TODO_ADAPTERS.notion.sync(mcp, config);
+
+    assert.deepEqual(
+      res.items.map(i => i.title),
+      ['Mine in progress', 'Mine done', 'Mine blocked'],
+    );
+  });
+
   it('skips databases without a people property', async () => {
     const {mcp} = fakeMcp({
       ...workspace,

@@ -527,46 +527,384 @@ const todoistAdapter: TodoAdapter = {
   },
 };
 
+/** The workspace search that finds candidate task databases for the default scope. */
+const NOTION_TASK_DATABASE_QUERY = 'tasks';
+const NOTION_MAX_DATABASES = 5;
+const NOTION_ROW_LIMIT = 100;
+const NOTION_MAX_ITEMS = 50;
+const NOTION_PEOPLE_TYPES = new Set(['person', 'people']);
+const NOTION_STATUS_TYPES = new Set(['status', 'select', 'checkbox']);
+const NOTION_ASSIGNEE_NAME = /assign|owner|responsible|person|people/i;
+const NOTION_STATUS_NAME = /status|stage|state/i;
+const NOTION_DATABASE_TYPE = /database|data_source|data-source/i;
+const NOTION_TITLE_NAMES = ['name', 'title', 'task', 'task name'];
+
+type NotionSchema = Map<string, string>;
+
+interface NotionDataSource {
+  url: string;
+  schema: NotionSchema | null;
+}
+
+function notionFailure(res: {
+  needsAuth?: boolean;
+  error?: string;
+}): AdapterSyncResult {
+  return {
+    items: [],
+    connectionState: res.needsAuth ? 'needs-auth' : 'error',
+    error: res.error,
+  };
+}
+
+/** No items, so stale results leave the cache, and a message saying why. */
+function notionEmpty(error: string): AdapterSyncResult {
+  return {items: [], connectionState: 'connected', error};
+}
+
+/** Lowercase hex without dashes, so ids match however Notion formats them. */
+function notionIdKey(id: string): string {
+  return id.toLowerCase().replace(/-/g, '');
+}
+
+function notionPageId(r: Record<string, unknown>): string | undefined {
+  const id = asString(r.id) ?? asString(r.page_id);
+  if (id) return id;
+  const path = asString(r.url)?.split(/[?#]/)[0];
+
+  return path?.match(/[0-9a-f]{32}/gi)?.at(-1);
+}
+
+/** The connected person's id, or null when the connection is a bot or the tools are missing. */
+async function notionSelfId(
+  mcp: McpService,
+  server: string,
+): Promise<{id: string | null} | AdapterSyncResult> {
+  const lookups: Array<[string | null, Record<string, unknown>]> = [
+    [pickTool(mcp, server, ['notion-get-self']), {}],
+    [pickTool(mcp, server, ['notion-get-users']), {user_id: 'self'}],
+  ];
+
+  for (const [tool, args] of lookups) {
+    if (!tool) continue;
+    const res = await mcp.callToolRaw(server, tool, args);
+    if (res.needsAuth) return notionFailure(res);
+    if (!res.ok) continue;
+    const parsed = asRecord(parseJsonLoose(res.text, res.structuredContent));
+    const user =
+      asRecord(parsed?.user) ??
+      asRecord(extractArray(parsed, ['results', 'users'])[0]) ??
+      parsed;
+
+    const id = asString(user?.id);
+    if (id && asString(user?.type) !== 'bot') return {id};
+  }
+
+  return {id: null};
+}
+
+/** Property name → type from every schema in a notion-fetch result, JSON or Notion-flavoured text. */
+function notionSchema(
+  value: unknown,
+  out: NotionSchema = new Map(),
+  depth = 0,
+) {
+  if (depth > 6) return out;
+
+  if (typeof value === 'string') {
+    for (const m of value.matchAll(/>\s*(\{[\s\S]*?\})\s*<\//g)) {
+      notionSchema(parseJsonLoose(m[1] ?? ''), out, depth + 1);
+    }
+
+    return out;
+  }
+
+  if (Array.isArray(value)) {
+    for (const v of value) notionSchema(v, out, depth + 1);
+
+    return out;
+  }
+
+  const obj = asRecord(value);
+  if (!obj) return out;
+
+  for (const key of ['schema', 'properties']) {
+    for (const [name, prop] of Object.entries(asRecord(obj[key]) ?? {})) {
+      const type = asString(asRecord(prop)?.type);
+      if (type) out.set(name, type.toLowerCase());
+    }
+  }
+
+  for (const v of Object.values(obj)) notionSchema(v, out, depth + 1);
+
+  return out;
+}
+
+function notionDataSources(text: string, structured: unknown) {
+  const raw = `${text}\n${structured === undefined ? '' : JSON.stringify(structured)}`;
+  const urls = new Set(raw.match(/collection:\/\/[0-9a-z-]+/gi) ?? []);
+  const schema = notionSchema(parseJsonLoose(text, structured) ?? text);
+
+  return [...urls].map(url => ({url, schema: schema.size > 0 ? schema : null}));
+}
+
+function notionPeopleProps(
+  row: Record<string, unknown>,
+  schema: NotionSchema | null,
+) {
+  return Object.keys(row).filter(name =>
+    schema
+      ? NOTION_PEOPLE_TYPES.has(schema.get(name) ?? '')
+      : NOTION_ASSIGNEE_NAME.test(name) && !/created|edited/i.test(name),
+  );
+}
+
+function notionStatusProp(
+  row: Record<string, unknown>,
+  schema: NotionSchema | null,
+): string | undefined {
+  const names = Object.keys(row);
+
+  if (!schema) {
+    return (
+      names.find(n => n.toLowerCase() === 'status') ??
+      names.find(n => NOTION_STATUS_NAME.test(n))
+    );
+  }
+
+  return (
+    names.find(n => schema.get(n) === 'status') ??
+    names.find(n => schema.get(n) === 'select' && NOTION_STATUS_NAME.test(n)) ??
+    names.find(n => schema.get(n) === 'checkbox')
+  );
+}
+
+function notionStatus(
+  raw: unknown,
+  checkbox: boolean,
+): TodoStatusOption | undefined {
+  if (checkbox) {
+    const done = raw === true || raw === '__YES__' || raw === 'true';
+
+    return NOTION_DEFAULT_STATUSES[done ? 2 : 0];
+  }
+
+  const label = asString(raw) ?? asString(asRecord(raw)?.name);
+  if (!label) return NOTION_DEFAULT_STATUSES[0];
+  const known = NOTION_DEFAULT_STATUSES.find(
+    s => s.label.toLowerCase() === label.toLowerCase(),
+  );
+
+  return (
+    known ?? {
+      id: label.toLowerCase().replace(/\s+/g, '-'),
+      label,
+      type: mapLinearStatusType(label),
+    }
+  );
+}
+
+function notionTitle(
+  row: Record<string, unknown>,
+  schema: NotionSchema | null,
+) {
+  const titleProp = schema
+    ? [...schema].find(([, type]) => type === 'title')?.[0]
+    : undefined;
+
+  const name =
+    titleProp ??
+    Object.keys(row).find(n => NOTION_TITLE_NAMES.includes(n.toLowerCase()));
+
+  return name ? asString(row[name]) : undefined;
+}
+
+/** A row as a todo when one of its people properties holds the user; null otherwise. */
+function notionRowRecord(
+  row: Record<string, unknown>,
+  source: NotionDataSource,
+  me: string,
+  now: number,
+): RemoteTodoRecord | null {
+  const assigned = notionPeopleProps(row, source.schema).some(name =>
+    notionIdKey(JSON.stringify(row[name] ?? '')).includes(me),
+  );
+
+  if (!assigned) return null;
+  const externalId = notionPageId(row);
+  const title = notionTitle(row, source.schema);
+  if (!externalId || !title) return null;
+
+  const statusProp = notionStatusProp(row, source.schema);
+  const remoteStatus = notionStatus(
+    statusProp ? row[statusProp] : undefined,
+    Boolean(statusProp && source.schema?.get(statusProp) === 'checkbox'),
+  );
+
+  return {
+    externalId,
+    url: asString(row.url),
+    title,
+    remoteStatus,
+    completed:
+      remoteStatus?.type === 'completed' || remoteStatus?.type === 'canceled',
+    statusOptions: NOTION_DEFAULT_STATUSES,
+    updatedAt: now,
+  };
+}
+
+/** Rows assigned to the connected user from the task databases the workspace search finds. */
+async function syncNotionAssigned(
+  mcp: McpService,
+  server: string,
+): Promise<AdapterSyncResult> {
+  const rowsTool = pickTool(mcp, server, ['notion-query-data-sources']);
+
+  if (!rowsTool) {
+    return notionEmpty(
+      "This Notion connection can't list database rows. Reconnect Notion to update its tools.",
+    );
+  }
+
+  const self = await notionSelfId(mcp, server);
+  if (!('id' in self)) return self;
+
+  if (!self.id) {
+    return notionEmpty(
+      "Couldn't find your Notion user, so assigned tasks can't be shown.",
+    );
+  }
+
+  const me = notionIdKey(self.id);
+  const search = await mcp.callToolRaw(server, 'notion-search', {
+    query: NOTION_TASK_DATABASE_QUERY,
+    query_type: 'internal',
+  });
+
+  if (!search.ok) return notionFailure(search);
+
+  const candidates = extractArray(
+    parseJsonLoose(search.text, search.structuredContent),
+    ['results', 'pages', 'items'],
+  )
+    .map(asRecord)
+    .filter((r): r is Record<string, unknown> => r !== null)
+    // Databases first; untyped results may still be or hold one, typed pages never are.
+    .map(r => ({r, type: asString(r.type) ?? asString(r.object) ?? ''}))
+    .filter(({type}) => !type || NOTION_DATABASE_TYPE.test(type))
+    .sort((a, b) => Number(!a.type) - Number(!b.type))
+    .map(({r}) => r)
+    .slice(0, NOTION_MAX_DATABASES);
+
+  const fetched = await Promise.all(
+    candidates.map(async r => {
+      const id = asString(r.url) ?? asString(r.id);
+      if (!id) return [];
+      const res = await mcp.callToolRaw(server, 'notion-fetch', {id});
+
+      return res.ok ? notionDataSources(res.text, res.structuredContent) : [];
+    }),
+  );
+
+  const sources = [
+    ...new Map(fetched.flat().map(s => [s.url, s])).values(),
+  ].filter(
+    s =>
+      !s.schema ||
+      ([...s.schema.values()].some(t => NOTION_PEOPLE_TYPES.has(t)) &&
+        [...s.schema.values()].some(t => NOTION_STATUS_TYPES.has(t))),
+  );
+
+  if (sources.length === 0) {
+    return notionEmpty(
+      'No Notion tasks database with a person and a status property was found.',
+    );
+  }
+
+  const now = Date.now();
+  const items = new Map<string, RemoteTodoRecord>();
+  let failure: AdapterSyncResult | null = null;
+
+  for (const source of sources) {
+    const res = await mcp.callToolRaw(server, rowsTool, {
+      mode: 'rows',
+      data_source_url: source.url,
+      limit: NOTION_ROW_LIMIT,
+    });
+
+    if (!res.ok) {
+      if (res.needsAuth) return notionFailure(res);
+      failure ??= notionFailure(res);
+      continue;
+    }
+
+    const rows = extractArray(parseJsonLoose(res.text, res.structuredContent), [
+      'results',
+      'rows',
+      'items',
+    ]);
+
+    for (const row of rows) {
+      const r = asRecord(row);
+      const rec = r && notionRowRecord(r, source, me, now);
+      if (rec && !items.has(rec.externalId)) items.set(rec.externalId, rec);
+    }
+  }
+
+  if (items.size === 0 && failure) return failure;
+
+  return {
+    items: [...items.values()].slice(0, NOTION_MAX_ITEMS),
+    connectionState: 'connected',
+  };
+}
+
 const notionAdapter: TodoAdapter = {
   id: 'notion',
   connectionState: mcp => mcpConnectionState(mcp, 'notion'),
   async sync(mcp, config) {
     const server = config.mcpServer ?? 'notion';
+
+    if (!config.scope || config.scope === 'assigned-to-me') {
+      return syncNotionAssigned(mcp, server);
+    }
+
+    // A custom scope is an explicit workspace search: keep its pages, drop databases.
     const res = await mcp.callToolRaw(server, 'notion-search', {
-      query:
-        config.scope && config.scope !== 'assigned-to-me'
-          ? config.scope
-          : 'task',
+      query: config.scope,
       query_type: 'internal',
     });
 
-    if (!res.ok) {
-      return {
-        items: [],
-        connectionState: res.needsAuth ? 'needs-auth' : 'error',
-        error: res.error,
-      };
-    }
+    if (!res.ok) return notionFailure(res);
 
     const parsed = parseJsonLoose(res.text, res.structuredContent);
     const rows = extractArray(parsed, ['results', 'pages', 'items']);
     const now = Date.now();
     const items: RemoteTodoRecord[] = [];
 
-    for (const row of rows.slice(0, 30)) {
+    for (const row of rows) {
+      if (items.length >= 30) break;
       const r = asRecord(row);
       if (!r) continue;
+      const type = asString(r.type) ?? asString(r.object) ?? '';
+      if (NOTION_DATABASE_TYPE.test(type)) continue;
       const externalId = asString(r.id);
       const title = asString(r.title);
       if (!externalId || !title) continue;
+      const remoteStatus = notionStatus(
+        r.status ?? asRecord(r.properties)?.Status,
+        false,
+      );
 
       items.push({
         externalId,
         url: asString(r.url),
         title,
         notes: asString(r.highlight),
-        remoteStatus: NOTION_DEFAULT_STATUSES[0],
-        completed: false,
+        remoteStatus,
+        completed:
+          remoteStatus?.type === 'completed' ||
+          remoteStatus?.type === 'canceled',
         statusOptions: NOTION_DEFAULT_STATUSES,
         updatedAt: now,
       });
