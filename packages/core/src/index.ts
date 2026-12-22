@@ -66,6 +66,7 @@ export {
   bifrostAdapterForModel,
   bifrostEndpointForAdapter,
   bifrostModelLookup,
+  isBifrostChatModel,
   configFromBifrostModel,
   discoverBifrostModels,
   isBifrostAdapterSupported,

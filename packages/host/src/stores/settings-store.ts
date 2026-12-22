@@ -13,6 +13,7 @@ import {
   chatgptRefresh,
   claudeCliAuthSchema,
   configFromBifrostModel,
+  isBifrostChatModel,
   configFromCatalog,
   configFromCustom,
   DEFAULT_MODELS,
@@ -771,7 +772,9 @@ export class SettingsStore {
 
   private catalogIds(c: StoredCredential): string[] {
     if (!this.credentialHasAuth(c.id)) return [];
-    if (c.providerId === BIFROST_PROVIDER_ID) return c.gatewayModelIds ?? [];
+    // Filtered here too: a list saved by an earlier version still holds the batch routes.
+    if (c.providerId === BIFROST_PROVIDER_ID)
+      return (c.gatewayModelIds ?? []).filter(isBifrostChatModel);
 
     if (
       this.isSubscriptionCredential(c) &&

@@ -268,7 +268,7 @@ describe('Bifrost gateway helpers', () => {
     assert.equal(resolved.model.modelId, id);
   });
 
-  it('discovers allowed models from /openai/v1/models and filters non-chat models', async () => {
+  it('discovers allowed models from /openai/v1/models and filters non-chat models and batch routes', async () => {
     let seenUrl = '';
     let seenHeaders: Record<string, string> = {};
 
@@ -286,6 +286,7 @@ describe('Bifrost gateway helpers', () => {
             {id: 'openai/gpt-5.4'},
             {id: 'openai/text-embedding-3-large'},
             {id: 'openai/whisper-1'},
+            {id: 'openrouter/anthropic/claude-opus-5.5:batch'},
             {id: 'anthropic/claude-sonnet-4-6'},
           ],
         }),

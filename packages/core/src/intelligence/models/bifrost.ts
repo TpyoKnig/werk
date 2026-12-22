@@ -224,6 +224,14 @@ function lookupModel(
 const NON_CHAT_MODEL =
   /(?:^|[/-])(?:embedding|text-embedding|whisper|tts|dall-e|moderation|omni-moderation|rerank|babbage|davinci|audio-preview|realtime|transcribe|image-gen|imagen)(?:$|[/-])/i;
 
+/**
+ * Whether a gateway model can run a thread: not an embedding, audio or image model, and not a `:batch` route,
+ * which answers asynchronously.
+ */
+export function isBifrostChatModel(modelId: string): boolean {
+  return !NON_CHAT_MODEL.test(modelId) && !/:batch$/i.test(modelId);
+}
+
 function friendlyBifrostName(modelId: string): string {
   const leaf = modelId.includes('/')
     ? modelId.slice(modelId.lastIndexOf('/') + 1)
@@ -307,7 +315,7 @@ export async function discoverBifrostModels(
         ? (item as {id: string}).id.trim()
         : '';
 
-    if (!id || seen.has(id) || NON_CHAT_MODEL.test(id)) continue;
+    if (!id || seen.has(id) || !isBifrostChatModel(id)) continue;
     seen.add(id);
 
     const {model: match, lab} = bifrostModelLookup(catalog, id);
