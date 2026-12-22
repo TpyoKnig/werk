@@ -1,4 +1,4 @@
-// Prepare native executables for read-only AppImages and signed macOS bundles.
+// Prepare native executables for read-only AppImages, signed macOS bundles and Windows installers.
 // macOS also shrinks the unpacked `@embedded-postgres/darwin-*` native tree:
 //
 // 1. Deduplicates byte-identical `.dylib` copies in `native/lib` into relative symlinks. Upstream's `pg-symlinks.json`
@@ -157,9 +157,9 @@ function thinUniversalBinaries(nativeDir, targetArch) {
   return savedBytes;
 }
 
-function preparePostgres(unpackedModules, mac, targetArch, win) {
+function preparePostgres(unpackedModules, mac, targetArch) {
   let chmodCount = 0;
-  // The AppImage mount is read-only and packaged Windows/macOS apps unpack native binaries outside app.asar.
+  // The AppImage mount is read-only: fix paths and permissions at build time.
   const pgScopeDir = join(unpackedModules, '@embedded-postgres');
 
   if (existsSync(pgScopeDir)) {
@@ -193,14 +193,12 @@ function preparePostgres(unpackedModules, mac, targetArch, win) {
         thinSaved += thinUniversalBinaries(nativeDir, targetArch);
       }
 
-      if (!win) {
-        const binDir = join(nativeDir, 'bin');
+      const binDir = join(nativeDir, 'bin');
 
-        if (existsSync(binDir)) {
-          for (const bin of readdirSync(binDir, {withFileTypes: true})) {
-            if (bin.isFile() && ensureExecutable(join(binDir, bin.name))) {
-              chmodCount += 1;
-            }
+      if (existsSync(binDir)) {
+        for (const bin of readdirSync(binDir, {withFileTypes: true})) {
+          if (bin.isFile() && ensureExecutable(join(binDir, bin.name))) {
+            chmodCount += 1;
           }
         }
       }
@@ -217,113 +215,10 @@ function preparePostgres(unpackedModules, mac, targetArch, win) {
   return chmodCount;
 }
 
-function prepareBubblewrap(resources, nodeArch) {
-  if (nodeArch !== 'x64') throw new Error('Bubblewrap requires Linux x64');
-  const dest = join(resources, 'bubblewrap');
-  // Pass only the recipe, never the working tree, to the build container.
-  const recipe = readFileSync(
-    new URL('./bubblewrap.Dockerfile', import.meta.url),
-  );
-
-  const cacheDir = process.env.WERK_BWRAP_CACHE_DIR;
-  const cacheValid =
-    Boolean(cacheDir) &&
-    existsSync(join(cacheDir, 'bwrap')) &&
-    existsSync(join(cacheDir, 'COPYING')) &&
-    existsSync(join(cacheDir, 'Dockerfile')) &&
-    readFileSync(join(cacheDir, 'Dockerfile')).equals(recipe);
-
-  if (cacheValid) {
-    cpSync(cacheDir, dest, {recursive: true});
-    ensureExecutable(join(dest, 'bwrap'));
-
-    return;
-  }
-
-  execFileSync(
-    'docker',
-    [
-      'build',
-      '--platform',
-      'linux/amd64',
-      '--output',
-      'type=local,dest=' + dest,
-      '-',
-    ],
-    {
-      input: recipe,
-      stdio: ['pipe', 'inherit', 'inherit'],
-    },
-  );
-
-  writeFileSync(join(dest, 'Dockerfile'), recipe);
-
-  if (cacheDir) {
-    rmSync(cacheDir, {recursive: true, force: true});
-    mkdirSync(cacheDir, {recursive: true});
-    cpSync(dest, cacheDir, {recursive: true});
-  }
-}
-
-function prepareNodePty(unpackedModules, platformName, nodeArch, win) {
-  const nodePtyDir = join(unpackedModules, 'node-pty');
-  if (!existsSync(nodePtyDir)) return 0;
-
-  const prebuildsDir = join(nodePtyDir, 'prebuilds');
-
-  if (nodeArch && existsSync(prebuildsDir)) {
-    for (const entry of readdirSync(prebuildsDir, {withFileTypes: true})) {
-      if (!entry.isDirectory()) continue;
-
-      if (entry.name !== `${platformName}-${nodeArch}`) {
-        rmSync(join(prebuildsDir, entry.name), {
-          recursive: true,
-          force: true,
-        });
-      }
-    }
-  }
-
-  if (win) return 0;
-
-  let chmodCount = 0;
-  const helperCandidates = [
-    join(nodePtyDir, 'build', 'Release', 'spawn-helper'),
-    ...(nodeArch
-      ? [join(prebuildsDir, `${platformName}-${nodeArch}`, 'spawn-helper')]
-      : []),
-  ];
-
-  for (const helper of helperCandidates) {
-    if (ensureExecutable(helper)) chmodCount += 1;
-  }
-
-  return chmodCount;
-}
-
-function prepareRipgrep(unpackedModules, win) {
-  if (win) return 0;
-  const vscodeScopeDir = join(unpackedModules, '@vscode');
-  if (!existsSync(vscodeScopeDir)) return 0;
-
-  let chmodCount = 0;
-
-  for (const entry of readdirSync(vscodeScopeDir, {withFileTypes: true})) {
-    if (!entry.isDirectory() || !entry.name.startsWith('ripgrep')) continue;
-
-    if (ensureExecutable(join(vscodeScopeDir, entry.name, 'bin', 'rg'))) {
-      chmodCount += 1;
-    }
-  }
-
-  return chmodCount;
-}
-
 export default async function afterPack(context) {
   const mac = context.electronPlatformName === 'darwin';
   const linux = context.electronPlatformName === 'linux';
-  const win = context.electronPlatformName === 'win32';
-  if (!mac && !linux && !win) return;
+  if (!mac && !linux && context.electronPlatformName !== 'win32') return;
 
   const targetArch = LIPO_ARCH[context.arch];
   const nodeArch = NODE_ARCH[context.arch];
@@ -336,19 +231,106 @@ export default async function afterPack(context) {
       )
     : join(context.appOutDir, 'resources');
 
-  if (linux) prepareBubblewrap(resources, nodeArch);
+  // Bubblewrap is Linux-only. On Windows the chmod helpers below are harmless no-ops.
+  if (linux) {
+    if (nodeArch !== 'x64') throw new Error('Bubblewrap requires Linux x64');
+    const dest = join(resources, 'bubblewrap');
+    // Pass only the recipe, never the working tree, to the build container.
+    const recipe = readFileSync(
+      new URL('./bubblewrap.Dockerfile', import.meta.url),
+    );
+
+    const cacheDir = process.env.WERK_BWRAP_CACHE_DIR;
+    const cacheValid =
+      Boolean(cacheDir) &&
+      existsSync(join(cacheDir, 'bwrap')) &&
+      existsSync(join(cacheDir, 'COPYING')) &&
+      existsSync(join(cacheDir, 'Dockerfile')) &&
+      readFileSync(join(cacheDir, 'Dockerfile')).equals(recipe);
+
+    if (cacheValid) {
+      cpSync(cacheDir, dest, {recursive: true});
+      ensureExecutable(join(dest, 'bwrap'));
+    } else {
+      execFileSync(
+        'docker',
+        [
+          'build',
+          '--platform',
+          'linux/amd64',
+          '--output',
+          'type=local,dest=' + dest,
+          '-',
+        ],
+        {
+          input: recipe,
+          stdio: ['pipe', 'inherit', 'inherit'],
+        },
+      );
+
+      writeFileSync(join(dest, 'Dockerfile'), recipe);
+
+      if (cacheDir) {
+        rmSync(cacheDir, {recursive: true, force: true});
+        mkdirSync(cacheDir, {recursive: true});
+        cpSync(dest, cacheDir, {recursive: true});
+      }
+    }
+  }
 
   const unpackedModules = join(resources, 'app.asar.unpacked', 'node_modules');
 
-  let chmodCount = preparePostgres(unpackedModules, mac, targetArch, win);
-  chmodCount += prepareNodePty(
-    unpackedModules,
-    context.electronPlatformName,
-    nodeArch,
-    win,
-  );
+  let chmodCount = preparePostgres(unpackedModules, mac, targetArch);
 
-  chmodCount += prepareRipgrep(unpackedModules, win);
+  // 2. Strip unused node-pty prebuild architectures and ensure spawn-helper is executable before signing.
+  const nodePtyDir = join(unpackedModules, 'node-pty');
+
+  if (existsSync(nodePtyDir)) {
+    const prebuildsDir = join(nodePtyDir, 'prebuilds');
+
+    if (nodeArch && existsSync(prebuildsDir)) {
+      for (const entry of readdirSync(prebuildsDir, {withFileTypes: true})) {
+        if (!entry.isDirectory()) continue;
+
+        if (entry.name !== `${context.electronPlatformName}-${nodeArch}`) {
+          rmSync(join(prebuildsDir, entry.name), {
+            recursive: true,
+            force: true,
+          });
+        }
+      }
+    }
+
+    const helperCandidates = [
+      join(nodePtyDir, 'build', 'Release', 'spawn-helper'),
+      ...(nodeArch
+        ? [
+            join(
+              prebuildsDir,
+              `${context.electronPlatformName}-${nodeArch}`,
+              'spawn-helper',
+            ),
+          ]
+        : []),
+    ];
+
+    for (const helper of helperCandidates) {
+      if (ensureExecutable(helper)) chmodCount += 1;
+    }
+  }
+
+  // 3. Ensure bundled ripgrep binary is executable before signing.
+  const vscodeScopeDir = join(unpackedModules, '@vscode');
+
+  if (existsSync(vscodeScopeDir)) {
+    for (const entry of readdirSync(vscodeScopeDir, {withFileTypes: true})) {
+      if (!entry.isDirectory() || !entry.name.startsWith('ripgrep')) continue;
+
+      if (ensureExecutable(join(vscodeScopeDir, entry.name, 'bin', 'rg'))) {
+        chmodCount += 1;
+      }
+    }
+  }
 
   // 4. Ensure the `werk` launcher (Resources/bin/werk, electron-builder.yml) is executable before signing.
   if (mac && ensureExecutable(join(resources, 'bin', 'werk'))) {
