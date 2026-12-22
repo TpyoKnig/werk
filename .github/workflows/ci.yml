@@ -1,31 +1,44 @@
-name: CI
+name: Werk CI runner benchmark
 
 on:
   push:
-    branches: [main]
-  pull_request:
+    branches: [bench/werk-blacksmith-fanout]
 
 permissions:
   contents: read
 
-# Supersede stale PR checks, but keep a result for every push to main.
-concurrency:
-  group: ci-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
+# All variants use the same source. The shared variant reuses the mixed
+# build jobs. Jobs outside the comparison run only once.
 jobs:
-  check:
+  prepare:
+    runs-on: blacksmith-4vcpu-bmi-node
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: e8ff9fa41f62981b13e7ff6165a3f03ef6f1d705
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          key: bench-modules-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            node_modules
+            packages/*/node_modules
+            apps/*/node_modules
+
+  gh-check:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: e8ff9fa41f62981b13e7ff6165a3f03ef6f1d705
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/setup
       - name: Check version, changelog and scope of release changes
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-          PROPOSAL_HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: 2b895898a8aa7f34244ca9f6c9a6ab4959f6cd5d
         run: node scripts/prepare-release.mjs
       - run: node --test scripts/release*.test.mjs
       - run: pnpm lint
@@ -42,17 +55,25 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=5120
         run: pnpm turbo run typecheck build
 
-  test-host-shard:
+  gh-linux-appimage:
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - uses: ./.github/actions/setup
+        with:
+          workspace: '@n8n-werk/desktop'
+      - uses: ./.github/actions/appimage
+        with:
+          upload: 'false'
+
+  gh-test-host-shard:
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         shard: [1, 2, 3]
     steps:
-      - &checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
       - uses: ./.github/actions/setup
         with:
           workspace: '@n8n-werk/host'
@@ -64,17 +85,17 @@ jobs:
         working-directory: packages/host
         run: node --import tsx --import ./raw-loader.mjs --test --test-shard=${{ matrix.shard }}/3 'test/**/*.test.ts'
 
-  test-host:
-    needs: test-host-shard
+  gh-test-host:
+    needs: gh-test-host-shard
     if: always() && !cancelled()
     runs-on: blacksmith-2vcpu-bmi-node
     steps:
       - name: Require all host test shards to pass
         env:
-          SHARDS_RESULT: ${{ needs.test-host-shard.result }}
+          SHARDS_RESULT: ${{ needs.gh-test-host-shard.result }}
         run: test "$SHARDS_RESULT" = "success"
 
-  test-core-shard:
+  gh-test-core-shard:
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -88,7 +109,7 @@ jobs:
         working-directory: packages/core
         run: node --import tsx --test --test-shard=${{ matrix.shard }}/2 'test/**/*.test.ts'
 
-  test-workspaces-rest:
+  gh-test-workspaces-rest:
     runs-on: ubuntu-24.04
     steps:
       - *checkout
@@ -96,16 +117,263 @@ jobs:
       - *ripgrep
       - run: pnpm --filter './packages/*' --filter './apps/*' --filter '!@n8n-werk/host' --filter '!@n8n-werk/sandbox' --filter '!@n8n-werk/core' -r --if-present --no-sort --workspace-concurrency=4 test
 
-  test-workspaces:
-    needs: [test-core-shard, test-workspaces-rest]
+  gh-test-workspaces:
+    needs: [gh-test-core-shard, gh-test-workspaces-rest]
     if: always() && !cancelled()
     runs-on: blacksmith-2vcpu-bmi-node
     steps:
       - name: Require all workspace test shards to pass
         env:
-          CORE_RESULT: ${{ needs.test-core-shard.result }}
-          REST_RESULT: ${{ needs.test-workspaces-rest.result }}
+          CORE_RESULT: ${{ needs.gh-test-core-shard.result }}
+          REST_RESULT: ${{ needs.gh-test-workspaces-rest.result }}
         run: test "$CORE_RESULT" = "success" && test "$REST_RESULT" = "success"
+
+  gh-linux-sandbox:
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - uses: ./.github/actions/setup
+        with:
+          workspace: '@n8n-werk/sandbox'
+      - name: Install Bubblewrap
+        run: |
+          sudo apt-get update && sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Run sandbox test suite with Bubblewrap isolation
+        run: pnpm --filter @n8n-werk/sandbox test
+
+  mixed-check:
+    runs-on: blacksmith-4vcpu-bmi-node
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: e8ff9fa41f62981b13e7ff6165a3f03ef6f1d705
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Check version, changelog and scope of release changes
+        env:
+          BASE_SHA: 2b895898a8aa7f34244ca9f6c9a6ab4959f6cd5d
+        run: node scripts/prepare-release.mjs
+      - run: node --test scripts/release*.test.mjs
+      - run: pnpm lint
+      - run: pnpm boundaries
+      - name: Cache Turborepo outputs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .turbo/cache
+          key: turbo-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            turbo-${{ runner.os }}-
+      - name: Typecheck and build workspaces
+        env:
+          NODE_OPTIONS: --max-old-space-size=5120
+        run: pnpm turbo run typecheck build
+
+  mixed-linux-appimage:
+    runs-on: blacksmith-4vcpu-bmi-node
+    steps:
+      - *checkout
+      - uses: ./.github/actions/setup
+        with:
+          workspace: '@n8n-werk/desktop'
+      - uses: ./.github/actions/appimage
+        with:
+          upload: 'false'
+
+  mixed-test-host-shard:
+    runs-on: blacksmith-2vcpu-bmi-node
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - *checkout
+      - uses: ./.github/actions/setup
+        with:
+          workspace: '@n8n-werk/host'
+      - *ripgrep
+      - name: Run host tests (shard ${{ matrix.shard }}/3)
+        working-directory: packages/host
+        run: node --import tsx --import ./raw-loader.mjs --test --test-shard=${{ matrix.shard }}/3 'test/**/*.test.ts'
+
+  mixed-test-host:
+    needs: mixed-test-host-shard
+    if: always() && !cancelled()
+    runs-on: blacksmith-2vcpu-bmi-node
+    steps:
+      - name: Require all host test shards to pass
+        env:
+          SHARDS_RESULT: ${{ needs.mixed-test-host-shard.result }}
+        run: test "$SHARDS_RESULT" = "success"
+
+  mixed-test-core-shard:
+    runs-on: blacksmith-2vcpu-bmi-node
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - *checkout
+      - uses: ./.github/actions/setup
+      - *ripgrep
+      - name: Run core tests (shard ${{ matrix.shard }}/2)
+        working-directory: packages/core
+        run: node --import tsx --test --test-shard=${{ matrix.shard }}/2 'test/**/*.test.ts'
+
+  mixed-test-workspaces-rest:
+    runs-on: blacksmith-2vcpu-bmi-node
+    steps:
+      - *checkout
+      - uses: ./.github/actions/setup
+      - *ripgrep
+      - run: pnpm --filter './packages/*' --filter './apps/*' --filter '!@n8n-werk/host' --filter '!@n8n-werk/sandbox' --filter '!@n8n-werk/core' -r --if-present --no-sort --workspace-concurrency=4 test
+
+  mixed-test-workspaces:
+    needs: [mixed-test-core-shard, mixed-test-workspaces-rest]
+    if: always() && !cancelled()
+    runs-on: blacksmith-2vcpu-bmi-node
+    steps:
+      - name: Require all workspace test shards to pass
+        env:
+          CORE_RESULT: ${{ needs.mixed-test-core-shard.result }}
+          REST_RESULT: ${{ needs.mixed-test-workspaces-rest.result }}
+        run: test "$CORE_RESULT" = "success" && test "$REST_RESULT" = "success"
+
+  mixed-linux-sandbox:
+    runs-on: blacksmith-2vcpu-bmi-node
+    steps:
+      - *checkout
+      - uses: ./.github/actions/setup
+        with:
+          workspace: '@n8n-werk/sandbox'
+      - name: Install Bubblewrap
+        run: |
+          sudo apt-get update && sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Run sandbox test suite with Bubblewrap isolation
+        run: pnpm --filter @n8n-werk/sandbox test
+
+  shared-test-host-shard:
+    needs: prepare
+    runs-on: blacksmith-2vcpu-bmi-node
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - *checkout
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.23.0
+          package-manager-cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          key: bench-modules-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            node_modules
+            packages/*/node_modules
+            apps/*/node_modules
+          fail-on-cache-miss: true
+      - *ripgrep
+      - name: Run host tests (shard ${{ matrix.shard }}/3)
+        working-directory: packages/host
+        run: node --import tsx --import ./raw-loader.mjs --test --test-shard=${{ matrix.shard }}/3 'test/**/*.test.ts'
+
+  shared-test-host:
+    needs: shared-test-host-shard
+    if: always() && !cancelled()
+    runs-on: blacksmith-2vcpu-bmi-node
+    steps:
+      - name: Require all host test shards to pass
+        env:
+          SHARDS_RESULT: ${{ needs.shared-test-host-shard.result }}
+        run: test "$SHARDS_RESULT" = "success"
+
+  shared-test-core-shard:
+    needs: prepare
+    runs-on: blacksmith-2vcpu-bmi-node
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - *checkout
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.23.0
+          package-manager-cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          key: bench-modules-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            node_modules
+            packages/*/node_modules
+            apps/*/node_modules
+          fail-on-cache-miss: true
+      - *ripgrep
+      - name: Run core tests (shard ${{ matrix.shard }}/2)
+        working-directory: packages/core
+        run: node --import tsx --test --test-shard=${{ matrix.shard }}/2 'test/**/*.test.ts'
+
+  shared-test-workspaces-rest:
+    needs: prepare
+    runs-on: blacksmith-2vcpu-bmi-node
+    steps:
+      - *checkout
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.23.0
+          package-manager-cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          key: bench-modules-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            node_modules
+            packages/*/node_modules
+            apps/*/node_modules
+          fail-on-cache-miss: true
+      - *ripgrep
+      - run: pnpm --filter './packages/*' --filter './apps/*' --filter '!@n8n-werk/host' --filter '!@n8n-werk/sandbox' --filter '!@n8n-werk/core' -r --if-present --no-sort --workspace-concurrency=4 test
+
+  shared-test-workspaces:
+    needs: [shared-test-core-shard, shared-test-workspaces-rest]
+    if: always() && !cancelled()
+    runs-on: blacksmith-2vcpu-bmi-node
+    steps:
+      - name: Require all workspace test shards to pass
+        env:
+          CORE_RESULT: ${{ needs.shared-test-core-shard.result }}
+          REST_RESULT: ${{ needs.shared-test-workspaces-rest.result }}
+        run: test "$CORE_RESULT" = "success" && test "$REST_RESULT" = "success"
+
+  shared-linux-sandbox:
+    needs: prepare
+    runs-on: blacksmith-2vcpu-bmi-node
+    steps:
+      - *checkout
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.23.0
+          package-manager-cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          key: bench-modules-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            node_modules
+            packages/*/node_modules
+            apps/*/node_modules
+          fail-on-cache-miss: true
+      - name: Install Bubblewrap
+        run: |
+          sudo apt-get update && sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Run sandbox test suite with Bubblewrap isolation
+        run: pnpm --filter @n8n-werk/sandbox test
 
   macos-tests:
     runs-on: blacksmith-6vcpu-macos-26
@@ -123,31 +391,6 @@ jobs:
       - name: Run macOS-specific desktop tests
         working-directory: apps/desktop
         run: node --import tsx --import @n8n-werk/host/raw-loader --experimental-test-module-mocks --test test/updater.test.ts test/keep-awake.test.ts test/terminal-appearance.test.ts
-
-  linux-appimage:
-    runs-on: ubuntu-24.04
-    steps:
-      - *checkout
-      - uses: ./.github/actions/setup
-        with:
-          workspace: '@n8n-werk/desktop'
-      - uses: ./.github/actions/appimage
-        with:
-          upload: 'false'
-
-  linux-sandbox:
-    runs-on: ubuntu-24.04
-    steps:
-      - *checkout
-      - uses: ./.github/actions/setup
-        with:
-          workspace: '@n8n-werk/sandbox'
-      - name: Install Bubblewrap
-        run: |
-          sudo apt-get update && sudo apt-get install -y bubblewrap
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Run sandbox test suite with Bubblewrap isolation
-        run: pnpm --filter @n8n-werk/sandbox test
 
   workflow-lint:
     runs-on: blacksmith-2vcpu-bmi-node
