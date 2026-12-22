@@ -83,8 +83,7 @@ jobs:
     steps:
       - *checkout
       - uses: ./.github/actions/setup
-        with:
-          workspace: '@n8n-werk/core'
+      - *ripgrep
       - name: Run core tests (shard ${{ matrix.shard }}/2)
         working-directory: packages/core
         run: node --import tsx --test --test-shard=${{ matrix.shard }}/2 'test/**/*.test.ts'
