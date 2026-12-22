@@ -42,6 +42,8 @@ export {
   exportSyncMeta,
   importSyncMeta,
   importSyncThreadBatch,
+  lockedSecretCount,
+  LockedSecretsError,
   readSyncBlob,
   SYNC_BLOB_BATCH_BYTES,
   SYNC_SMALL_BLOB_BYTES,

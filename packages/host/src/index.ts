@@ -160,6 +160,8 @@ export {
   isSafeSyncBlobKey,
   listBlobManifest,
   listDataDirBlobManifest,
+  lockedSecretCount,
+  LockedSecretsError,
   readSyncBlob,
   SYNC_BLOB_BATCH_BYTES,
   SYNC_MAX_BLOB_BATCH_BYTES,

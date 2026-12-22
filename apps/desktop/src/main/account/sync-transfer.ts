@@ -6,6 +6,8 @@ import {
   hostId,
   importSyncMeta,
   importSyncThreadBatch,
+  lockedSecretCount,
+  LockedSecretsError,
   openStorage,
   optimizeStorage as optimizeLocalStorage,
   readSyncBlob,
@@ -93,6 +95,15 @@ export class AccountSyncTransfer {
 
     try {
       if (signal?.aborted) return false;
+
+      // Before anything is uploaded: secrets the keychain can't unlock now would reach the account as ciphertext and
+      // be kept there over the real key (`exportSyncMeta` checks again).
+      const locked = await lockedSecretCount(
+        opened.storage,
+        localSecretCipher(dir),
+      );
+
+      if (locked > 0) throw new LockedSecretsError(locked);
 
       this.deps.setSyncProgress({
         direction: 'upload',

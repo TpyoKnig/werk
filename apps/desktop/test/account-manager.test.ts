@@ -23,7 +23,10 @@ const syncCalls: {
   onOpen?: () => Promise<void> | void;
   onClose?: () => Promise<void> | void;
   onOpenExternal?: (url: string) => void;
+  /** Saved secrets the keychain can't unlock, as `lockedSecretCount` reports them. */
+  lockedSecrets: number;
 } = {
+  lockedSecrets: 0,
   openCount: 0,
   closeCount: 0,
   imports: [],
@@ -57,6 +60,14 @@ mock.module('@n8n-werk/host/desktop', {
       throw new Error('safeStorage is unavailable in these tests');
     },
     measureStorage: async () => ({bytes: 0}),
+    lockedSecretCount: async () => syncCalls.lockedSecrets,
+    LockedSecretsError: class extends Error {
+      constructor(count: number) {
+        super(
+          `${count} saved secrets can't be unlocked with the system keychain.`,
+        );
+      }
+    },
     optimizeStorage: async () => {},
     openStorage: async () => {
       syncCalls.openCount += 1;
@@ -200,6 +211,7 @@ beforeEach(() => {
   syncCalls.onOpen = undefined;
   syncCalls.onClose = undefined;
   syncCalls.onOpenExternal = undefined;
+  syncCalls.lockedSecrets = 0;
 });
 
 afterEach(() => {
@@ -872,6 +884,54 @@ test('manual initial upload rolls back local host and stays unsynced if onSigned
     assert.equal(manager.status().cloudActive, false);
     assert.equal(manager.status().pendingInitialSync, true);
     assert.equal(manager.status().error, 'Remote connect failed');
+  } finally {
+    await srv.close();
+  }
+});
+
+test("initial upload stops before sending anything when saved secrets can't be unlocked, and stays local", async () => {
+  const {AccountManager} = await loadAccount();
+  const dir = makeTempDir();
+  const requests: string[] = [];
+
+  const srv = await startFakeServer((req, res) => {
+    requests.push(req.url ?? '');
+    res.writeHead(200, {'content-type': 'application/json'});
+    res.end(JSON.stringify({version: 1, threads: {}, blobs: {}}));
+  });
+
+  try {
+    seedSignedInSession(dir, srv.url, {synced: false});
+    syncCalls.lockedSecrets = 2;
+    const manager = new AccountManager(
+      () => dir,
+      () => {},
+    );
+
+    let rollbackCalls = 0;
+    let signedIn = false;
+
+    manager.startSyncUpload({
+      beforeExportLocal: async () => {},
+      rollbackLocal: async () => {
+        rollbackCalls += 1;
+      },
+      onSignedIn: async () => {
+        signedIn = true;
+      },
+    });
+
+    await waitFor(() => manager.status().syncProgress === undefined);
+    assert.deepEqual(requests, []);
+    assert.equal(signedIn, false);
+    assert.equal(rollbackCalls, 1);
+    assert.equal(syncCalls.closeCount, syncCalls.openCount);
+    assert.equal(manager.usesRemoteHost, false);
+    assert.equal(manager.status().pendingInitialSync, true);
+    assert.equal(
+      manager.status().error,
+      "2 saved secrets can't be unlocked with the system keychain.",
+    );
   } finally {
     await srv.close();
   }

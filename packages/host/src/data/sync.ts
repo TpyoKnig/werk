@@ -3,7 +3,7 @@ import {mkdir, readFile, stat, writeFile} from 'node:fs/promises';
 import {dirname, join} from 'node:path';
 
 import type {SecretCipher} from '../env';
-import {unwrapPlain} from '../key-cipher';
+import {isKeychainSecret, unwrapPlain} from '../key-cipher';
 import type {ThreadData} from '../stores/workspace/types';
 import {WORKSPACE_COLLECTIONS} from '../stores/workspace/workspace-records';
 import type {BlobStore} from './blob-store';
@@ -735,11 +735,55 @@ export function transformModSecretsJson(
   }
 }
 
-/** Exports workspace collections, documents, and logs without thread histories or blobs. */
+/**
+ * Thrown instead of copying saved secrets the desktop app encrypted with its keychain key when `decrypt` can't read
+ * them: copied as they are, they'd be stored as the key itself, and kept over the right one later.
+ */
+export class LockedSecretsError extends Error {
+  constructor(readonly count: number) {
+    super(
+      `${count === 1 ? 'A saved secret' : `${count} saved secrets`} (API keys, sign-ins, mod secrets) can't be unlocked with the system keychain right now, so your data wasn't synced to your account. Unlock the keychain or allow n8n Werk to use it, then try again, or enter those keys again in Settings.`,
+    );
+
+    this.name = 'LockedSecretsError';
+  }
+}
+
+/** How many saved secrets (`auth.json`, `mod-secrets.json`) are sealed with a keychain key `decrypt` doesn't have. */
+export async function lockedSecretCount(
+  source: Storage,
+  decrypt: Pick<SecretCipher, 'decrypt'>,
+): Promise<number> {
+  let locked = 0;
+
+  const count = (value: string) => {
+    if (isKeychainSecret(value) && decrypt.decrypt(value) === undefined)
+      locked++;
+
+    return value;
+  };
+
+  const auth = await source.documents.read('auth.json');
+  if (auth !== undefined) transformAuthJson(auth, count);
+  const mods = await source.documents.read('mod-secrets.json');
+  if (mods !== undefined) transformModSecretsJson(mods, count);
+
+  return locked;
+}
+
+/**
+ * Exports workspace collections, documents, and logs without thread histories or blobs. With `decrypt`, secrets are
+ * exported readable, and it throws `LockedSecretsError` if any can't be.
+ */
 export async function exportSyncMeta(
   source: Storage,
   decrypt?: Pick<SecretCipher, 'decrypt'>,
 ): Promise<SyncMeta> {
+  if (decrypt) {
+    const locked = await lockedSecretCount(source, decrypt);
+    if (locked > 0) throw new LockedSecretsError(locked);
+  }
+
   const listing = source as unknown as Listing;
   const collections: Record<string, unknown[]> = {};
 

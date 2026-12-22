@@ -12,7 +12,12 @@ import path from 'node:path';
 import {afterEach, test} from 'node:test';
 
 import {fileStorage} from '../src/data/file-storage.ts';
-import {exportSyncMeta, importSyncMeta} from '../src/data/sync.ts';
+import {
+  exportSyncMeta,
+  importSyncMeta,
+  lockedSecretCount,
+  LockedSecretsError,
+} from '../src/data/sync.ts';
 import {
   isKeychainSecret,
   KeyCipher,
@@ -336,4 +341,58 @@ test("a key the keychain can't unlock now isn't moved to a new endpoint without 
     settings().credentials.map(c => c.baseURL),
     ['https://elsewhere.test/v1', 'https://elsewhere.test/v1'],
   );
+});
+
+test("signing in refuses to upload secrets the keychain can't unlock, rather than the ciphertext", async () => {
+  const local = fileStorage(dataDir());
+  const key = keychainCipher(randomBytes(32));
+  // Sealed by another copy's keychain key, or by this one's while it can't be unlocked.
+  const otherKey = keychainCipher(randomBytes(32));
+  await local.documents.write(
+    'auth.json',
+    JSON.stringify({
+      credentials: {ok: key.encrypt('sk-ok'), lost: otherKey.encrypt('sk-x')},
+    }),
+  );
+
+  assert.equal(await lockedSecretCount(local, key), 1);
+  await assert.rejects(exportSyncMeta(local, key), (err: Error) => {
+    assert.ok(err instanceof LockedSecretsError);
+    assert.equal(err.count, 1);
+    assert.match(
+      err.message,
+      /A saved secret .* can't be unlocked with the system keychain .* try again/,
+    );
+
+    return true;
+  });
+
+  // Mod secrets too.
+  await local.documents.write(
+    'auth.json',
+    JSON.stringify({credentials: {ok: key.encrypt('sk-ok')}}),
+  );
+
+  await local.documents.write(
+    'mod-secrets.json',
+    JSON.stringify({mod: {A: otherKey.encrypt('a'), B: otherKey.encrypt('b')}}),
+  );
+
+  assert.equal(await lockedSecretCount(local, key), 2);
+  await assert.rejects(exportSyncMeta(local, key), /2 saved secrets/);
+
+  // Readable again (e.g. the keychain unlocked): uploaded readable.
+  assert.equal(await lockedSecretCount(local, otherKey), 1);
+  await local.documents.write(
+    'auth.json',
+    JSON.stringify({credentials: {ok: otherKey.encrypt('sk-ok')}}),
+  );
+
+  const meta = await exportSyncMeta(local, otherKey);
+  assert.deepEqual(JSON.parse(meta.documents['mod-secrets.json']!), {
+    mod: {A: 'a', B: 'b'},
+  });
+
+  // Without a cipher (a server copying its own storage), values go as they are.
+  await exportSyncMeta(local);
 });
