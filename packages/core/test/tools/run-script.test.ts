@@ -2,10 +2,13 @@ import assert from 'node:assert/strict';
 import {
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
 
@@ -1321,6 +1324,55 @@ test('run_script does not count the wait for approval against its timeout', asyn
   }
 });
 
+test('run_script does not count the wait to reach a folder outside the workspace against its timeout', async () => {
+  const {dir, sandbox} = tempSandbox();
+  const outside = realpathSync(mkdtempSync(path.join(tmpdir(), 'outside-')));
+  const file = path.join(outside, 'notes.txt');
+  writeFileSync(file, 'from outside');
+  const asked: string[] = [];
+  let finished: Extract<CoreEvent, {type: 'tool.finished'}> | undefined;
+
+  const session = approvalSession(
+    sandbox,
+    {
+      title: 'read outside',
+      timeout_ms: 1000,
+      code: `return await fs.read(${JSON.stringify(file)});`,
+    },
+    (ev, s) => {
+      if (ev.type === 'approval.request') {
+        asked.push(ev.action.kind);
+        setTimeout(
+          () =>
+            void s.handle({
+              type: 'approval.respond',
+              requestId: ev.requestId,
+              decision: 'approve',
+            }),
+          1500,
+        );
+      } else if (ev.type === 'tool.finished' && ev.callId === 'c1') {
+        finished = ev;
+      }
+    },
+  );
+
+  try {
+    await session.run('Read it');
+    assert.deepEqual(asked, ['external']);
+    const parsed = JSON.parse(finished?.output ?? '{}') as {
+      result?: unknown;
+      timedOut?: boolean;
+    };
+
+    assert.equal(parsed.timedOut, undefined, finished?.output);
+    assert.equal(parsed.result, 'from outside');
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+    rmSync(outside, {recursive: true, force: true});
+  }
+});
+
 /** An automatic approval check, like the auto policy's classifier, that takes `ms` and lets the call through or asks. */
 function slowCheck(ms: number, decision: 'allow' | 'ask'): Middleware {
   return {
@@ -1485,6 +1537,14 @@ test('run_script withdraws an open approval card when the script ends, so a late
       'the card reads as cancelled, not rejected',
     );
 
+    const finished = events[finishedAt];
+    assert.ok(finished?.type === 'tool.finished');
+    assert.deepEqual(
+      finished.scriptSteps?.map(s => s.status),
+      ['unanswered'],
+      'the command never started, so it is not left as running',
+    );
+
     await session.handle({
       type: 'approval.respond',
       requestId: request.requestId,
@@ -1570,6 +1630,7 @@ test('run_script never starts a command whose approval arrives after the script 
   const jobs = new Jobs();
   let started = 0;
   const start = jobs.start.bind(jobs);
+
   jobs.start = (...args) => {
     started++;
 
@@ -1669,6 +1730,11 @@ test('run_script counts approval waits against its timeout once a card has gone 
     assert.ok(asked < 6, `asked ${asked} times`);
     assert.ok((parsed.meta.approvalWaitMs ?? 0) < 1000);
     assert.match(res.summary, /timed out after 1000ms/);
+    // The last card was still open at the timeout: its command never started either.
+    assert.deepEqual(
+      res.meta?.scriptSteps?.map(s => s.status),
+      Array<string>(asked).fill('unanswered'),
+    );
   } finally {
     rmSync(dir, {recursive: true, force: true});
   }
@@ -1733,24 +1799,145 @@ test('run_script stops its clock for one expiry period at most when cards overla
 test('run_script sh() with jobs clamps a timeout longer than run_command allows', async () => {
   const {dir, sandbox} = tempSandbox();
   const jobs = new Jobs();
+  const ctx = {
+    sandbox,
+    jobs,
+    signal: new AbortController().signal,
+    onOutput: () => {},
+    authorizeTool: async () => ({}),
+  };
+
+  const code = `const r = await sh('echo hi', {timeoutMs: 900000}); return r.output.trim();`;
+
+  try {
+    const res = await runScriptTool().run({title: 'long timeout', code}, ctx);
+    assert.equal(res.ok, true, res.output);
+    assert.equal((JSON.parse(res.output) as {result: unknown}).result, 'hi');
+
+    // A background script has no timeout of its own to clamp to.
+    const ended = await runInBackground(code, ctx);
+    assert.deepEqual(ended, {status: 'completed', result: 'hi'});
+  } finally {
+    jobs.stopAll();
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+/** Runs `code` as a background script and waits for it to end. */
+async function runInBackground(
+  code: string,
+  ctx: Parameters<ReturnType<typeof runScriptTool>['run']>[1],
+): Promise<{status: string; result?: unknown; error?: string}> {
+  const tool = runScriptTool();
+  const started = await tool.run(
+    {title: 'in background', background: true, code},
+    ctx,
+  );
+
+  const {scriptId} = JSON.parse(started.output) as {scriptId: string};
+  const waited = await tool.run(
+    {
+      title: 'wait',
+      code: `const {status, result, error} = await bg.wait('${scriptId}', 5000); return {status, result, error};`,
+    },
+    ctx,
+  );
+
+  return (
+    JSON.parse(waited.output) as {
+      result: {status: string; result?: unknown; error?: string};
+    }
+  ).result;
+}
+
+test('run_script sh() with jobs waits only for the time a slow automatic check left', async () => {
+  const {dir, sandbox} = tempSandbox();
+  const jobs = new Jobs();
+  const limits: number[] = [];
+  const start = jobs.start.bind(jobs);
+
+  jobs.start = (...args) => {
+    const job = start(...args);
+    const wait = job.wait.bind(job);
+
+    job.wait = (ms, ...rest) => {
+      limits.push(ms);
+
+      return wait(ms, ...rest);
+    };
+
+    return job;
+  };
 
   try {
     const res = await runScriptTool().run(
       {
-        title: 'long timeout',
-        code: `const r = await sh('echo hi', {timeoutMs: 900000}); return r.output.trim();`,
+        title: 'slow check',
+        timeout_ms: 6000,
+        code: `return (await sh('echo hi')).output.trim();`,
       },
       {
         sandbox,
         jobs,
         signal: new AbortController().signal,
         onOutput: () => {},
-        authorizeTool: async () => ({}),
+        // No card opens, so the check's 1.5 s come off the script's timeout.
+        authorizeTool: async () => {
+          await new Promise(resolve => setTimeout(resolve, 1500));
+
+          return {};
+        },
       },
     );
 
     assert.equal(res.ok, true, res.output);
-    assert.equal((JSON.parse(res.output) as {result: unknown}).result, 'hi');
+    // 6 s, less the check and the 3 s kept to move the command to the background before the script times out.
+    assert.equal(limits.length, 1);
+    assert.ok(limits[0]! >= 1000 && limits[0]! <= 1510, `${limits[0]}ms`);
+  } finally {
+    jobs.stopAll();
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('a background script that ends withdraws its open approvals but keeps the commands it started', async () => {
+  const {dir, sandbox} = tempSandbox();
+  const jobs = new Jobs();
+  let askedWith: AbortSignal | undefined;
+
+  let approve = () => {};
+
+  try {
+    const ended = await runInBackground(
+      `
+        sh('sleep 0.5 && echo kept > kept.txt');
+        sh('echo pushed > pushed.txt');
+        await new Promise(resolve => setTimeout(resolve, 100));
+        return 'done';
+      `,
+      {
+        sandbox,
+        jobs,
+        signal: new AbortController().signal,
+        onOutput: () => {},
+        authorizeTool: (_def, input, _name, nested) => {
+          if ((input as {command: string}).command.includes('kept'))
+            return Promise.resolve({});
+          askedWith = nested?.signal;
+
+          return new Promise(resolve => {
+            approve = () => resolve({});
+          });
+        },
+      },
+    );
+
+    assert.deepEqual(ended, {status: 'completed', result: 'done'});
+    assert.equal(askedWith?.aborted, true, 'the card was withdrawn');
+    approve();
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    assert.equal(existsSync(path.join(dir, 'pushed.txt')), false);
+    assert.equal(existsSync(path.join(dir, 'kept.txt')), true);
   } finally {
     jobs.stopAll();
     rmSync(dir, {recursive: true, force: true});

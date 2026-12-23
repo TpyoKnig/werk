@@ -57,6 +57,9 @@ const BACKGROUND_DESCRIPTION =
   'reads what it printed. Never detach commands yourself with nohup or & and poll a log with sleep. A foreground ' +
   'command still running at timeout_ms becomes a background job instead of being killed.';
 
+/** The longest a call may wait for its command. */
+export const MAX_COMMAND_TIMEOUT_MS = 600_000;
+
 const commonFields = (background: boolean) => ({
   command: z.string().min(1),
   description: displayText(80)
@@ -77,7 +80,7 @@ const commonFields = (background: boolean) => ({
     .number()
     .int()
     .min(1000)
-    .max(600_000)
+    .max(MAX_COMMAND_TIMEOUT_MS)
     .optional()
     .describe(
       background
