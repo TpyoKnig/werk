@@ -3322,7 +3322,7 @@ export function App() {
         whileRunning={settings?.messageWhileRunning}
         sending={sending}
         suggestion={
-          orchestratorId || settings?.promptSuggestions === false
+          settings?.promptSuggestions === false
             ? null
             : session.promptSuggestion
         }
