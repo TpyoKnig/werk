@@ -385,9 +385,11 @@ export class PreviewStage {
   private prune(): void {
     const extra = Math.max(0, this.keys.length - MAX_STAGED);
 
-    for (const key of this.keys.splice(0, extra)) {
+    for (const key of this.keys.slice(0, extra)) {
       rmSync(join(this.dir, `${key}.json`), {force: true});
       rmSync(join(this.dir, key), {force: true});
+      // Only once its files are gone, so a deletion that failed is tried again next time.
+      this.keys.shift();
     }
   }
 }
