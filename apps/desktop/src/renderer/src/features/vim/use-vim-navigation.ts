@@ -21,7 +21,6 @@ import {hintsFor} from './hints';
 import {
   gateKey,
   isAltAfterChord,
-  keepsForText,
   type KeyRun,
   keyToken,
   matchKeys,
@@ -271,7 +270,10 @@ export function useVimNavigation(enabled: boolean, actions: VimActions): void {
     let run: KeyRun = NO_RUN;
     let stayNormalUntil = 0;
     /** When the keyboard last came onto a waiting card from outside it. */
-    let onCardSince = 0;
+    let onCardSince = document.activeElement?.closest(NAV.card)
+      ? performance.now()
+      : 0;
+
     /** Looks taken again later; cleared with the listener, so none lands after it's gone. */
     const timers = new Set<number>();
 
@@ -445,8 +447,6 @@ export function useVimNavigation(enabled: boolean, actions: VimActions): void {
       const region = regionOf(target);
       const contexts = contextsFor(target, region);
       const typing = focusKind(target) === 'typing';
-      // Only as a run's first key: `C-w` then `C-h` is still the run's.
-      if (!run.keys && keepsForText(token, {mac: IS_MAC, typing})) return;
       const step = readKey(
         keymap,
         contexts,
@@ -454,6 +454,7 @@ export function useVimNavigation(enabled: boolean, actions: VimActions): void {
         token,
         performance.now(),
         typing,
+        IS_MAC,
       );
 
       if (step.kind === 'pending') {
@@ -502,6 +503,13 @@ export function useVimNavigation(enabled: boolean, actions: VimActions): void {
           if (!e.defaultPrevented && document.activeElement === target)
             toNormal();
         }, 0);
+
+        return;
+      }
+
+      // Holding a card key (e.g. Shift+A) must not confirm on key repeat after opening a rule list.
+      if (isCardCommand(step.command) && e.repeat) {
+        takeKey(e);
 
         return;
       }

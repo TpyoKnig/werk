@@ -253,11 +253,16 @@ export function readKey(
   token: string,
   now: number,
   typing: boolean,
+  mac = false,
 ): KeyStep {
   if (contexts.length === 0) return {kind: 'none', take: false};
 
   if (from.keys && typing && from.typed > 0 && now - from.at > TYPED_RUN_MS)
-    return readKey(keymap, contexts, NO_RUN, token, now, typing);
+    return readKey(keymap, contexts, NO_RUN, token, now, typing, mac);
+
+  // Only as a run's first key: `C-w` then `C-h` is still the run's.
+  if (!from.keys && keepsForText(token, {mac, typing}))
+    return {kind: 'none', take: false};
 
   const match = matchKeys(keymap, contexts, from.keys, token);
 
@@ -285,7 +290,7 @@ export function readKey(
     };
 
   if (from.keys && typing)
-    return readKey(keymap, contexts, NO_RUN, token, now, typing);
+    return readKey(keymap, contexts, NO_RUN, token, now, typing, mac);
 
   return {kind: 'none', take: Boolean(from.keys)};
 }

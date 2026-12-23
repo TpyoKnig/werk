@@ -830,6 +830,43 @@ test("on a Mac a field keeps the Ctrl keys it edits text with, so Ctrl+H and Ctr
   // Out of a field, and on Windows and Linux (Alt moves panes there), Vim mode reads them as before.
   assert.equal(keepsForText('C-h', {mac: true, typing: false}), false);
   assert.equal(keepsForText('C-h', {mac: false, typing: true}), false);
+
+  // Typing `j` (which starts the `j k` run) then pressing Ctrl+H must still stay in the field on macOS,
+  // both within TYPED_RUN_MS and after it expires.
+  const afterJ = readKey(
+    DEFAULT_KEYMAP,
+    COMPOSER,
+    NO_RUN,
+    'j',
+    1000,
+    true,
+    true,
+  );
+
+  assert.equal(afterJ.kind, 'pending');
+  assert.deepEqual(
+    readKey(DEFAULT_KEYMAP, COMPOSER, afterJ.run, 'C-h', 1050, true, true),
+    {kind: 'none', take: false},
+  );
+
+  assert.deepEqual(
+    readKey(
+      DEFAULT_KEYMAP,
+      COMPOSER,
+      afterJ.run,
+      'C-h',
+      1000 + TYPED_RUN_MS + 50,
+      true,
+      true,
+    ),
+    {kind: 'none', take: false},
+  );
+
+  // Outside a text field on macOS, Ctrl+H still moves panes.
+  assert.equal(
+    readKey(DEFAULT_KEYMAP, TRANSCRIPT, NO_RUN, 'C-h', 1000, false, true).kind,
+    'run',
+  );
 });
 
 test('off a Mac, letting go of Alt after Vim mode took a chord with it is kept from the menu bar', () => {

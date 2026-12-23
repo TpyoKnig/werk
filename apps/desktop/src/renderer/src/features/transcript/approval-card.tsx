@@ -111,6 +111,17 @@ export function ApprovalCard({
     <div
       ref={cardRef}
       {...(pending && CARD_TARGET)}
+      onKeyDown={
+        pending && choosing
+          ? e => {
+              if (e.key !== 'Escape') return;
+              e.preventDefault();
+              e.stopPropagation();
+              setChoosing(false);
+              alwaysRef.current?.focus();
+            }
+          : undefined
+      }
       className={cn(
         'overflow-hidden rounded-[16px] border border-hairline bg-surface-card',
         item.status === 'rejected' && !item.expired && 'opacity-65',
@@ -253,15 +264,7 @@ export function ApprovalCard({
       </div>
       {item.expired && fix && <RunItNow item={item} fix={fix} />}
       {pending && choosing && (
-        <fieldset
-          className="flex flex-col gap-1 px-4 pt-2.5"
-          onKeyDown={e => {
-            if (e.key !== 'Escape') return;
-            e.stopPropagation();
-            setChoosing(false);
-            alwaysRef.current?.focus();
-          }}
-        >
+        <fieldset className="flex flex-col gap-1 px-4 pt-2.5">
           <legend className="pb-1 type-caption text-muted-ink">
             Always allow:
           </legend>
@@ -288,10 +291,10 @@ export function ApprovalCard({
         </fieldset>
       )}
       {pending && (
-        <div className="flex items-center gap-1.5 py-2 pr-2.5 pl-4">
+        <div className="flex flex-wrap items-center justify-end gap-1.5 py-2 pr-2.5 pl-4">
           {/* A quiet line rather than a field: most answers are a click, a note is the exception. */}
           <input
-            className="h-7 min-w-0 flex-1 bg-transparent type-small text-ink outline-none placeholder:text-muted-soft"
+            className="h-7 min-w-32 flex-1 bg-transparent type-small text-ink outline-none placeholder:text-muted-soft"
             placeholder="Or tell the agent what to do instead…"
             aria-label="Note for the agent"
             value={note}
