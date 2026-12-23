@@ -216,8 +216,22 @@ test('saved secrets fill ${NAME} values, and a missing one is an error rather th
   assert.deepEqual(service.view().secrets, ['LOOP_TEST_PREFIX']);
 });
 
+test('authKey normalizes valid URLs and falls back cleanly on malformed or empty input', () => {
+  assert.equal(
+    authKey('https://example.com/mcp?team=1#hash'),
+    'https://example.com/mcp',
+  );
+
+  assert.equal(authKey(''), '');
+  assert.equal(authKey('not a url'), 'not a url');
+});
+
 test("a server whose address isn't a web URL reports it without hiding or stopping the others", async () => {
-  const urls = new Map([['LOOP_TEST_URL', 'internal.example/mcp?key=s3cret']]);
+  const urls = new Map([
+    ['LOOP_TEST_URL', 'internal.example/mcp?key=s3cret'],
+    ['LOOP_EMPTY_URL', ''],
+  ]);
+
   const {globalFile, service} = setup({
     secrets: {names: () => [...urls.keys()], get: n => urls.get(n)},
   });
@@ -227,6 +241,8 @@ test("a server whose address isn't a web URL reports it without hiding or stoppi
       noScheme: {url: 'example.com/mcp'},
       hostPort: {url: 'localhost:3000/mcp'},
       fromSecret: {url: '${LOOP_TEST_URL}'},
+      emptySecret: {url: '${LOOP_EMPTY_URL}'},
+      spaces: {url: '   '},
       off: {url: 'example.com/mcp', disabled: true},
       remote: {url: 'https://example.com/mcp?team=1', disabled: true},
       s: server(),
@@ -236,7 +252,13 @@ test("a server whose address isn't a web URL reports it without hiding or stoppi
   const states = () =>
     new Map(service.view().servers.map(s => [s.name, s] as const));
 
-  for (const name of ['noScheme', 'hostPort', 'fromSecret']) {
+  for (const name of [
+    'noScheme',
+    'hostPort',
+    'fromSecret',
+    'emptySecret',
+    'spaces',
+  ]) {
     assert.equal(states().get(name)?.state, 'error');
     assert.match(states().get(name)?.error ?? '', /https:\/\//);
     assert.doesNotMatch(states().get(name)?.error ?? '', /s3cret/);

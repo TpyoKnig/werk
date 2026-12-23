@@ -571,3 +571,49 @@ test('guidelines are capped at 4000 characters in SettingsUpdate and ProjectInpu
     false,
   );
 });
+
+test('memoryApply defaults omitted confidence to observed on add without affecting update', () => {
+  const schema = invokes.memoryApply.args;
+
+  const added = schema.parse([
+    {kind: 'user'},
+    {kind: 'add', fields: {text: 'Use pnpm'}},
+  ]);
+
+  assert.equal(added[1].kind, 'add');
+
+  if (added[1].kind === 'add') {
+    assert.equal(added[1].fields.confidence, 'observed');
+  }
+
+  const inferred = schema.parse([
+    {kind: 'user'},
+    {
+      kind: 'add',
+      fields: {text: 'Prefers short replies', confidence: 'inferred'},
+    },
+  ]);
+
+  if (inferred[1].kind === 'add') {
+    assert.equal(inferred[1].fields.confidence, 'inferred');
+  }
+
+  assert.equal(
+    schema.safeParse([
+      {kind: 'user'},
+      {kind: 'add', fields: {text: 'Bad', confidence: 'high'}},
+    ]).success,
+    false,
+  );
+
+  const updated = schema.parse([
+    {kind: 'user'},
+    {kind: 'update', entryId: 'm_1', fields: {text: 'Updated'}},
+  ]);
+
+  assert.equal(updated[1].kind, 'update');
+
+  if (updated[1].kind === 'update') {
+    assert.equal(updated[1].fields.confidence, undefined);
+  }
+});

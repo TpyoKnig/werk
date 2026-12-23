@@ -11,6 +11,7 @@ import {z} from 'zod';
 export type GhFailure =
   | {kind: 'no-gh'}
   | {kind: 'no-auth'}
+  | {kind: 'detached-head'}
   | {kind: 'no-pr'}
   | {kind: 'no-checks'}
   | {kind: 'other'; message: string};
@@ -22,6 +23,8 @@ export function classifyGhError(
 ): GhFailure {
   if (code === 'ENOENT') return {kind: 'no-gh'};
   if (/gh auth login/i.test(stderr)) return {kind: 'no-auth'};
+  if (/not on any branch|detached HEAD/i.test(stderr))
+    return {kind: 'detached-head'};
   if (/no pull requests found/i.test(stderr)) return {kind: 'no-pr'};
   if (/no checks reported/i.test(stderr)) return {kind: 'no-checks'};
 

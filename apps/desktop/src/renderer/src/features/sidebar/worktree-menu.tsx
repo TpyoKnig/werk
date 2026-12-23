@@ -167,7 +167,9 @@ export function worktreeMenu({
   return sections(
     <>
       <DropdownMenuItem
-        onClick={() => void host.newThread(project.id, worktree.id)}
+        onClick={() =>
+          void host.newThread(project.id, worktree.id).catch(() => {})
+        }
         disabled={!!worktree.problem}
       >
         <ComposeIcon size={13} />

@@ -94,7 +94,7 @@ export function PlaceGroup({
 
   const startNewThread = () => {
     onOpenThread?.();
-    void host.newThread(project.id, worktree?.id, placement);
+    void host.newThread(project.id, worktree?.id, placement).catch(() => {});
   };
 
   const groups = groupPlaceThreads(own);

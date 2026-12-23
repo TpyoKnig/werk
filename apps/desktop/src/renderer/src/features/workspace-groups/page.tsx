@@ -587,7 +587,9 @@ function Details({
               )}
               <Button
                 onClick={() =>
-                  void host.newThread(project.id, active.id, active.placement)
+                  void host
+                    .newThread(project.id, active.id, active.placement)
+                    .catch(() => {})
                 }
               >
                 New thread

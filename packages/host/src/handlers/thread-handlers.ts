@@ -1087,12 +1087,18 @@ export function threadHandlers(
     async watchCheckout(at) {
       // The folders threadGit works in; a cloud thread's are on its machine, so there's nothing here to watch.
       const meta = typeof at === 'string' ? store.thread(at) : undefined;
-      const folders =
-        typeof at !== 'string'
-          ? store.checkoutMounts(at)
-          : meta
-            ? store.mounts(meta.projectId, at)
-            : [];
+      let folders: {name: string; path: string}[] = [];
+
+      if (typeof at !== 'string') {
+        const project = store.project(at.projectId);
+        const hasWorktree =
+          !at.worktreeId ||
+          Boolean(project?.worktrees?.some(w => w.id === at.worktreeId));
+
+        if (project && hasWorktree) folders = store.checkoutMounts(at);
+      } else if (meta) {
+        folders = store.mounts(meta.projectId, at);
+      }
 
       await ctx.checkoutWatch.start(
         folders.map(f => ({name: f.name, abs: f.path})),

@@ -419,7 +419,7 @@ export function ProjectThreads({
 
         // From the palette, the user goes on in the new worktree, as the sidebar may be folded or hidden.
         if (after && result.worktreeId)
-          void host.newThread(project.id, result.worktreeId);
+          void host.newThread(project.id, result.worktreeId).catch(() => {});
       })
       .catch(err =>
         showNotice({

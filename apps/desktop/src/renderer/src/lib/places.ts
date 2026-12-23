@@ -263,7 +263,16 @@ export async function returnToProject(
   }
 
   const last = lastPlaces()[projectId];
-  if (last) return returnToPlace(threads, last);
+
+  if (last) {
+    try {
+      await returnToPlace(threads, last);
+
+      return;
+    } catch {
+      // Stale saved place (e.g. a removed worktree): fall back to the project's latest thread or main checkout.
+    }
+  }
 
   let latest: ThreadSummary | null = null;
 
@@ -292,11 +301,17 @@ export async function returnToPlace(
   const last = views[key];
 
   if (key in views && last === null) {
-    await host.newThread(
-      place.projectId,
-      place.worktreeId ?? undefined,
-      place.placement,
-    );
+    try {
+      await host.newThread(
+        place.projectId,
+        place.worktreeId ?? undefined,
+        place.placement,
+      );
+    } catch (err) {
+      if (!place.worktreeId || !/worktree not found/i.test(String(err)))
+        throw err;
+      await host.newThread(place.projectId, undefined, place.placement);
+    }
 
     return;
   }
@@ -319,7 +334,19 @@ export async function returnToPlace(
     )
   )
     await host.openThread(thread.id);
-  else await openPlace(threads, place);
+  else {
+    try {
+      await openPlace(threads, place);
+    } catch (err) {
+      if (!place.worktreeId || !/worktree not found/i.test(String(err)))
+        throw err;
+      await openPlace(threads, {
+        projectId: place.projectId,
+        worktreeId: null,
+        placement: place.placement,
+      });
+    }
+  }
 }
 
 /** What the agent is asked when a merge or rebase hit conflicts, from the sidebar's notice or the conflicts page. */

@@ -160,8 +160,13 @@ export function DraftItem({
   const open = () => {
     onOpen?.();
     if (groupId && groupId !== 'default')
-      void host.newThread(project.id, null, placement, parentId, groupId);
-    else void host.newThread(project.id, worktreeId, placement, parentId);
+      void host
+        .newThread(project.id, null, placement, parentId, groupId)
+        .catch(() => {});
+    else
+      void host
+        .newThread(project.id, worktreeId, placement, parentId)
+        .catch(() => {});
   };
 
   // As archiving a thread does: the open page gives way to the row below it, and Undo brings the text back.
@@ -188,13 +193,15 @@ export function DraftItem({
 
     if (active && below) {
       const next = pageOf(below);
-      void host.newThread(
-        below.project.id,
-        next.worktreeId,
-        next.placement,
-        below.parentId ?? null,
-        below.groupId,
-      );
+      void host
+        .newThread(
+          below.project.id,
+          next.worktreeId,
+          next.placement,
+          below.parentId ?? null,
+          below.groupId,
+        )
+        .catch(() => {});
     } else if (nextThread) void host.openThread(nextThread);
 
     const id = showNotice({

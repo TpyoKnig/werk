@@ -25,6 +25,7 @@ import {
 import {type Artifacts, versionAt} from '@/features/artifacts';
 import {BotHeader, BotHello} from '@/features/bots/bot-hello';
 import {botLook} from '@/features/bots/bot-look';
+import {collectBotProjectIds} from '@/features/bots/bot-project-ids';
 import type {BotWaitingSummary} from '@/features/bots/bot-tree';
 import {BotsOverviewPage} from '@/features/bots/bots-overview-page';
 import {routineBusyReason, runRoutineNow} from '@/features/bots/run-routine';
@@ -660,20 +661,32 @@ export function MainPage(props: Props): ReactNode {
           />
         );
 
+      const botProjectIds = collectBotProjectIds(
+        props.bots,
+        workspace.projects,
+      );
+
       return (
         <McpIconsContext.Provider value={props.mcpIcons}>
           <NewThread
             project={project}
-            projects={workspace.projects}
+            projects={workspace.projects.filter(p => !botProjectIds.has(p.id))}
             onProject={id => {
-              if (id !== project.id) void host.newThread(id);
+              if (id !== project.id && !botProjectIds.has(id)) {
+                void host
+                  .newThread(id)
+                  .catch((err: unknown) => console.error(err));
+              }
             }}
             onNewProject={() => nav.openProject(null)}
             worktreeId={worktreeId}
             placement={placement}
-            onPlace={id =>
-              void host.newThread(project.id, id ?? undefined, placement)
-            }
+            onPlace={id => {
+              if (botProjectIds.has(project.id)) return;
+              void host
+                .newThread(project.id, id ?? undefined, placement)
+                .catch((err: unknown) => console.error(err));
+            }}
             onNewWorktree={
               canNewWorktree(project.id)
                 ? () => requestNewWorktree(project.id)

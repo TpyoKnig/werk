@@ -92,9 +92,9 @@ export function markNeedsSignIn(store: AuthStore, key: string): void {
 
 /** Sign-in for one server URL, so the same server used by several projects is signed in once. */
 export const authKey = (url: string) => {
-  const u = new URL(url);
+  const u = URL.parse(url);
 
-  return `${u.origin}${u.pathname}`;
+  return u ? `${u.origin}${u.pathname}` : url;
 };
 
 /** A client made for the server ahead of time, used instead of registering n8n Loop with it. */

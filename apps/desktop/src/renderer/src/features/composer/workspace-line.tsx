@@ -149,8 +149,12 @@ export function WorkspaceLine({
   const mainLabel = currentBranch ?? localName;
 
   const askAgentHere = async (text: string) => {
-    await host.newThread(project.id, undefined, placement);
-    await host.sendMessage({text, attachments: []});
+    try {
+      await host.newThread(project.id, undefined, placement);
+      await host.sendMessage({text, attachments: []});
+    } catch (err) {
+      setNotice({error: ipcErrorMessage(err), placement});
+    }
   };
 
   const switchBranch = async (target: string, create?: boolean) => {
@@ -451,21 +455,33 @@ export function WorkspaceLine({
         }
         onSwitch={(target, create) => void switchBranch(target, create)}
         onWorktree={target =>
-          void host.createWorktree(project.id, {
-            existing: target,
-            placement,
-          })
+          void host
+            .createWorktree(project.id, {
+              existing: target,
+              placement,
+            })
+            .catch(err => setNotice({error: ipcErrorMessage(err), placement}))
         }
         onGoTo={name => {
           const w = worktrees.find(x => x.name === name);
           if (!w) return;
           if (onGoToWorktree) onGoToWorktree(w.id);
-          else void host.newThread(project.id, w.id, placement);
+          else
+            void host
+              .newThread(project.id, w.id, placement)
+              .catch(err =>
+                setNotice({error: ipcErrorMessage(err), placement}),
+              );
         }}
         onAgent={text => void askAgentHere(text)}
         onNewWorktree={() => {
           if (onNewWorktree) onNewWorktree();
-          else void host.createWorktree(project.id, {placement});
+          else
+            void host
+              .createWorktree(project.id, {placement})
+              .catch(err =>
+                setNotice({error: ipcErrorMessage(err), placement}),
+              );
         }}
         actions={branchActions}
       />

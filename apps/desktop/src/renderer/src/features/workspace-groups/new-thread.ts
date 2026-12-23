@@ -33,7 +33,9 @@ export function newGroupThread(
   plain: boolean,
 ): boolean {
   if (plain) {
-    void host.newThread(project.id, null, placement, null, group.id);
+    void host
+      .newThread(project.id, null, placement, null, group.id)
+      .catch(() => {});
 
     return true;
   }
@@ -47,7 +49,9 @@ export function newGroupThread(
   );
 
   if (worktree) {
-    void host.newThread(project.id, worktree.id, worktree.placement);
+    void host
+      .newThread(project.id, worktree.id, worktree.placement)
+      .catch(() => {});
 
     return true;
   }

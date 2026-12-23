@@ -1341,7 +1341,7 @@ export class McpService {
         }
 
         // Checked once filled in: everything after this parses the address, and one that can't be would fail the whole list.
-        if (config.url && !isWebUrl(config.url)) {
+        if (config.url !== undefined && !isWebUrl(config.url)) {
           return {
             server,
             key,

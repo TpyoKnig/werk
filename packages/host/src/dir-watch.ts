@@ -1,7 +1,12 @@
-import {statSync} from 'node:fs';
+import {existsSync, statSync} from 'node:fs';
 import {Worker} from 'node:worker_threads';
 
 import type {FromWatchThread, ToWatchThread} from './dir-watch-thread';
+
+/** Whether a directory path currently exists on disk. */
+export function dirExists(dir: string): boolean {
+  return existsSync(dir);
+}
 
 /** A folder being watched; `close` stops it. */
 export interface DirWatch {

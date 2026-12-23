@@ -540,7 +540,16 @@ export class LocalWorkspaceFS implements WorkspaceFS {
     if (!path) return this.mounts.map(m => ({name: m.name, dir: true}));
     const abs = this.folderPath(path);
 
-    const entries = await readdir(abs, {withFileTypes: true});
+    let entries;
+
+    try {
+      entries = await readdir(abs, {withFileTypes: true});
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return [];
+      throw err;
+    }
+
     let kept = entries.filter(e => e.name !== '.git' && e.name !== '.DS_Store');
 
     // Default to hiding dotfiles on gitless folders when callers don't specify `options.dotfiles` (e.g. command palette).

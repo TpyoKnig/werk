@@ -295,7 +295,8 @@ export function CompareEditor({
       hideUnchangedRegions: {enabled: true, contextLineCount: 3},
     });
 
-    diff.setModel({original, modified});
+    const diffViewModel = diff.createViewModel({original, modified});
+    diff.setModel(diffViewModel);
     diff
       .getModifiedEditor()
       .addCommand(monacoKeys('save-file'), () => on.current.onSave());
@@ -306,9 +307,15 @@ export function CompareEditor({
 
     return () => {
       sub.dispose();
+      // Monaco 0.52 leaks the RefCounted wrapper created inside setModel(), so disposing the editor alone
+      // never disposes the DiffEditorViewModel (or cancels its in-flight worker diff). Dispose it directly
+      // right after the editor so the cancellation token fires before the deferred model disposal.
       diff.dispose();
-      original.dispose();
-      modified.dispose();
+      diffViewModel.dispose();
+      setTimeout(() => {
+        original.dispose();
+        modified.dispose();
+      }, 0);
     };
   }, [path]);
 

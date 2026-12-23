@@ -193,20 +193,24 @@ export function useGitActions(
     paths: string[] = [],
     operation?: 'merge' | 'rebase',
   ) => {
-    await openPlace(threads, {
-      projectId: project.id,
-      worktreeId,
-      placement: pl,
-    });
+    try {
+      await openPlace(threads, {
+        projectId: project.id,
+        worktreeId,
+        placement: pl,
+      });
 
-    const req = resolveConflictsRequest(paths, operation);
-    await host.sendMessage({
-      text: req.text,
-      intent: req.intent,
-      attachments: [],
-    });
+      const req = resolveConflictsRequest(paths, operation);
+      await host.sendMessage({
+        text: req.text,
+        intent: req.intent,
+        attachments: [],
+      });
 
-    setNotice(null);
+      setNotice(null);
+    } catch (err) {
+      setNotice({error: ipcErrorMessage(err), placement: pl});
+    }
   };
 
   const pullLocal = async (branch: string, pl: Placement) => {
@@ -234,17 +238,22 @@ export function useGitActions(
 
     if (problem === null) return;
     setNotice(null);
-    await host.newThread(project.id, undefined, pl);
-    await host.sendMessage({
-      text: [
-        `Pulling \`${branch}\` in ${main} (\`git pull --rebase --autostash\`) failed:`,
-        '```',
-        problem,
-        '```',
-        'Work out why and get the branch up to date with its remote. If it needs a merge or rebase, or anything that could drop local or remote commits, explain the options and ask before doing it.',
-      ].join('\n'),
-      attachments: [],
-    });
+
+    try {
+      await host.newThread(project.id, undefined, pl);
+      await host.sendMessage({
+        text: [
+          `Pulling \`${branch}\` in ${main} (\`git pull --rebase --autostash\`) failed:`,
+          '```',
+          problem,
+          '```',
+          'Work out why and get the branch up to date with its remote. If it needs a merge or rebase, or anything that could drop local or remote commits, explain the options and ask before doing it.',
+        ].join('\n'),
+        attachments: [],
+      });
+    } catch (err) {
+      setNotice({error: ipcErrorMessage(err), placement: pl});
+    }
   };
 
   const pullWorktree = async (
@@ -330,8 +339,13 @@ export function useGitActions(
 
   const askAgentHere = async (pl: Placement, text: string) => {
     setNotice(null);
-    await host.newThread(project.id, undefined, pl);
-    await host.sendMessage({text, attachments: []});
+
+    try {
+      await host.newThread(project.id, undefined, pl);
+      await host.sendMessage({text, attachments: []});
+    } catch (err) {
+      setNotice({error: ipcErrorMessage(err), placement: pl});
+    }
   };
 
   const switchLocal = async (

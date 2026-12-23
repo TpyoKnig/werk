@@ -1,6 +1,6 @@
 import {join, resolve} from 'node:path';
 
-import {type DirWatch, watchDir} from './dir-watch';
+import {dirExists, type DirWatch, watchDir} from './dir-watch';
 import {git} from './git/git';
 
 /** How long changes are gathered before the folders they touched are pushed. */
@@ -272,12 +272,20 @@ export class CheckoutWatch {
 
   constructor(private readonly onChange: () => void) {}
 
-  /** Replaces any watch with one on `roots`; throws when a folder can't be watched. */
+  /** Replaces any watch with one on `roots`; folders missing on disk are skipped quietly. */
   async start(roots: {name: string; abs: string}[]): Promise<void> {
     this.stop();
     const generation = this.generation;
-    this.files.start(roots);
-    const repos = (await Promise.all(roots.map(r => gitDirs(r.abs)))).filter(
+    const existing = roots.filter(r => dirExists(r.abs));
+    if (existing.length === 0) return;
+
+    try {
+      this.files.start(existing);
+    } catch (err) {
+      if (!isMissingDirError(err)) throw err;
+    }
+
+    const repos = (await Promise.all(existing.map(r => gitDirs(r.abs)))).filter(
       r => r !== null,
     );
 
@@ -301,16 +309,26 @@ export class CheckoutWatch {
     recursive: boolean,
     wanted: (name: string | null) => boolean,
   ): void {
-    this.releases.push(
-      acquireWatch(dir, recursive, undefined, {
-        onEvent: name => {
-          if (wanted(name)) this.changed.call();
-        },
-        // A git folder that goes away, e.g. a removed worktree's, just stops being watched.
-        onError: () => {},
-      }),
-    );
+    try {
+      this.releases.push(
+        acquireWatch(dir, recursive, undefined, {
+          onEvent: name => {
+            if (wanted(name)) this.changed.call();
+          },
+          // A git folder that goes away, e.g. a removed worktree's, just stops being watched.
+          onError: () => {},
+        }),
+      );
+    } catch (err) {
+      if (!isMissingDirError(err)) throw err;
+    }
   }
+}
+
+function isMissingDirError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | null | undefined)?.code;
+
+  return code === 'ENOENT' || code === 'ENOTDIR';
 }
 
 /** Where git keeps a checkout's index and HEAD, and its branches: the same folder except in a linked worktree. Null outside git. */

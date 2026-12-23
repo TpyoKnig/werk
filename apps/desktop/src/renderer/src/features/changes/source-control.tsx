@@ -636,8 +636,12 @@ export const SourceControl = memo(function SourceControl({
   const pl = place?.placement ?? 'local';
 
   const goTo = (name: string) => {
+    if (project?.botId) return;
     const w = worktrees.find(x => x.name === name);
-    if (place && w) void host.newThread(place.projectId, w.id);
+    if (place && w)
+      void host
+        .newThread(place.projectId, w.id)
+        .catch(err => setActionNotice({error: ipcErrorMessage(err)}));
   };
 
   const switchBranch = async (branch: string, create?: boolean) => {
@@ -681,11 +685,19 @@ export const SourceControl = memo(function SourceControl({
     await checks.reload();
   };
 
-  /** Hands a git job to the agent, in a new thread in Local. */
+  /** Hands a git job to the agent, in a new thread in Local (or the bot's own conversation). */
   const askAgent = async (text: string) => {
     if (!local) return;
-    await host.newThread(local.projectId, undefined, pl);
-    await host.sendMessage({text, attachments: []});
+
+    try {
+      if (!project?.botId) {
+        await host.newThread(local.projectId, undefined, pl);
+      }
+
+      await host.sendMessage({text, attachments: []});
+    } catch (err) {
+      setActionNotice({error: ipcErrorMessage(err)});
+    }
   };
 
   /** Runs a branch-level git action (merge/rebase) and refreshes both the panel and place status. */
@@ -1111,14 +1123,22 @@ export const SourceControl = memo(function SourceControl({
                     }
                     onAgent={text => void askAgent(text)}
                     onWorktree={branch =>
-                      void host.createWorktree(local.projectId, {
-                        existing: branch,
-                        placement: pl,
-                      })
+                      void host
+                        .createWorktree(local.projectId, {
+                          existing: branch,
+                          placement: pl,
+                        })
+                        .catch(err =>
+                          setActionNotice({error: ipcErrorMessage(err)}),
+                        )
                     }
                     onGoTo={goTo}
                     onNewWorktree={() =>
-                      void host.createWorktree(local.projectId, {placement: pl})
+                      void host
+                        .createWorktree(local.projectId, {placement: pl})
+                        .catch(err =>
+                          setActionNotice({error: ipcErrorMessage(err)}),
+                        )
                     }
                     actions={panelActions}
                   />

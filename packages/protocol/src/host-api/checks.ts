@@ -14,6 +14,8 @@ export const ChecksUnavailable = z.enum([
   'not-github',
   /** The checkout is on the repository's default branch and has no pull request; a feature branch would. */
   'default-branch',
+  /** The checkout isn't on a branch (detached HEAD), so it can't have or create a pull request. */
+  'detached-head',
 ]);
 export type ChecksUnavailable = z.infer<typeof ChecksUnavailable>;
 

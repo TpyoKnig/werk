@@ -337,7 +337,12 @@ export interface MemoryRevision {
 }
 
 export const MemoryChange = z.discriminatedUnion('kind', [
-  z.object({kind: z.literal('add'), fields: MemoryFields}),
+  z.object({
+    kind: z.literal('add'),
+    fields: MemoryFields.extend({
+      confidence: MemoryConfidence.default('observed'),
+    }),
+  }),
   z.object({
     kind: z.literal('update'),
     entryId: z.string().max(100),

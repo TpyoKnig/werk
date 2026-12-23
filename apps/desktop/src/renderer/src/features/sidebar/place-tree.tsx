@@ -712,7 +712,9 @@ export function PlaceTree({
                   triggerTitle={isBoardWorktree ? null : undefined}
                 />
               )}
-              onNewThread={() => void host.newThread(project.id, w.id)}
+              onNewThread={() =>
+                void host.newThread(project.id, w.id).catch(() => {})
+              }
               menu={worktreeMenu({
                 onSwap: reviewSwap,
                 project,
