@@ -56,6 +56,8 @@ export const PrThread = z.object({
   id: z.string(),
   resolved: z.boolean(),
   path: z.string().nullable(),
+  /** First current line on the diff, absent for file-level or outdated comments. */
+  line: z.number().int().positive().nullish(),
   comments: z.array(PrComment),
 });
 export type PrThread = z.infer<typeof PrThread>;

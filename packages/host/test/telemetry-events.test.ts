@@ -9,7 +9,7 @@ import {
   type TelemetryAdapter,
 } from '@n8n-werk/telemetry';
 
-import type {AppContext} from '../src/app-context';
+import {type AppContext, classifyToolError} from '../src/app-context';
 import {botHandlers} from '../src/handlers/bot-handlers';
 import {fileHandlers} from '../src/handlers/file-handlers';
 import {issueHandlers} from '../src/handlers/issue-handlers';
@@ -473,5 +473,38 @@ describe('End-to-end telemetry emission & scrubbing', () => {
     assert.equal(captured[9]!.properties.turn_count, 5);
     assert.equal(captured[10]!.properties.context_limit, 200_000);
     assert.equal(captured[10]!.properties.context_window, 1_000_000);
+  });
+
+  it('classifyToolError treats routine ENOENT/EACCES/ECONN tool errors as tool_error rather than exception', () => {
+    assert.equal(
+      classifyToolError("ENOENT: no such file or directory, open 'foo.ts'"),
+      'tool_error',
+    );
+
+    assert.equal(
+      classifyToolError("EACCES: permission denied, open '/etc/shadow'"),
+      'tool_error',
+    );
+
+    assert.equal(
+      classifyToolError('connect ECONNREFUSED 127.0.0.1:5432'),
+      'tool_error',
+    );
+
+    assert.equal(
+      classifyToolError('Uncaught TypeError: cannot read property'),
+      'exception',
+    );
+
+    assert.equal(classifyToolError('Worker crashed unexpectedly'), 'exception');
+    assert.equal(
+      classifyToolError('Unknown tool: nonexistent'),
+      'unknown_tool',
+    );
+
+    assert.equal(
+      classifyToolError('Invalid schema for arguments'),
+      'parse_error',
+    );
   });
 });

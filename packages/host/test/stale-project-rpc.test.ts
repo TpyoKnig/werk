@@ -4,6 +4,9 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 
+import {HostError} from '@n8n-werk/protocol/host-api/errors';
+
+import {isExpectedRpcError} from '../src/create-host.ts';
 import {createHost} from '../src/index.ts';
 import {testEnv} from './host-env.ts';
 
@@ -89,6 +92,50 @@ test('stale project focus-burst RPCs reject without reporting telemetry errors',
       captured.map(c => c.method),
       ['pickFolders'],
     );
+
+    // Expected HostErrors, canceled auth, and user-facing guardrails must not be reported.
+    const expectedErrors: Error[] = [
+      new HostError('Claude Code is not installed.', {
+        code: 'claude-cli.not-installed',
+      }),
+      new HostError('Claude Code is outdated.', {
+        code: 'claude-cli.outdated',
+      }),
+      new Error('Claude sign-in was canceled.'),
+      new Error('ChatGPT sign-in was canceled.'),
+      new Error('ChatGPT sign-in timed out.'),
+      new Error("Enter the key again when changing a credential's endpoint."),
+      new Error('The agent is still working.'),
+      new Error("Folders can't be attached. Add them to the project instead."),
+      new Error(
+        'No OpenAI API key found. Add an OpenAI key in Settings → Models or set OPENAI_API_KEY.',
+      ),
+      new Error(
+        'No Google API key found. Add a Google API key in Settings → Models or set GEMINI_API_KEY.',
+      ),
+      new Error(
+        'No xAI API key found. Add an xAI key in Settings → Models or set XAI_API_KEY.',
+      ),
+      new Error('Another worktree operation on this project is still running.'),
+    ];
+
+    captured.length = 0;
+
+    for (const err of expectedErrors) {
+      assert.equal(isExpectedRpcError(err), true, err.message);
+      const filteredDispatcher = host.dispatcher(
+        () =>
+          ({
+            pickFolders: () => {
+              throw err;
+            },
+          }) as never,
+      );
+
+      await assert.rejects(filteredDispatcher.call('pickFolders', []));
+    }
+
+    assert.deepEqual(captured, []);
   } finally {
     await host.dispose(100);
   }

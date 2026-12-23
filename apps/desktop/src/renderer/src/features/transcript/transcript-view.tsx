@@ -306,10 +306,20 @@ function TurnClock({startedAt}: {startedAt: number}) {
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), 1_000);
+    let intervalId: ReturnType<typeof setInterval> | null = null;
+    const waitMs = Math.max(0, TURN_CLOCK_AFTER_MS - (Date.now() - startedAt));
+    const startId = setTimeout(() => {
+      setNow(Date.now());
+      intervalId = setInterval(() => {
+        if (!document.hidden) setNow(Date.now());
+      }, 15_000);
+    }, waitMs);
 
-    return () => clearInterval(id);
-  }, []);
+    return () => {
+      clearTimeout(startId);
+      if (intervalId) clearInterval(intervalId);
+    };
+  }, [startedAt]);
 
   const elapsedMs = Math.max(0, now - startedAt);
   if (elapsedMs < TURN_CLOCK_AFTER_MS) return null;
@@ -357,7 +367,9 @@ function ModelStatusNote({
       return () => clearTimeout(id);
     }
 
-    const id = setInterval(() => setNow(Date.now()), 1_000);
+    const id = setInterval(() => {
+      if (!document.hidden) setNow(Date.now());
+    }, 1_000);
 
     return () => clearInterval(id);
   }, [reduced, status.at, status.phase, status.attempt]);
@@ -2906,8 +2918,8 @@ function BotStatusLine({
                 'type-body',
                 awaiting || reduced || !isRotatingWords(words)
                   ? 'text-muted-ink'
-                  : // Light passing over the words, left to right, while it works.
-                    'animate-shimmer bg-[linear-gradient(90deg,var(--color-muted-soft)_0%,var(--color-muted-soft)_40%,var(--color-ink)_50%,var(--color-muted-soft)_60%,var(--color-muted-soft)_100%)] bg-size-[250%_100%] bg-clip-text text-transparent',
+                  : // Composited opacity pulse instead of non-composited background-position shimmer.
+                    'animate-thinking text-muted-ink',
               )}
             >
               {text}

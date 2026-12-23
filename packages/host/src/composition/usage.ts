@@ -1,4 +1,5 @@
 import {
+  type AiCallObservation,
   type AiCallObserver,
   type Catalog,
   priceCall,
@@ -7,6 +8,7 @@ import {
   type UsageMeter,
 } from '@n8n-werk/core';
 import type {UsageRecord} from '@n8n-werk/protocol';
+import {HostError} from '@n8n-werk/protocol/host-api/errors';
 import type {TelemetryClient} from '@n8n-werk/telemetry';
 
 import type {AppContext} from '../app-context';
@@ -32,11 +34,198 @@ import {
 /**
  * Forwards failed model calls to error telemetry without reading prompt/reply content or emitting AI traces.
  */
+const EXPECTED_MODEL_NETWORK_CODES = new Set([
+  'ETIMEDOUT',
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'EPIPE',
+]);
+
+const EXPECTED_PROVIDER_ERROR_CODES = new Set([
+  'rate_limit_exceeded',
+  'rate_limit_error',
+  'insufficient_quota',
+  'billing_hard_limit_reached',
+  'authentication_error',
+  'permission_error',
+  'invalid_api_key',
+  'invalid_grant',
+  'overloaded_error',
+  'server_error',
+  'api_error',
+]);
+
+const EXPECTED_MODEL_ERROR_PATTERNS = [
+  /\b(?:ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|EPIPE|UND_ERR_)\b/i,
+  /\b(?:fetch failed|socket hang up|network error|network timeout|connection reset|connection refused|timed out|request timeout|gateway timeout|bad gateway|service unavailable|overloaded_error)\b/i,
+  /\b(?:invalid[_\s-]?api[_\s-]?key|incorrect api key|api key not valid|authentication_error|unauthorized|invalid_grant|token expired|oauth.*expired|session expired|sign in again|reconnect your|not logged in|missing api key|no api key)\b/i,
+  /\b(?:insufficient[_\s-]?(?:quota|credits|funds|balance)|credit balance is too low|billing|quota exceeded|rate[_\s-]?limit|too many requests|exceeded your current quota)\b/i,
+  /\b(?:byok|organization is not authorized|workspace.*restrict|access denied|permission_error)\b/i,
+  /\bno models? loaded\b/i,
+];
+
+function extractErrorHttpStatus(err: unknown): number | undefined {
+  if (!err || typeof err !== 'object') return undefined;
+  const rec = err as {statusCode?: unknown; status?: unknown; cause?: unknown};
+  if (typeof rec.statusCode === 'number') return rec.statusCode;
+  if (typeof rec.status === 'number') return rec.status;
+  if (rec.cause && rec.cause !== err) return extractErrorHttpStatus(rec.cause);
+
+  return undefined;
+}
+
+function hasHostError(err: unknown, depth = 0): boolean {
+  if (!err || depth > 4) return false;
+  if (err instanceof HostError) return true;
+
+  if (
+    err instanceof Error &&
+    (err.name === 'HostError' || err.name === 'ClaudeCliError')
+  ) {
+    return true;
+  }
+
+  if (typeof err === 'object' && 'cause' in err) {
+    return hasHostError((err as {cause?: unknown}).cause, depth + 1);
+  }
+
+  return false;
+}
+
+function hasTransientNetworkCode(err: unknown, depth = 0): boolean {
+  if (!err || typeof err !== 'object' || depth > 4) return false;
+  const rec = err as {code?: unknown; cause?: unknown};
+
+  if (
+    typeof rec.code === 'string' &&
+    (EXPECTED_MODEL_NETWORK_CODES.has(rec.code) ||
+      rec.code.startsWith('UND_ERR_'))
+  ) {
+    return true;
+  }
+
+  return rec.cause ? hasTransientNetworkCode(rec.cause, depth + 1) : false;
+}
+
+function hasExpectedProviderErrorCode(err: unknown, depth = 0): boolean {
+  if (!err || typeof err !== 'object' || depth > 4) return false;
+  const rec = err as {
+    code?: unknown;
+    type?: unknown;
+    cause?: unknown;
+    error?: unknown;
+    data?: unknown;
+  };
+
+  if (
+    typeof rec.code === 'string' &&
+    EXPECTED_PROVIDER_ERROR_CODES.has(rec.code.toLowerCase())
+  ) {
+    return true;
+  }
+
+  if (
+    typeof rec.type === 'string' &&
+    EXPECTED_PROVIDER_ERROR_CODES.has(rec.type.toLowerCase())
+  ) {
+    return true;
+  }
+
+  if (
+    rec.error &&
+    rec.error !== err &&
+    hasExpectedProviderErrorCode(rec.error, depth + 1)
+  ) {
+    return true;
+  }
+
+  if (
+    rec.data &&
+    rec.data !== err &&
+    hasExpectedProviderErrorCode(rec.data, depth + 1)
+  ) {
+    return true;
+  }
+
+  if (
+    rec.cause &&
+    rec.cause !== err &&
+    hasExpectedProviderErrorCode(rec.cause, depth + 1)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+function extractErrorMessage(err: unknown, depth = 0): string {
+  if (depth > 4) return '';
+  if (typeof err === 'string') return err;
+  if (err instanceof Error) return err.message;
+  if (!err || typeof err !== 'object') return '';
+  const rec = err as {message?: unknown; error?: unknown};
+  if (typeof rec.message === 'string') return rec.message;
+  if (rec.error && rec.error !== err)
+    return extractErrorMessage(rec.error, depth + 1);
+
+  return '';
+}
+
+/**
+ * User-config, credential/billing/quota (401/402/403/429), upstream transient 5xx/network errors, and expected
+ * HostErrors should not page error telemetry. Keeps 400-class payload/schema bugs and unexpected client exceptions.
+ */
+export function isExpectedModelCallError(
+  obs: Pick<AiCallObservation, 'error' | 'httpStatus'>,
+): boolean {
+  const err = obs.error;
+  if (hasHostError(err)) return true;
+
+  const status = obs.httpStatus ?? extractErrorHttpStatus(err);
+
+  if (
+    status === 401 ||
+    status === 402 ||
+    status === 403 ||
+    status === 429 ||
+    (status !== undefined && status >= 500 && status < 600)
+  ) {
+    return true;
+  }
+
+  if (
+    err instanceof Error &&
+    (err.name === 'AbortError' || err.name === 'TimeoutError')
+  ) {
+    return true;
+  }
+
+  if (hasTransientNetworkCode(err) || hasExpectedProviderErrorCode(err)) {
+    return true;
+  }
+
+  const message = extractErrorMessage(err);
+
+  if (message && EXPECTED_MODEL_ERROR_PATTERNS.some(p => p.test(message))) {
+    return true;
+  }
+
+  return false;
+}
+
 export function createTelemetryAiObserver(
   telemetry: TelemetryClient,
 ): AiCallObserver {
   const observer: AiCallObserver = obs => {
-    if (obs.status === 'error' && obs.error !== undefined) {
+    if (
+      obs.status === 'error' &&
+      obs.error !== undefined &&
+      !isExpectedModelCallError(obs)
+    ) {
       telemetry.captureError(obs.error, {
         error_source: 'model_call',
         handled: true,

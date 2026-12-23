@@ -64,6 +64,10 @@ const THREADS_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
           id
           isResolved
           path
+          line
+          diffSide
+          startLine
+          startDiffSide
           comments(first: 50) {
             nodes { databaseId body createdAt url author { login avatarUrl } }
           }

@@ -97,7 +97,9 @@ export function useChecks(place: Place | null, active: boolean): ChecksApi {
 
   useEffect(() => {
     if (!active) return undefined;
-    const id = setInterval(() => void reload(), POLL_MS);
+    const id = setInterval(() => {
+      if (!document.hidden) void reload();
+    }, POLL_MS);
 
     return () => clearInterval(id);
   }, [active, reload]);

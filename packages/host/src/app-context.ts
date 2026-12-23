@@ -159,6 +159,17 @@ export interface LocalPlaces {
 }
 
 /** Everything host handlers work with: the stores, live threads, and the views pushed to clients. */
+/** Classifies a failed tool summary for telemetry without treating routine fs/network errors as app exceptions. */
+export function classifyToolError(
+  summary: string,
+): 'tool_error' | 'parse_error' | 'unknown_tool' | 'exception' {
+  if (/unknown tool/i.test(summary)) return 'unknown_tool';
+  if (/invalid|parse|schema/i.test(summary)) return 'parse_error';
+  if (/exception|uncaught|crash/i.test(summary)) return 'exception';
+
+  return 'tool_error';
+}
+
 export class AppContext {
   /** The bundled catalog until models.dev has been fetched or read from cache. */
   catalog: Catalog = snapshotCatalog();
@@ -866,19 +877,7 @@ export class AppContext {
               : undefined;
 
             const mcpServer = parts && parts.length >= 3 ? parts[1] : undefined;
-            const errorType:
-              | 'tool_error'
-              | 'parse_error'
-              | 'unknown_tool'
-              | 'exception' = /unknown tool/i.test(event.summary)
-              ? 'unknown_tool'
-              : /invalid|parse|schema/i.test(event.summary)
-                ? 'parse_error'
-                : /exception|uncaught|crash|enoent|eacces|econn/i.test(
-                      event.summary,
-                    )
-                  ? 'exception'
-                  : 'tool_error';
+            const errorType = classifyToolError(event.summary);
 
             this.telemetry.track('tool_failed', {
               tool_name: toolName,

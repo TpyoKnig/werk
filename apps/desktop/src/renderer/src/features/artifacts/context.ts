@@ -36,7 +36,7 @@ export interface ArtifactsContextValue {
   /** Opens an artifact in its tab (or in a new split pane on `split`) and brings it to the front. */
   open: (at: ArtifactAt, split?: Edge) => void;
   /** Opens a project file as an artifact in its own tab (or in a new split pane); absent hides Open as artifact. */
-  openFile?: (path: string, split?: Edge) => void;
+  openFile?: (path: string, split?: Edge, line?: number) => void;
   /** Opens a run_command call's output full size in its own tab (or in a new split pane); absent hides Open in tab. */
   openCommand?: (callId: string, command: string, split?: Edge) => void;
   /** Opens a web page in a browser tab of the thread (or in a new split pane); absent hides Open in browser. */

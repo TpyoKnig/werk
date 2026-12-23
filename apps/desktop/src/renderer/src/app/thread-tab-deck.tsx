@@ -250,6 +250,8 @@ export function ThreadTabDeck({
           ) : (
             <FileView
               tab={t}
+              jump={fileTabs.jump?.id === t.id ? fileTabs.jump : null}
+              clearJump={fileTabs.clearJump}
               at={gitAt}
               version={gitVersion}
               scope={explorerKey ?? ''}

@@ -1,4 +1,5 @@
 import {BIFROST_PROVIDER_ID} from '@n8n-werk/core';
+import {HostError} from '@n8n-werk/protocol/host-api/errors';
 
 import {AppContext} from './app-context';
 import {fileStorage} from './data/file-storage';
@@ -234,6 +235,36 @@ const DISPOSE_SNAPSHOT_MS = 5000;
 /** How often a running host refreshes the models.dev catalog in the background. */
 const CATALOG_REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1000;
 /** Shortest wait before coming back to the app tries again, e.g. after a refresh that failed offline. */
+const EXPECTED_RPC_ERROR_PATTERNS = [
+  /sign-in (?:was cancel(?:ed|led)|timed out|didn['’]t finish)/i,
+  /sign-in (?:request has expired|callback is invalid)/i,
+  /Allow n8n Werk to use your ChatGPT plan/i,
+  /OpenAI didn['’]t approve this connection/i,
+  /Subscription sign-in is only available|sign-in requires the desktop app/i,
+  /^Enter the key again\b/i,
+  /^The agent is still working\b/i,
+  /^Folders can['’]t be attached\b/i,
+  /^No (?:OpenAI|Google|xAI) API key found\b/i,
+  /^Another worktree operation\b.*still running/i,
+];
+
+/** User-facing HostErrors, canceled/timed-out auth flows, and expected form/guardrail rejections. */
+export function isExpectedRpcError(err: unknown): boolean {
+  if (err instanceof HostError) return true;
+  if (!(err instanceof Error)) return false;
+
+  if (
+    err.name === 'HostError' ||
+    err.name === 'ClaudeCliError' ||
+    err.name === 'AbortError' ||
+    err.name === 'TimeoutError'
+  ) {
+    return true;
+  }
+
+  return EXPECTED_RPC_ERROR_PATTERNS.some(pattern => pattern.test(err.message));
+}
+
 const CATALOG_RETRY_MS = 5 * 60 * 1000;
 
 /**
@@ -382,6 +413,7 @@ export async function createHost({
       new Dispatcher(
         () => ({...handlers, ...app()}) as Handlers,
         (name, err) => {
+          if (isExpectedRpcError(err)) return;
           context.telemetry.captureError(err, {
             error_source: 'host_rpc',
             method: name,

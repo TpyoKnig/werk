@@ -4,6 +4,8 @@ import {useState} from 'react';
 
 import type {ProposalCardProps} from '@/components/proposal-card';
 import {Button} from '@/components/ui/button';
+import {CARD_TARGET, cardAnswerTarget} from '@/features/vim/nav-targets';
+import {VimKeyHint} from '@/features/vim/vim-key-hint';
 import {cn} from '@/lib/utils';
 
 type BoardProposal = Extract<AppProposal, {domain: 'board'}>;
@@ -81,7 +83,10 @@ export function BoardProposalCard({
 
   if (status === 'pending') {
     return (
-      <div className="overflow-hidden rounded-[16px] border border-hairline bg-surface-card">
+      <div
+        {...CARD_TARGET}
+        className="overflow-hidden rounded-[16px] border border-hairline bg-surface-card"
+      >
         <div className="flex items-start gap-2 px-4 pt-2.5 pb-1 type-small text-ink">
           <span className="flex h-5 w-[18px] shrink-0 items-center justify-center">
             <Columns3Icon size={14} className="text-muted-ink" />
@@ -103,17 +108,21 @@ export function BoardProposalCard({
             size="sm"
             variant="outline"
             disabled={answering}
+            {...cardAnswerTarget('reject')}
             onClick={() => void answer(false)}
           >
             Decline
+            <VimKeyHint command="card.reject" />
           </Button>
           <Button
             type="button"
             size="sm"
             disabled={answering}
+            {...cardAnswerTarget('allow')}
             onClick={() => void answer(true)}
           >
             Approve
+            <VimKeyHint command="card.allow" />
           </Button>
         </div>
       </div>

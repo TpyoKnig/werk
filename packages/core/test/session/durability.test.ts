@@ -44,12 +44,12 @@ test("checkpoints after every step rebuild exactly the session's history", async
 
   await session.handle({type: 'session.message', text: 'read both'});
 
-  // The user's message, again with the context added, the reply with calls, each result as it came in, the step's
-  // results, the final reply.
-  assert.equal(checkpoints.length, 7);
+  // The user's message, again with the context added, the reply with calls, the coalesced parallel batch results,
+  // the step's results, the final reply.
+  assert.equal(checkpoints.length, 6);
   assert.deepEqual(
     checkpoints.map(c => c.pending.length),
-    [0, 0, 0, 1, 2, 0, 0],
+    [0, 0, 0, 2, 0, 0],
   );
 
   assert.deepEqual(

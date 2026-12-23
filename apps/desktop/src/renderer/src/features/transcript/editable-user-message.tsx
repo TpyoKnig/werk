@@ -9,6 +9,7 @@ import {
 import {ArrowUpIcon, PencilIcon, XIcon} from '@/components/icons';
 import {Button} from '@/components/ui/button';
 import {Tooltip, TooltipContent, TooltipTrigger} from '@/components/ui/tooltip';
+import {COMPOSER_INPUT} from '@/lib/focus';
 import {cn} from '@/lib/utils';
 
 import {type RenderImageChip, UserMessageText} from './user-message-text';
@@ -81,7 +82,7 @@ export function EditableUserMessage({
       restoreFocus.current = false;
       (
         editButton.current ??
-        document.querySelector<HTMLElement>('[data-composer-input]')
+        document.querySelector<HTMLElement>(COMPOSER_INPUT)
       )?.focus();
     }
   }, [isEditing]);

@@ -100,6 +100,8 @@ function blankFile(path: string): FileArtifact {
  */
 export function FileView({
   tab,
+  jump,
+  clearJump,
   at,
   version,
   scope,
@@ -115,6 +117,8 @@ export function FileView({
   onShowFolder,
 }: {
   tab: FileTab;
+  jump: {line: number} | null;
+  clearJump: () => void;
   /** The thread, or the checkout with no thread yet, whose folders a diff tab's file is in. */
   at: Checkout | null;
   /** Bumps when the app changed git's index or HEAD, so the tab reads its file or diff again. */
@@ -168,6 +172,16 @@ export function FileView({
   const root = useRef<HTMLDivElement>(null);
   const draft = useDraft(scope, tab.path);
 
+  // Keep HTML in source mode after consuming the jump, including on subsequent refreshes.
+  const htmlSource =
+    /\.html?$/i.test(tab.path) && (view === 'source' || !!jump || !!draft);
+
+  function changeView(next: Rendered) {
+    // A newly mounted editor must not replay the previous highlight.
+    setFlash([]);
+    setView(next);
+  }
+
   // Read in effects and callbacks without re-subscribing them on every keystroke.
   const latest = useRef({file, draft, diff});
   useLayoutEffect(() => {
@@ -181,7 +195,7 @@ export function FileView({
 
   /** Reads the file again: fresh on a new tab or Reload, or checking for the agent's changes (`quiet`). */
   const load = useCallback(
-    (quiet = false, onDone?: () => void) => {
+    (quiet = false, onDone?: () => void, line?: number) => {
       let live = true;
 
       const stop = () => {
@@ -236,11 +250,18 @@ export function FileView({
         return stop;
       }
 
-      host.readFile(tab.path).then(
+      const mode = htmlSource ? 'source' : undefined;
+      host.readFile(tab.path, mode).then(
         f => {
           if (!current()) return;
           onDone?.();
           setError(null);
+
+          if (line && f.type === 'text') {
+            setView('source');
+            setFlash([{start: line, end: line}]);
+          }
+
           const {file: was, draft: d} = latest.current;
 
           // A new file is on disk before the user saved it: the agent made it too. The same text, or something that
@@ -276,7 +297,7 @@ export function FileView({
           const lines = changedLines(was.text, f.text);
           if (!lines) return;
           setFile(f);
-          setFlash([lines]);
+          if (!line) setFlash([lines]);
           setNote('updated');
         },
         (err: Error) => {
@@ -300,7 +321,7 @@ export function FileView({
 
       return stop;
     },
-    [tab.id, tab.path, tab.diff, tab.base, at, scope],
+    [tab.id, tab.path, tab.diff, tab.base, at, scope, htmlSource],
   );
 
   // Only reload while this tab is active; hidden tabs stay mounted in ThreadTabDeck so skipping them avoids
@@ -326,12 +347,18 @@ export function FileView({
 
     const needCheck = !prev.wasActive || prev.pulse !== pulse;
 
-    if (!needRead && !needCheck) return;
+    if (!needRead && !needCheck && !jump) return;
 
-    return load(!needRead, () => {
-      synced.current = {load, version, pulse, loaded: true, wasActive: true};
-    });
-  }, [active, load, version, pulse]);
+    // Read before jumping, even in an open tab: the checkout may have changed while it was hidden.
+    return load(
+      !needRead,
+      () => {
+        synced.current = {load, version, pulse, loaded: true, wasActive: true};
+        if (jump) clearJump();
+      },
+      jump?.line,
+    );
+  }, [active, load, version, pulse, jump, clearJump]);
 
   // Unless something in the tab has it already (a new file's editor).
   useEffect(() => {
@@ -708,7 +735,7 @@ export function FileView({
               {value: 'source', label: 'Source', icon: Code2Icon},
             ]}
             value={view}
-            onChange={setView}
+            onChange={changeView}
           />
         )}
         {markdown && !richMarkdown && !comparing && (
@@ -718,7 +745,7 @@ export function FileView({
               {value: 'source', label: 'Source'},
             ]}
             value={view === 'split' ? 'rendered' : view}
-            onChange={setView}
+            onChange={changeView}
           />
         )}
         {dirty && !conflict ? (

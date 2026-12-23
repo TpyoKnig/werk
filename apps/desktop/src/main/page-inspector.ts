@@ -8,16 +8,29 @@ const TIMEOUT_MS = 15_000;
 /** Max width (in px) for the screenshot returned to the agent, so multi-page previews stay light. */
 const CAPTURE_WIDTH = 960;
 
+// Serialize offscreen BrowserWindow inspections (1 at a time) so concurrent threads
+// don't spin up multiple Chromium offscreen renderers simultaneously.
+let inspectQueue: Promise<unknown> = Promise.resolve();
+
 /**
  * Draws a page in a window the user never sees and runs the kit's check in it. The page is sandboxed like in the
  * chat: no node, no network beyond the preview scheme.
  */
-export const inspectPage: PageInspector = async ({
-  url,
-  width,
-  script,
-  capture,
-}) => {
+export const inspectPage: PageInspector = args => {
+  const run = inspectQueue.then(
+    () => runInspectPage(args),
+    () => runInspectPage(args),
+  );
+
+  inspectQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+
+  return run;
+};
+
+const runInspectPage: PageInspector = async ({url, width, script, capture}) => {
   const win = new BrowserWindow({
     show: false,
     width,

@@ -1,6 +1,7 @@
 import type {CredentialSummary} from '@n8n-werk/protocol/host-api/types';
 import {useCallback, useEffect, useRef, useState} from 'react';
 
+import {PUSH_TO_TALK} from '@/features/vim/nav-targets';
 import {local} from '@/lib/host';
 import {isShortcut} from '@/lib/shortcuts';
 import {telemetry} from '@/lib/telemetry';
@@ -700,6 +701,18 @@ export function useVoiceControl(
       toggle();
     });
   }, [enabled, toggle]);
+
+  // Says on the page's root when Space talks, so Vim mode leaves it alone rather than reading it as the Space menu.
+  const pushToTalk = enabled && mode === 'ptt' && status !== 'idle';
+
+  useEffect(() => {
+    if (!pushToTalk) return;
+    document.documentElement.toggleAttribute(PUSH_TO_TALK, true);
+
+    return () => {
+      document.documentElement.toggleAttribute(PUSH_TO_TALK, false);
+    };
+  }, [pushToTalk]);
 
   // In-app shortcuts: Cmd+Shift+V toggles voice; Esc closes when active (unless a modal is open);
   // Space holds PTT when in PTT mode; window blur releases PTT so Space never gets stuck.

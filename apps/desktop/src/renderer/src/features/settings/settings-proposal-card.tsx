@@ -33,6 +33,8 @@ import {SettingsCard} from '@/components/settings-group';
 import {Alert, AlertDescription} from '@/components/ui/alert';
 import {Button} from '@/components/ui/button';
 import {Input} from '@/components/ui/input';
+import {CARD_TARGET, cardAnswerTarget} from '@/features/vim/nav-targets';
+import {VimKeyHint} from '@/features/vim/vim-key-hint';
 import {focusArrived} from '@/lib/focus';
 import {host as appHost, local} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
@@ -383,7 +385,10 @@ function PendingChange({
 
   // Laid out like the memory and bot cards: a header line with its mark, the detail under it, then the decision.
   return (
-    <div className="overflow-hidden rounded-[16px] border border-hairline bg-surface-card">
+    <div
+      {...CARD_TARGET}
+      className="overflow-hidden rounded-[16px] border border-hairline bg-surface-card"
+    >
       <div className="flex items-start gap-2 px-4 pt-2.5 pb-1 type-small text-ink">
         {tile && (
           <span className="flex h-5 w-[18px] shrink-0 items-center justify-center">
@@ -410,19 +415,23 @@ function PendingChange({
         <Button
           size="sm"
           variant="outline"
+          {...cardAnswerTarget('reject')}
           onClick={() => void answer(false)}
           disabled={busy}
         >
           Cancel
+          <VimKeyHint command="card.reject" />
         </Button>
         <Button
           size="sm"
           variant={destructive ? 'destructive' : 'default'}
+          {...cardAnswerTarget('allow')}
           onClick={() => void answer(true)}
           disabled={busy}
         >
           {busy && <SpinnerIcon size={13} />}
           {action}
+          <VimKeyHint command="card.allow" />
         </Button>
       </div>
     </div>

@@ -1338,7 +1338,7 @@ export function BotEditPage({
               {d.rules.length === 0 && (
                 <SettingsRow
                   title="None yet"
-                  description={`Tick “Always allow” when ${existing.name} asks to add one.`}
+                  description={`Choose “Always allow” when ${existing.name} asks to add one.`}
                 />
               )}
               {d.rules.map((r, i) => (

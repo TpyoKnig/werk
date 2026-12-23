@@ -86,12 +86,55 @@ export function takeKey(
 }
 
 /**
+ * Whether a key released is Alt let go after Vim mode took a chord with it (Alt+h, a pane to the left). Off a Mac the
+ * window's menu bar opens on Alt pressed and released alone, and as Vim mode took the chord's other key it never saw
+ * it, so it would take the release for that and open, holding the keys that follow.
+ */
+/** Whether a key press was a chord with Alt (not Alt itself) that something took. */
+export const tookAltChord = (
+  e: Pick<KeyboardEvent, 'altKey' | 'key' | 'defaultPrevented'>,
+): boolean => e.altKey && e.key !== 'Alt' && e.defaultPrevented;
+
+export const isAltAfterChord = (
+  e: Pick<KeyboardEvent, 'key'>,
+  chordTaken: boolean,
+  mac: boolean,
+): boolean => !mac && chordTaken && e.key === 'Alt';
+
+/**
  * Whether a Ctrl or Alt chord is one of the app's shortcuts where it runs, e.g. Ctrl+F for find off a Mac, or Alt+W
  * to close a tab on the web. Those are the app's, never taken for a command, wherever their own listener sits.
  */
 export const isAppChord = (e: KeyPress, env: ShortcutEnv): boolean =>
   (e.ctrlKey || e.altKey) &&
   SHORTCUT_IDS.some(id => matchesShortcut(id, e, env));
+
+/**
+ * The Ctrl keys macOS's text system edits with, Emacs style: Ctrl+H deletes back, Ctrl+K deletes to the end of the
+ * line, Ctrl+A and Ctrl+E go to its start and end, and so on. Typing in a field on a Mac, they stay the field's, even
+ * where a binding has them (`C-h` and `C-k` move between panes): leave the field with Esc first.
+ */
+const MAC_TEXT_KEYS = new Set([
+  'C-a',
+  'C-b',
+  'C-d',
+  'C-e',
+  'C-f',
+  'C-h',
+  'C-k',
+  'C-n',
+  'C-o',
+  'C-p',
+  'C-t',
+  'C-v',
+  'C-y',
+]);
+
+/** Whether a field being typed in keeps a key for editing its text, rather than Vim mode reading it. */
+export const keepsForText = (
+  token: string,
+  {mac, typing}: {mac: boolean; typing: boolean},
+): boolean => mac && typing && MAC_TEXT_KEYS.has(token);
 
 /** What Vim mode does with a key press before reading it as a binding. */
 export type KeyGate =
@@ -110,12 +153,15 @@ export interface KeyGateEnv extends ShortcutEnv {
   recording: boolean;
   /** A menu is open over the window. */
   menuOpen: boolean;
+  /** Voice is on in push-to-talk mode, so holding its key (Space) talks. */
+  pushToTalk?: boolean;
 }
 
 /**
  * Whether a key is Vim mode's to read. It's someone else's while Settings → Shortcuts records keys, while a menu is
  * open over the window, whose keys are its own even where it left the keyboard behind it (the app's context menu),
- * and when it's one of the app's shortcuts, whether or not its listener took it first.
+ * and when it's one of the app's shortcuts, whether or not its listener took it first, push-to-talk's Space included
+ * while voice listens for it.
  */
 export function gateKey(
   e: KeyLike &
@@ -127,6 +173,8 @@ export function gateKey(
   // A key an input method is still composing with, or the one that ends it (code 229, without isComposing).
   if (e.isComposing || e.keyCode === 229) return 'leave';
   if (e.defaultPrevented || env.menuOpen || isAppChord(e, env)) return 'theirs';
+  // Push-to-talk listens for its key on the window, after Vim mode would have taken it as the start of `Space a n`.
+  if (env.pushToTalk && matchesShortcut('voice-ptt', e, env)) return 'theirs';
   if (!keyToken(e)) return 'leave';
 
   return 'read';
@@ -205,11 +253,16 @@ export function readKey(
   token: string,
   now: number,
   typing: boolean,
+  mac = false,
 ): KeyStep {
   if (contexts.length === 0) return {kind: 'none', take: false};
 
   if (from.keys && typing && from.typed > 0 && now - from.at > TYPED_RUN_MS)
-    return readKey(keymap, contexts, NO_RUN, token, now, typing);
+    return readKey(keymap, contexts, NO_RUN, token, now, typing, mac);
+
+  // Only as a run's first key: `C-w` then `C-h` is still the run's.
+  if (!from.keys && keepsForText(token, {mac, typing}))
+    return {kind: 'none', take: false};
 
   const match = matchKeys(keymap, contexts, from.keys, token);
 
@@ -237,7 +290,7 @@ export function readKey(
     };
 
   if (from.keys && typing)
-    return readKey(keymap, contexts, NO_RUN, token, now, typing);
+    return readKey(keymap, contexts, NO_RUN, token, now, typing, mac);
 
   return {kind: 'none', take: Boolean(from.keys)};
 }

@@ -795,4 +795,93 @@ describe('Browser telemetry', () => {
       ['host_q', 'acct_q', 'host_q'],
     );
   });
+
+  it('browser adapter drops benign ResizeObserver loop exceptions in before_send and captureException', async () => {
+    let beforeSend:
+      | ((event: {
+          event: string;
+          properties?: Record<string, unknown>;
+        }) => unknown)
+      | undefined;
+
+    const capturedExceptions: Error[] = [];
+
+    const adapter = createPostHogBrowserAdapter(
+      {
+        apiKey: 'phc_test_key',
+        host: 'https://eu.i.posthog.com',
+      },
+      async () =>
+        ({
+          init(_key: string, config: Record<string, unknown>) {
+            beforeSend = config.before_send as typeof beforeSend;
+          },
+          capture() {},
+          captureException(error: Error) {
+            capturedExceptions.push(error);
+          },
+          register() {},
+          unregister() {},
+          opt_in_capturing() {},
+          opt_out_capturing() {},
+        }) as unknown as BrowserClient,
+    );
+
+    await adapter.flush();
+    assert.ok(beforeSend);
+
+    // Auto-captured window.onerror ResizeObserver loop event is dropped by before_send.
+    assert.equal(
+      beforeSend({
+        event: '$exception',
+        properties: {
+          $exception_list: [
+            {
+              type: 'Error',
+              value:
+                'ResizeObserver loop completed with undelivered notifications.',
+            },
+          ],
+        },
+      }),
+      null,
+    );
+
+    assert.equal(
+      beforeSend({
+        event: '$exception',
+        properties: {
+          $exception_message: 'ResizeObserver loop limit exceeded',
+        },
+      }),
+      null,
+    );
+
+    // Real $exception events still pass through before_send.
+    const kept = beforeSend({
+      event: '$exception',
+      properties: {
+        $exception_list: [
+          {type: 'TypeError', value: 'Cannot read properties of undefined'},
+        ],
+      },
+    });
+
+    assert.ok(kept);
+
+    // Explicit captureException also drops ResizeObserver loop errors.
+    adapter.captureException(
+      new Error(
+        'ResizeObserver loop completed with undelivered notifications.',
+      ),
+      {},
+    );
+
+    adapter.captureException(new Error('Real renderer crash'), {});
+
+    assert.deepEqual(
+      capturedExceptions.map(e => e.message),
+      ['Real renderer crash'],
+    );
+  });
 });

@@ -18,7 +18,9 @@ import {hintsFor} from '../src/renderer/src/features/vim/hints.ts';
 import {applyKeymapOps} from '../src/renderer/src/features/vim/keymap.ts';
 import {
   gateKey,
+  isAltAfterChord,
   isAppChord,
+  keepsForText,
   keyToken,
   type KeyRun,
   type KeyStep,
@@ -26,6 +28,7 @@ import {
   NO_RUN,
   readKey,
   takeKey,
+  tookAltChord,
   TYPED_RUN_MS,
 } from '../src/renderer/src/features/vim/keys.ts';
 import {neighbour} from '../src/renderer/src/features/vim/panes.ts';
@@ -223,6 +226,56 @@ test('normal mode has the transcript keys and the keys that work everywhere', ()
   assert.deepEqual(contextsFor(null, null), TRANSCRIPT);
   // Escape in normal mode is left to whatever wants it.
   assert.equal(type('Esc', contexts), 'none');
+});
+
+test('a card waiting for an answer has a, A and r first, and the transcript keys after', () => {
+  const card = inside('[data-nav-card]');
+  const contexts = contextsFor(card, 'transcript');
+  assert.deepEqual(contexts, ['card', ...TRANSCRIPT]);
+  assert.equal(type('a', contexts), 'card.allow');
+  assert.equal(type('A', contexts), 'card.always');
+  assert.equal(type('r', contexts), 'card.reject');
+  // The rest of normal mode is as it was: i and o still start a message, j still scrolls.
+  assert.equal(type('i', contexts), 'mode.insert');
+  assert.equal(type('o', contexts), 'mode.insert');
+  assert.equal(type('j', contexts), 'scroll.down');
+  assert.equal(type(':', contexts), 'palette.open');
+
+  // Off the card, a and A start a message and r does nothing.
+  assert.equal(type('a', TRANSCRIPT), 'mode.insert');
+  assert.equal(type('A', TRANSCRIPT), 'mode.insert');
+  assert.equal(type('r', TRANSCRIPT), 'none');
+});
+
+test("a card's keys never answer it while typing in its note, or anywhere in insert mode", () => {
+  // The note field and the rule checkboxes are fields inside the card.
+  const note = {
+    closest: (selector: string) =>
+      /data-nav-card|input/.test(selector) ? {} : null,
+  };
+
+  const contexts = contextsFor(note, 'transcript');
+  assert.deepEqual(contexts, ['anywhere']);
+
+  for (const letter of ['a', 'A', 'r']) {
+    assert.equal(type(letter, contexts), 'none');
+    const step = press(letter, contexts, {typing: true})[0];
+    assert.ok(step && step.kind === 'none' && !step.take, letter);
+    assert.equal(type(letter, COMPOSER), 'none');
+  }
+});
+
+test("a card's keys can be remapped in keymap.json like any other", () => {
+  const {keymap, problems} = applyKeymapOps([
+    {op: 'map', keys: 'y', command: 'card.allow'},
+    {op: 'unmap', keys: 'a', command: 'card.allow'},
+  ]);
+
+  const contexts = contextsFor(inside('[data-nav-card]'), 'transcript');
+  assert.deepEqual(problems, []);
+  assert.equal(type('y', contexts, keymap), 'card.allow');
+  // Unmapped on the card, a is the transcript's again.
+  assert.equal(type('a', contexts, keymap), 'mode.insert');
 });
 
 test('the sidebar has its own j, k, gg, G, l and n', () => {
@@ -719,6 +772,19 @@ test('Vim mode leaves keys to Settings → Shortcuts while it records them, and 
   assert.equal(gateKey(press('Shift'), env), 'leave');
   assert.equal(gateKey(press('n', {metaKey: true}), env), 'leave');
   assert.equal(gateKey(press('f', {ctrlKey: true}), env), 'read');
+
+  // While push-to-talk listens, Space is its key, not the start of the Space menu; other keys are still read.
+  const talking = {...env, pushToTalk: true};
+  const space = {code: 'Space'};
+
+  assert.equal(gateKey(press(' ', space), env), 'read');
+  assert.equal(gateKey(press(' ', space), talking), 'theirs');
+  assert.equal(
+    gateKey(press(' ', {...space, shiftKey: true}), talking),
+    'theirs',
+  );
+
+  assert.equal(gateKey(press('j', {code: 'KeyJ'}), talking), 'read');
 });
 
 test("the app's own shortcuts end what Vim mode had under way, whether or not their listener ran first", () => {
@@ -752,4 +818,67 @@ test("the app's own shortcuts end what Vim mode had under way, whether or not th
 
   // Vim's own chords are still read.
   assert.equal(gateKey(press('h', {altKey: true}), off), 'read');
+});
+
+test("on a Mac a field keeps the Ctrl keys it edits text with, so Ctrl+H and Ctrl+K don't move panes from it", () => {
+  const mac = {mac: true, typing: true};
+  for (const token of ['C-h', 'C-k', 'C-a', 'C-e'])
+    assert.equal(keepsForText(token, mac), true, token);
+  // Ctrl+J and Ctrl+L edit nothing, so they still move panes while typing.
+  assert.equal(keepsForText('C-j', mac), false);
+  assert.equal(keepsForText('C-l', mac), false);
+  // Out of a field, and on Windows and Linux (Alt moves panes there), Vim mode reads them as before.
+  assert.equal(keepsForText('C-h', {mac: true, typing: false}), false);
+  assert.equal(keepsForText('C-h', {mac: false, typing: true}), false);
+
+  // Typing `j` (which starts the `j k` run) then pressing Ctrl+H must still stay in the field on macOS,
+  // both within TYPED_RUN_MS and after it expires.
+  const afterJ = readKey(
+    DEFAULT_KEYMAP,
+    COMPOSER,
+    NO_RUN,
+    'j',
+    1000,
+    true,
+    true,
+  );
+
+  assert.equal(afterJ.kind, 'pending');
+  assert.deepEqual(
+    readKey(DEFAULT_KEYMAP, COMPOSER, afterJ.run, 'C-h', 1050, true, true),
+    {kind: 'none', take: false},
+  );
+
+  assert.deepEqual(
+    readKey(
+      DEFAULT_KEYMAP,
+      COMPOSER,
+      afterJ.run,
+      'C-h',
+      1000 + TYPED_RUN_MS + 50,
+      true,
+      true,
+    ),
+    {kind: 'none', take: false},
+  );
+
+  // Outside a text field on macOS, Ctrl+H still moves panes.
+  assert.equal(
+    readKey(DEFAULT_KEYMAP, TRANSCRIPT, NO_RUN, 'C-h', 1000, false, true).kind,
+    'run',
+  );
+});
+
+test('off a Mac, letting go of Alt after Vim mode took a chord with it is kept from the menu bar', () => {
+  const alt = {key: 'Alt'};
+  assert.equal(isAltAfterChord(alt, true, false), true);
+  // Alt pressed and released alone still opens the menu bar, as with Vim mode off; a Mac has none.
+  assert.equal(isAltAfterChord(alt, false, false), false);
+  assert.equal(isAltAfterChord(alt, true, true), false);
+  assert.equal(isAltAfterChord({key: 'h'}, true, false), false);
+
+  const taken = {key: 'h', altKey: true, defaultPrevented: true};
+  assert.equal(tookAltChord(taken), true);
+  assert.equal(tookAltChord({...taken, defaultPrevented: false}), false);
+  assert.equal(tookAltChord({...taken, key: 'Alt'}), false);
 });

@@ -4,6 +4,8 @@ import {BOT_ROW} from '@/components/bot-row';
 import {CodePre} from '@/components/code-block';
 import {ChevronRightIcon} from '@/components/icons';
 import {Button} from '@/components/ui/button';
+import {CARD_TARGET, cardAnswerTarget} from '@/features/vim/nav-targets';
+import {VimKeyHint} from '@/features/vim/vim-key-hint';
 import {cn} from '@/lib/utils';
 
 import type {PendingItem} from './other-thread';
@@ -80,7 +82,10 @@ export function BotAskCard({
   // A card laid out like the approval and subagents cards: a header line, the request itself in an inset panel, then
   // the decision.
   const card = (
-    <div className="min-w-0 flex-1 overflow-hidden rounded-[16px] border border-hairline bg-surface-card">
+    <div
+      {...CARD_TARGET}
+      className="min-w-0 flex-1 overflow-hidden rounded-[16px] border border-hairline bg-surface-card"
+    >
       <div className="flex items-start gap-2 px-4 pt-2.5 pb-2 type-small text-ink">
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="leading-5 font-medium text-pretty">
@@ -108,11 +113,22 @@ export function BotAskCard({
         </div>
       )}
       <div className="flex items-center justify-end gap-1.5 py-2 pr-2.5 pl-4">
-        <Button variant="ghost" size="sm" onClick={() => answer(false)}>
+        <Button
+          variant="ghost"
+          size="sm"
+          {...cardAnswerTarget('reject')}
+          onClick={() => answer(false)}
+        >
           Don't allow
+          <VimKeyHint command="card.reject" />
         </Button>
-        <Button size="sm" onClick={() => answer(true)}>
+        <Button
+          size="sm"
+          {...cardAnswerTarget('allow')}
+          onClick={() => answer(true)}
+        >
           Allow
+          <VimKeyHint command="card.allow" />
         </Button>
       </div>
     </div>

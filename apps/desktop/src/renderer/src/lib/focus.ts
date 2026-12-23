@@ -1,16 +1,22 @@
+/** The composer's text box, marked by `composer-input.tsx`: what focus helpers and Vim-style navigation look for. */
+export const COMPOSER_INPUT = '[data-composer-input]';
+
+/** A pane's content in the thread area, marked with its id. */
+export const PANE_CONTENT = '[data-pane-content]';
+
 /**
  * What a pane of the thread area shows that `el` is part of: the conversation's box or a tab's, each marked with
  * `data-pane-content` and its id. With the area split more than one is in view, and the keyboard is in one of them.
  */
 export const paneContentOf = (el: Element | null): HTMLElement | null =>
-  el?.closest<HTMLElement>('[data-pane-content]') ?? null;
+  el?.closest<HTMLElement>(PANE_CONTENT) ?? null;
 
 /**
  * Puts the keyboard in the composer inside `box` (the conversation's), after what's written there, where the typing
  * goes on. False when there's none to take it: a conversation that can't be written to.
  */
 export function focusComposerIn(box: Element | null | undefined): boolean {
-  const composer = box?.querySelector<HTMLElement>('[data-composer-input]');
+  const composer = box?.querySelector<HTMLElement>(COMPOSER_INPUT);
   if (!composer) return false;
 
   composer.focus({preventScroll: true});

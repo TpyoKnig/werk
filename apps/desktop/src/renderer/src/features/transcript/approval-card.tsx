@@ -4,7 +4,7 @@ import {
   type PermissionRule,
 } from '@n8n-werk/protocol';
 import {ClockIcon} from 'lucide-react';
-import {useState} from 'react';
+import {useRef, useState} from 'react';
 
 import {CodePre} from '@/components/code-block';
 import {
@@ -17,9 +17,18 @@ import {
 import {Button} from '@/components/ui/button';
 import {type ArtifactFix, useArtifacts} from '@/features/artifacts/context';
 import {FollowReplyCard, McpLogo} from '@/features/mcp';
+import {focusAfterAnswer} from '@/features/vim/cards';
+import {CARD_TARGET, cardAnswerTarget} from '@/features/vim/nav-targets';
+import {VimKeyHint} from '@/features/vim/vim-key-hint';
 import {focusArrived} from '@/lib/focus';
 import {cn} from '@/lib/utils';
+import {useVimMode} from '@/lib/vim-mode';
 
+import {
+  type ApprovalChoice,
+  approvalReply,
+  initialPicks,
+} from './approval-answers';
 import type {Answer, Item} from './transcript-reducer';
 
 function reasonLine(action: PendingAction): string | null {
@@ -46,9 +55,15 @@ export function ApprovalCard({
   onAnswer: Answer;
 }) {
   const [note, setNote] = useState('');
-  // Suggested rules, and which ones the user ticked.
+  // Suggested rules, and which ones Always allow saves: all, unless the user unticks some of several.
   const rules: PermissionRule[] = item.suggest ?? [];
-  const [picked, setPicked] = useState<boolean[]>(() => rules.map(() => false));
+  const [picked, setPicked] = useState<boolean[]>(() => initialPicks(rules));
+  // With several rules, Always allow first lists them to choose from, and saves on the second press.
+  const [choosing, setChoosing] = useState(false);
+  const alwaysRef = useRef<HTMLButtonElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const vim = useVimMode();
+  const only = rules.length === 1 ? rules[0] : undefined;
   const {fix} = useArtifacts();
   const {action} = item;
   const pending = item.status === 'pending';
@@ -64,9 +79,26 @@ export function ApprovalCard({
       />
     );
 
-  const reject = () => onAnswer(item.id, false, note.trim() || undefined);
-  const remember = rules.filter((_, i) => picked[i]);
-  const approve = () => onAnswer(item.id, true, undefined, undefined, remember);
+  const answer = (choice: ApprovalChoice) => {
+    const reply = approvalReply(choice, {rules, picked, note});
+    const card = cardRef.current;
+
+    // Answered from the keyboard in Vim mode, it goes on to the next card waiting, or the composer, not the page.
+    if (vim && card?.contains(document.activeElement)) focusAfterAnswer(card);
+    onAnswer(item.id, reply.approved, reply.note, undefined, reply.remember);
+  };
+
+  const always = () => {
+    if (rules.length < 2 || choosing) {
+      answer('always');
+
+      return;
+    }
+
+    setChoosing(true);
+    // The same button now saves what's ticked; it keeps the keyboard so a second press does.
+    alwaysRef.current?.focus();
+  };
 
   // Laid out like the subagents card: a header line, what it would do in an inset panel, then the decision.
   const code =
@@ -77,6 +109,19 @@ export function ApprovalCard({
 
   return (
     <div
+      ref={cardRef}
+      {...(pending && CARD_TARGET)}
+      onKeyDown={
+        pending && choosing
+          ? e => {
+              if (e.key !== 'Escape') return;
+              e.preventDefault();
+              e.stopPropagation();
+              setChoosing(false);
+              alwaysRef.current?.focus();
+            }
+          : undefined
+      }
       className={cn(
         'overflow-hidden rounded-[16px] border border-hairline bg-surface-card',
         item.status === 'rejected' && !item.expired && 'opacity-65',
@@ -218,8 +263,11 @@ export function ApprovalCard({
         )}
       </div>
       {item.expired && fix && <RunItNow item={item} fix={fix} />}
-      {pending && rules.length > 0 && (
-        <div className="flex flex-col gap-1 px-4 pt-2.5">
+      {pending && choosing && (
+        <fieldset className="flex flex-col gap-1 px-4 pt-2.5">
+          <legend className="pb-1 type-caption text-muted-ink">
+            Always allow:
+          </legend>
           {rules.map((rule, i) => (
             <label
               // Suggestions are fixed for the card's lifetime
@@ -237,34 +285,60 @@ export function ApprovalCard({
                   )
                 }
               />
-              {/* One suggestion is almost always the case: the card already shows what it covers. Several need telling apart. */}
-              <span className="truncate">
-                {rules.length > 1
-                  ? describeRule(rule)
-                  : rule.match.kind === 'external'
-                    ? 'Always allow in this workspace'
-                    : "Don't ask again"}
-              </span>
+              <span className="truncate">{describeRule(rule)}</span>
             </label>
           ))}
-        </div>
+        </fieldset>
       )}
       {pending && (
-        <div className="flex items-center gap-1.5 py-2 pr-2.5 pl-4">
+        <div className="flex flex-wrap items-center justify-end gap-1.5 py-2 pr-2.5 pl-4">
           {/* A quiet line rather than a field: most answers are a click, a note is the exception. */}
           <input
-            className="h-7 min-w-0 flex-1 bg-transparent type-small text-ink outline-none placeholder:text-muted-soft"
+            className="h-7 min-w-32 flex-1 bg-transparent type-small text-ink outline-none placeholder:text-muted-soft"
             placeholder="Or tell the agent what to do instead…"
             aria-label="Note for the agent"
             value={note}
             onChange={e => setNote(e.target.value)}
-            onKeyDown={e => e.key === 'Enter' && reject()}
+            onKeyDown={e => e.key === 'Enter' && answer('reject')}
           />
-          <Button variant="ghost" size="sm" onClick={reject}>
+          <Button
+            variant="ghost"
+            size="sm"
+            {...cardAnswerTarget('reject')}
+            onClick={() => answer('reject')}
+          >
             Reject
+            <VimKeyHint command="card.reject" />
           </Button>
-          <Button size="sm" onClick={approve} ref={focusArrived}>
-            {remember.length > 0 ? 'Always allow' : 'Approve'}
+          {rules.length > 0 && (
+            <Button
+              ref={alwaysRef}
+              variant="outline"
+              size="sm"
+              disabled={choosing && !picked.some(Boolean)}
+              // One rule needs no telling apart: the card already shows what it covers.
+              title={
+                only
+                  ? `Don't ask again: ${describeRule(only)}`
+                  : choosing
+                    ? 'Save the ticked rules and allow this'
+                    : 'Choose what to stop asking about'
+              }
+              {...cardAnswerTarget('always')}
+              onClick={always}
+            >
+              {choosing ? 'Always allow these' : 'Always allow'}
+              <VimKeyHint command="card.always" />
+            </Button>
+          )}
+          <Button
+            size="sm"
+            {...cardAnswerTarget('allow')}
+            onClick={() => answer('allow')}
+            ref={focusArrived}
+          >
+            Allow
+            <VimKeyHint command="card.allow" />
           </Button>
         </div>
       )}

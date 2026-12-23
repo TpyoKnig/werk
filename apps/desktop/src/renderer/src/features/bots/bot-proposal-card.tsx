@@ -4,6 +4,8 @@ import {useState} from 'react';
 import {CheckIcon, SpinnerIcon, XIcon} from '@/components/icons';
 import type {ProposalCardProps} from '@/components/proposal-card';
 import {Button} from '@/components/ui/button';
+import {CARD_TARGET, cardAnswerTarget} from '@/features/vim/nav-targets';
+import {VimKeyHint} from '@/features/vim/vim-key-hint';
 import {focusArrived} from '@/lib/focus';
 import {cn} from '@/lib/utils';
 
@@ -62,6 +64,7 @@ export function BotProposalCard({
 
   return (
     <div
+      {...(pending && CARD_TARGET)}
       className={cn(
         'overflow-hidden rounded-[16px] border border-hairline bg-surface-card',
         status === 'rejected' && 'opacity-65',
@@ -131,19 +134,23 @@ export function BotProposalCard({
           <Button
             variant="ghost"
             size="sm"
+            {...cardAnswerTarget('reject')}
             onClick={() => void answer(false)}
             disabled={busy}
           >
             Reject
+            <VimKeyHint command="card.reject" />
           </Button>
           <Button
             size="sm"
+            {...cardAnswerTarget('allow')}
             onClick={() => void answer(true)}
             disabled={busy}
             ref={focusArrived}
           >
             {busy && <SpinnerIcon size={13} />}
             {creating ? 'Make bot' : 'Save'}
+            <VimKeyHint command="card.allow" />
           </Button>
         </div>
       )}

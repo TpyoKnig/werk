@@ -8,6 +8,7 @@ import {local} from '@/lib/host';
 import {IS_MAC} from '@/lib/platform';
 import {isShortcutsCaptureActive} from '@/lib/shortcuts-capture';
 
+import {CARD_ARM_MS, focusAfterAnswer, pressCardAnswer} from './cards';
 import {
   contextsFor,
   focusKind,
@@ -17,7 +18,17 @@ import {
   type VimMode,
 } from './contexts';
 import {hintsFor} from './hints';
-import {gateKey, type KeyRun, keyToken, NO_RUN, readKey, takeKey} from './keys';
+import {
+  gateKey,
+  isAltAfterChord,
+  type KeyRun,
+  keyToken,
+  matchKeys,
+  NO_RUN,
+  readKey,
+  takeKey,
+  tookAltChord,
+} from './keys';
 import {refreshModeSlot} from './mode-slot';
 import {NAV} from './nav-targets';
 import {type Direction, type NavLayout, neighbour} from './panes';
@@ -225,6 +236,17 @@ function typedBeforeCaret(text: string): boolean {
 /** On the root while the navigation is on; the `vim:` variant (styles/theme.css) and styles/base.css look for it. */
 const VIM_ON = 'data-vim-navigation';
 
+/** The commands that answer the card the keyboard is on, and the answer each presses. */
+const CARD_ANSWERS = {
+  'card.allow': 'allow',
+  'card.always': 'always',
+  'card.reject': 'reject',
+} as const satisfies Partial<Record<VimCommand, string>>;
+
+const isCardCommand = (
+  command: VimCommand,
+): command is keyof typeof CARD_ANSWERS => Object.hasOwn(CARD_ANSWERS, command);
+
 const DIRECTIONS: Partial<Record<VimCommand, Direction>> = {
   'pane.left': 'left',
   'pane.down': 'down',
@@ -247,6 +269,11 @@ export function useVimNavigation(enabled: boolean, actions: VimActions): void {
 
     let run: KeyRun = NO_RUN;
     let stayNormalUntil = 0;
+    /** When the keyboard last came onto a waiting card from outside it. */
+    let onCardSince = document.activeElement?.closest(NAV.card)
+      ? performance.now()
+      : 0;
+
     /** Looks taken again later; cleared with the listener, so none lands after it's gone. */
     const timers = new Set<number>();
 
@@ -362,11 +389,27 @@ export function useVimNavigation(enabled: boolean, actions: VimActions): void {
       'scroll.bottom': () => scroll('end', 1),
     };
 
+    /** Presses a card's answer; not for a card that only just took the keyboard, whose key goes on as if it weren't. */
+    const answerCard = (command: keyof typeof CARD_ANSWERS): boolean => {
+      if (performance.now() - onCardSince < CARD_ARM_MS) return false;
+      const card = document.activeElement?.closest(NAV.card);
+      const answer = CARD_ANSWERS[command];
+      if (!card || !pressCardAnswer(answer)) return false;
+
+      // A card that kept the keyboard while it answers (a proposal saving) hands it on, as the approval card does;
+      // Always allow may only have opened its list of rules.
+      if (answer !== 'always' && card.contains(document.activeElement))
+        focusAfterAnswer(card);
+
+      return true;
+    };
+
     /** Runs a command; false when there was nothing for it to do, and the key goes on to the page. */
     const runCommand = (
       command: VimCommand,
       from: NavRegion | null,
     ): boolean => {
+      if (isCardCommand(command)) return answerCard(command);
       const direction = DIRECTIONS[command];
       if (!direction) return commands[command]?.() ?? false;
       const panes = layout();
@@ -389,6 +432,7 @@ export function useVimNavigation(enabled: boolean, actions: VimActions): void {
         local: Boolean(local()),
         recording: isShortcutsCaptureActive(),
         menuOpen: Boolean(document.querySelector(NAV.openMenu)),
+        pushToTalk: document.documentElement.matches(NAV.pushToTalk),
       });
 
       if (gate !== 'read') {
@@ -410,6 +454,7 @@ export function useVimNavigation(enabled: boolean, actions: VimActions): void {
         token,
         performance.now(),
         typing,
+        IS_MAC,
       );
 
       if (step.kind === 'pending') {
@@ -462,12 +507,71 @@ export function useVimNavigation(enabled: boolean, actions: VimActions): void {
         return;
       }
 
-      if (runCommand(step.command, region)) takeKey(e);
+      // Holding a card key (e.g. Shift+A) must not confirm on key repeat after opening a rule list.
+      if (isCardCommand(step.command) && e.repeat) {
+        takeKey(e);
+
+        return;
+      }
+
+      if (runCommand(step.command, region)) {
+        takeKey(e);
+
+        return;
+      }
+
+      // An Alt chord bound here is Vim mode's even with nothing to do (no pane that way): left to the window, its menu
+      // bar on Windows and Linux would read Alt+h as the Help menu's key.
+      if (token.startsWith('A-')) {
+        takeKey(e);
+
+        return;
+      }
+
+      // A card's key with nothing to press there (no Always allow, a card that just arrived) means what it means
+      // beside the card: `a` and `A` still start a message.
+      if (isCardCommand(step.command) && !step.completes) {
+        const beside = matchKeys(
+          keymap,
+          contexts.filter(context => context !== 'card'),
+          '',
+          token,
+        );
+
+        if (beside.kind === 'run' && runCommand(beside.command, region))
+          takeKey(e);
+      }
+    };
+
+    // Whether a chord with Alt was taken since Alt went down, so its release is kept from the menu bar.
+    let altChordTaken = false;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Alt') altChordTaken = false;
+      onKey(e);
+      if (tookAltChord(e)) altChordTaken = true;
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (isAltAfterChord(e, altChordTaken, IS_MAC)) {
+        altChordTaken = false;
+        e.preventDefault();
+      }
+
+      syncSoon();
     };
 
     const onFocusIn = (e: FocusEvent) => {
       // A run belongs where it was started.
       endRun();
+      const card =
+        e.target instanceof Element ? e.target.closest(NAV.card) : null;
+
+      if (
+        card &&
+        !(e.relatedTarget instanceof Node && card.contains(e.relatedTarget))
+      )
+        onCardSince = performance.now();
 
       if (
         performance.now() < stayNormalUntil &&
@@ -507,8 +611,8 @@ export function useVimNavigation(enabled: boolean, actions: VimActions): void {
     syncMode();
     // For styles that only apply while it's on (the `vim:` variant), such as the sidebar's focus drawn on a whole row.
     document.documentElement.toggleAttribute(VIM_ON, true);
-    window.addEventListener('keydown', onKey, true);
-    window.addEventListener('keyup', syncSoon, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
     window.addEventListener('pointerup', syncSoon, true);
     window.addEventListener('focusin', onFocusIn, true);
     window.addEventListener('focusout', syncSoon, true);
@@ -516,8 +620,8 @@ export function useVimNavigation(enabled: boolean, actions: VimActions): void {
 
     return () => {
       document.documentElement.removeAttribute(VIM_ON);
-      window.removeEventListener('keydown', onKey, true);
-      window.removeEventListener('keyup', syncSoon, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
       window.removeEventListener('pointerup', syncSoon, true);
       window.removeEventListener('focusin', onFocusIn, true);
       window.removeEventListener('focusout', syncSoon, true);

@@ -179,6 +179,9 @@ test('parseReviewThreads reads the reviewThreads GraphQL response into PrThread[
                   id: 'RT_1',
                   isResolved: false,
                   path: 'src/app.ts',
+                  line: 81,
+                  diffSide: 'RIGHT',
+                  startLine: null,
                   comments: {
                     nodes: [
                       {
@@ -205,11 +208,35 @@ test('parseReviewThreads reads the reviewThreads GraphQL response into PrThread[
 
   assert.equal(threads.length, 1);
   assert.equal(threads[0]?.resolved, false);
+  assert.equal(threads[0]?.line, 81);
   assert.equal(threads[0]?.comments[0]?.id, 100);
   assert.equal(threads[0]?.comments[0]?.author, 'octocat');
   assert.equal(
     threads[0]?.comments[0]?.authorAvatarUrl,
     'https://avatars.githubusercontent.com/u/1',
+  );
+});
+
+test('parseReviewThreads uses the first current-side line, never a deleted line', () => {
+  const thread = {isResolved: false, path: 'app.ts'};
+  const range = {...thread, startLine: 42, line: 48};
+  const nodes = [
+    {...range, id: 'range', startDiffSide: 'RIGHT', diffSide: 'RIGHT'},
+    {...range, id: 'mixed', startDiffSide: 'LEFT', diffSide: 'RIGHT'},
+    {...range, id: 'deleted-range', startDiffSide: 'LEFT', diffSide: 'LEFT'},
+    {...thread, id: 'deleted', line: 20, diffSide: 'LEFT'},
+    {...thread, id: 'file', startLine: null, line: null},
+  ];
+
+  const threads = parseReviewThreads(
+    JSON.stringify({
+      data: {repository: {pullRequest: {reviewThreads: {nodes}}}},
+    }),
+  );
+
+  assert.deepEqual(
+    threads.map(t => t.line),
+    [42, 48, null, null, null],
   );
 });
 

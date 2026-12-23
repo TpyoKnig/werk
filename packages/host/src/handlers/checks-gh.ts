@@ -179,6 +179,10 @@ interface ThreadsResponse {
             id: string;
             isResolved: boolean;
             path: string | null;
+            line?: number | null;
+            diffSide: 'LEFT' | 'RIGHT';
+            startLine?: number | null;
+            startDiffSide?: 'LEFT' | 'RIGHT' | null;
             comments?: {nodes?: CommentNode[]};
           }[];
         };
@@ -199,6 +203,11 @@ export function parseReviewThreads(json: string): PrThread[] {
         id: n.id,
         resolved: n.isResolved,
         path: n.path,
+        // LEFT coordinates refer to the base file, not the version we open.
+        line:
+          (n.startDiffSide === 'RIGHT' ? n.startLine : null) ??
+          (n.diffSide === 'RIGHT' ? n.line : null) ??
+          null,
         comments: (n.comments?.nodes ?? []).map(c => ({
           id: c.databaseId,
           author: c.author?.login ?? null,

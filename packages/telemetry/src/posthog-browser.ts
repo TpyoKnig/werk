@@ -34,6 +34,40 @@ const POSTHOG_REQUIRED_PROPERTIES = [
   '$cookieless_mode',
 ] as const;
 
+const IGNORED_BROWSER_EXCEPTION_PATTERNS = [
+  /ResizeObserver loop (?:completed with undelivered notifications|limit exceeded)/i,
+];
+
+function isIgnoredBrowserExceptionMessage(message: unknown): boolean {
+  return (
+    typeof message === 'string' &&
+    IGNORED_BROWSER_EXCEPTION_PATTERNS.some(pattern => pattern.test(message))
+  );
+}
+
+function isIgnoredBrowserExceptionEvent(
+  properties: Record<string, unknown> | undefined,
+): boolean {
+  if (!properties) return false;
+
+  if (isIgnoredBrowserExceptionMessage(properties.$exception_message)) {
+    return true;
+  }
+
+  const list = properties.$exception_list;
+
+  if (Array.isArray(list)) {
+    return list.some(
+      item =>
+        item &&
+        typeof item === 'object' &&
+        isIgnoredBrowserExceptionMessage((item as {value?: unknown}).value),
+    );
+  }
+
+  return false;
+}
+
 /** Scrubs a posthog-js event's properties, keeping the ones posthog-js needs for ingestion. */
 function scrubBrowserEventProperties(
   event: string,
@@ -91,6 +125,13 @@ export function createPostHogBrowserAdapter(
       }),
       before_send: event => {
         if (!enabled || !event) return null;
+
+        if (
+          event.event === '$exception' &&
+          isIgnoredBrowserExceptionEvent(event.properties)
+        ) {
+          return null;
+        }
 
         const cleanProps = event.properties
           ? scrubBrowserEventProperties(event.event, event.properties)
@@ -194,6 +235,7 @@ export function createPostHogBrowserAdapter(
       properties: Record<string, unknown>,
       distinctId?: string,
     ): void {
+      if (isIgnoredBrowserExceptionMessage(error.message)) return;
       const payload = distinctId
         ? {...properties, distinct_id: distinctId}
         : properties;

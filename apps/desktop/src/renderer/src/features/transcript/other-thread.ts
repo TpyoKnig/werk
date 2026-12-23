@@ -1,9 +1,10 @@
+import type {CoreEvent} from '@n8n-werk/protocol';
 import {
   type RunDigest,
   runDigest,
 } from '@n8n-werk/protocol/host-api/run-digest';
 import type {ThreadSummary} from '@n8n-werk/protocol/host-api/types';
-import {useEffect, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 
 import {host} from '@/lib/host';
 
@@ -36,6 +37,12 @@ export function useOtherThread(
   // A card answered and the next one asked can come too close together for the thread's status to show the change
   // (waiting, then waiting again), so its approvals are watched as they happen.
   const [cards, setCards] = useState(0);
+  const cacheRef = useRef<{
+    id: string;
+    lastSeq: number;
+    events: CoreEvent[];
+    transcript: typeof emptyTranscript;
+  } | null>(null);
 
   useEffect(() => {
     if (!id) return;
@@ -52,15 +59,32 @@ export function useOtherThread(
   useEffect(() => {
     if (!id) return;
     let live = true;
+    const prev = cacheRef.current?.id === id ? cacheRef.current : null;
+    const since = prev ? prev.lastSeq : -1;
 
     void host
-      .threadEventsSince(id, -1)
-      .then(({events}) => {
+      .threadEventsSince(id, since)
+      .then(({resumed, events}) => {
         if (!live) return;
-        const transcript = reduce(emptyTranscript, {type: 'load', events});
+        // Incremental catch-up: only reduce new events when the host resumed from our cursor.
+        if (prev && resumed && events.length === 0) return;
+
+        let nextEvents: CoreEvent[];
+        let transcript: typeof emptyTranscript;
+
+        if (prev && resumed) {
+          nextEvents = [...prev.events, ...events];
+          transcript = reduce(prev.transcript, {type: 'events', events});
+        } else {
+          nextEvents = events;
+          transcript = reduce(emptyTranscript, {type: 'load', events});
+        }
+
+        const lastSeq = nextEvents.at(-1)?.seq ?? -1;
+        cacheRef.current = {id, lastSeq, events: nextEvents, transcript};
 
         setState({
-          digest: runDigest(events),
+          digest: runDigest(nextEvents),
           pending: transcript.items
             .filter(
               (i): i is PendingItem =>

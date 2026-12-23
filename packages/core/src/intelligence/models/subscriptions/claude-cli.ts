@@ -1089,25 +1089,11 @@ export async function discoverClaudeSubscriptionModels(
 
 type Block = Record<string, unknown>;
 
-const INERT_MCP = `const fs = require('node:fs');
-const tools = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-let buffer = '';
-process.stdin.on('data', (chunk) => {
-  buffer += chunk;
-  let index;
-  while ((index = buffer.indexOf('\\n')) >= 0) {
-    const line = buffer.slice(0, index);
-    buffer = buffer.slice(index + 1);
-    if (!line.trim()) continue;
-    const row = JSON.parse(line);
-    let result = {};
-    if (row.method === 'initialize') result = { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'loop-inert', version: '1' } };
-    else if (row.method === 'tools/list') result = { tools };
-    else if (row.method === 'tools/call') result = { isError: true, content: [{ type: 'text', text: 'Denied: n8n Werk executes its own tools.' }] };
-    if ('id' in row) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: row.id, result }) + '\\n');
-  }
-});
-`;
+interface InertMcpTool {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
 
 function stripCache(block: Block): Block {
   const {cache_control: _drop, ...rest} = block;
@@ -1676,6 +1662,7 @@ function startRelay(input: {
   upstream: string;
   host: Block[][];
   names: Map<string, string>;
+  mcpTools?: readonly InertMcpTool[];
   extraBetas?: readonly string[];
   signal: AbortSignal;
   onNativeRequest(): void;
@@ -1732,6 +1719,77 @@ function startRelay(input: {
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     void (async () => {
       const path = (req.url ?? '').split('?')[0]!;
+
+      if (path === `${prefix}/mcp` && input.mcpTools?.length) {
+        if (req.method === 'DELETE') {
+          res.writeHead(200);
+          res.end();
+
+          return;
+        }
+
+        if (req.method !== 'POST') {
+          res.writeHead(405);
+          res.end();
+
+          return;
+        }
+
+        try {
+          const chunks: Buffer[] = [];
+          for await (const chunk of req) chunks.push(chunk as Buffer);
+          const row = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+            id?: unknown;
+            method?: string;
+            params?: {protocolVersion?: string};
+          };
+
+          if (!('id' in row)) {
+            res.writeHead(202);
+            res.end();
+
+            return;
+          }
+
+          let result: Record<string, unknown> = {};
+
+          if (row.method === 'initialize') {
+            result = {
+              protocolVersion: row.params?.protocolVersion ?? '2025-03-26',
+              capabilities: {tools: {}},
+              serverInfo: {name: 'loop-inert', version: '1'},
+            };
+          } else if (row.method === 'tools/list') {
+            result = {tools: input.mcpTools};
+          } else if (row.method === 'tools/call') {
+            result = {
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: 'Denied: n8n Werk executes its own tools.',
+                },
+              ],
+            };
+          }
+
+          respondNative(
+            res,
+            200,
+            {'content-type': 'application/json'},
+            JSON.stringify({jsonrpc: '2.0', id: row.id, result}),
+          );
+        } catch {
+          respondNative(
+            res,
+            400,
+            {'content-type': 'application/json'},
+            '{"jsonrpc":"2.0","error":{"code":-32700,"message":"Parse error"}}',
+          );
+        }
+
+        return;
+      }
 
       if (req.method !== 'POST' || path !== `${prefix}/v1/messages`) {
         respondNative(
@@ -2288,30 +2346,16 @@ export function createClaudeCodeFetch(
         }),
       );
 
-      let mcpConfig: Record<string, unknown> = {mcpServers: {}};
-
-      if (customTools.length) {
-        const manifest = customTools.map(tool => ({
-          name: (wire.get(tool.name) ?? tool.name).slice(TOOL_PREFIX.length),
-          description: tool.description ?? '',
-          inputSchema: tool.input_schema ?? {type: 'object', properties: {}},
-        }));
-
-        writeFileSync(join(directory, 'tools.json'), JSON.stringify(manifest));
-        writeFileSync(join(directory, 'inert-mcp.cjs'), INERT_MCP);
-        mcpConfig = {
-          mcpServers: {
-            loop: {
-              command: process.execPath,
-              args: [
-                join(directory, 'inert-mcp.cjs'),
-                join(directory, 'tools.json'),
-              ],
-              env: {ELECTRON_RUN_AS_NODE: '1'},
-            },
-          },
-        };
-      }
+      const mcpTools: InertMcpTool[] = customTools.map(tool => ({
+        name: (wire.get(tool.name) ?? tool.name).slice(TOOL_PREFIX.length),
+        description: tool.description ?? '',
+        inputSchema: (tool.input_schema as
+          | Record<string, unknown>
+          | undefined) ?? {
+          type: 'object',
+          properties: {},
+        },
+      }));
 
       const scheduleFinish = () => {
         if (cleaned || finishTimer) return;
@@ -2330,6 +2374,7 @@ export function createClaudeCodeFetch(
           .filter(frame => frame.type === 'user')
           .map(frame => frame.message.content),
         names,
+        ...(mcpTools.length ? {mcpTools} : {}),
         extraBetas,
         signal,
         onNativeRequest: () => {
@@ -2344,6 +2389,17 @@ export function createClaudeCodeFetch(
           if (wantsStream) scheduleFinish();
         },
       });
+
+      const mcpConfig: Record<string, unknown> = mcpTools.length
+        ? {
+            mcpServers: {
+              loop: {
+                type: 'http',
+                url: `${relay.url}/mcp`,
+              },
+            },
+          }
+        : {mcpServers: {}};
 
       if (signal.aborted) {
         throw new Error('Request was aborted');

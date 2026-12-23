@@ -287,15 +287,27 @@ export async function runModelStep(
     }
   };
 
-  const resetStallTimer = () => {
-    clearStallTimer();
+  // Lazily reschedule the stall timer instead of clearing/re-arming on every streamed token.
+  let lastStallActivityAt = 0;
 
-    if (stallCapMs > 0) {
-      stallTimer = setTimeout(() => {
+  const scheduleStallCheck = (delayMs: number) => {
+    stallTimer = setTimeout(() => {
+      stallTimer = undefined;
+      const elapsed = Date.now() - lastStallActivityAt;
+
+      if (elapsed >= stallCapMs) {
         timedOutOnStall = true;
         responseAbort.abort();
-      }, stallCapMs);
-    }
+      } else {
+        scheduleStallCheck(stallCapMs - elapsed);
+      }
+    }, delayMs);
+  };
+
+  const resetStallTimer = () => {
+    if (stallCapMs <= 0) return;
+    lastStallActivityAt = Date.now();
+    if (!stallTimer) scheduleStallCheck(stallCapMs);
   };
 
   const callSignal = AbortSignal.any([signal, responseAbort.signal]);
