@@ -513,10 +513,11 @@ function MenuRow({
 }
 
 function ThreadBrief({row}: {row: Row}) {
-  // The numbered label stays intact in the answer. Git branch names cannot contain a colon.
+  // The numbered label stays intact in the answer. The place line ("In a new worktree on <branch>" or
+  // "In <default branch> (no worktree)") ends at the first colon: Git branch names cannot contain one.
   const description = row.description ?? '';
   const separator = description.indexOf(': ');
-  const branch = separator < 0 ? '' : description.slice(0, separator);
+  const place = separator < 0 ? '' : description.slice(0, separator);
   const prompt = separator < 0 ? description : description.slice(separator + 2);
 
   return (
@@ -527,7 +528,7 @@ function ThreadBrief({row}: {row: Row}) {
       <span className="whitespace-pre-wrap text-muted-ink">{prompt}</span>
       <span className="flex items-center gap-1 font-mono type-caption text-muted-soft">
         <GitBranchIcon size={12} className="shrink-0" aria-hidden />
-        {branch}
+        {place}
       </span>
     </span>
   );

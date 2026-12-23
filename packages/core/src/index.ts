@@ -41,9 +41,10 @@ export {
   type ThreadPlan,
   type ThreadStarterHost,
 } from './control/capabilities/app/thread-tool.ts';
-export type {
-  WorktreeHost,
-  WorktreePlan,
+export {
+  worktreeAppTool,
+  type WorktreeHost,
+  type WorktreePlan,
 } from './control/capabilities/app/worktree-tool.ts';
 export {estimateContextBreakdown} from './control/loop/estimate.ts';
 export {Jobs} from './execution/jobs.ts';
@@ -66,6 +67,7 @@ export {
   bifrostAdapterForModel,
   bifrostEndpointForAdapter,
   bifrostModelLookup,
+  isBifrostChatModel,
   configFromBifrostModel,
   discoverBifrostModels,
   isBifrostAdapterSupported,
@@ -179,8 +181,10 @@ export {
   writeQuickReply,
 } from './intelligence/models/quick-reply.ts';
 export {
+  cleanBranchSlug,
   detectTopicShift,
   extractThreadTopics,
+  generateThreadNames,
   generateThreadTitle,
   isTrivialFollowUp,
   minimalReasoning,
@@ -231,6 +235,13 @@ export {
   type MemoryLabel,
 } from './intelligence/memory/classify.ts';
 export {reviewThread} from './intelligence/memory/review.ts';
+export {
+  DISCOVER_TEXT_CHARS,
+  discoverProjectKnowledge,
+  type DiscoverResult,
+  type DiscoverThread,
+  parseDiscovery,
+} from './intelligence/memory/discover.ts';
 export {
   latestObservation,
   type MemoryEvent,

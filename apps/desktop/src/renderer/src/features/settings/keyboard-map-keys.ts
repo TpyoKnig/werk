@@ -1,7 +1,15 @@
 /**
  * The keyboard Settings → Keyboard shortcuts draws, and which of its keycaps a key press is. Which shortcuts sit on a
  * key is shortcut-catalog.ts's business.
+ *
+ * The keyboard keeps the US (ANSI) shape whatever the layout; its keycaps print what the user's layout types there.
  */
+
+import {
+  type KeyboardLayoutMap,
+  keyLabelAt,
+  layoutChar,
+} from './keyboard-layout';
 
 export interface KeyboardKey {
   readonly id: string;
@@ -91,9 +99,40 @@ const ROW_SHIFT: readonly KeyboardKey[] = [
   },
 ];
 
-/** Builds the 5-row compact ANSI keyboard layout with platform-appropriate modifier labels. */
+/** The position (`KeyboardEvent.code`) of a keycap that types a character, e.g. `'KeyQ'` for `'q'`. */
+function keyIdCode(id: string): string | undefined {
+  if (/^[a-z]$/.test(id)) return `Key${id.toUpperCase()}`;
+  if (/^[0-9]$/.test(id)) return `Digit${id}`;
+
+  return WRITING_CODES[id];
+}
+
+/**
+ * A keycap as `layout` prints it: the character it types (`'A'` where US QWERTY has Q, on AZERTY). Digits keep their
+ * digit, since Cmd+1–9 name it, with what the layout types there underneath (`'&'` on AZERTY).
+ */
+function relabel(key: KeyboardKey, layout: KeyboardLayoutMap): KeyboardKey {
+  const code = keyIdCode(key.id);
+  if (!code) return key;
+
+  if (code.startsWith('Digit')) {
+    const char = layoutChar(code, layout);
+
+    return char && char !== key.id ? {...key, secondary: char} : key;
+  }
+
+  const label = keyLabelAt(code, layout);
+
+  return label && label !== key.label ? {...key, label} : key;
+}
+
+/**
+ * Builds the 5-row compact ANSI keyboard with platform-appropriate modifier labels, its keycaps printed as `layout`
+ * types them (US QWERTY when null).
+ */
 export function buildKeyboardRows(
   isMac: boolean,
+  layout: KeyboardLayoutMap | null = null,
 ): readonly (readonly KeyboardKey[])[] {
   const bottomRow: readonly KeyboardKey[] = isMac
     ? [
@@ -137,7 +176,9 @@ export function buildKeyboardRows(
         {id: 'arrow-right', label: '→', width: 1, kind: 'arrow'},
       ];
 
-  return [ROW_NUMBERS, ROW_QWERTY, ROW_HOME, ROW_SHIFT, bottomRow];
+  const rows = [ROW_NUMBERS, ROW_QWERTY, ROW_HOME, ROW_SHIFT, bottomRow];
+
+  return layout ? rows.map(row => row.map(key => relabel(key, layout))) : rows;
 }
 
 const CODE_EVENT_MAP: Readonly<Record<string, string>> = {
@@ -171,6 +212,21 @@ const CODE_EVENT_MAP: Readonly<Record<string, string>> = {
   ArrowUp: 'arrow-up',
   ArrowDown: 'arrow-down',
   ArrowRight: 'arrow-right',
+};
+
+/** Keycaps that type a character, other than letters and digits, by id: their position. */
+const WRITING_CODES: Readonly<Record<string, string>> = {
+  backquote: 'Backquote',
+  minus: 'Minus',
+  equal: 'Equal',
+  'bracket-left': 'BracketLeft',
+  'bracket-right': 'BracketRight',
+  backslash: 'Backslash',
+  semicolon: 'Semicolon',
+  quote: 'Quote',
+  comma: 'Comma',
+  period: 'Period',
+  slash: 'Slash',
 };
 
 const KEY_EVENT_MAP: Readonly<Record<string, string>> = {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -150,3 +151,41 @@ it('inspects a project folder inside a larger repo, but never a parent of a mana
     rmSync(root, {recursive: true, force: true});
   }
 });
+
+for (const driver of ['clean', 'process']) {
+  it(`skips Git status when a ${driver} filter is configured`, async t => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'evidence-')));
+    t.after(() => rmSync(root, {recursive: true, force: true}));
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-C', root, ...args]);
+
+    git('init', '-q');
+    writeFileSync(join(root, 'note'), 'old');
+    git('add', 'note');
+    writeFileSync(join(root, '.gitattributes'), 'note filter=test\n');
+    git('config', 'filter.test.' + driver, 'touch invoked; cat');
+    writeFileSync(join(root, 'note'), 'new');
+
+    const ctx = {
+      store: {
+        project: () => ({
+          id: 'p',
+          memoryOff: true,
+          sources: [{kind: 'folder', path: root}],
+        }),
+        threads: [],
+      },
+      settings: {secretValues: () => []},
+      mcp: {},
+      env: {},
+      cloudHidden: () => false,
+    } as unknown as AppContext;
+
+    const brief = await projectEvidence(ctx, 'p', 'default');
+    assert.equal(existsSync(join(root, 'invoked')), false);
+    assert.deepEqual(brief.worktrees[0]?.changes, []);
+    assert.deepEqual(brief.warnings, [
+      'Some local folders could not be inspected with Git.',
+    ]);
+  });
+}

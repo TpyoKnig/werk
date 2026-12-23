@@ -38,8 +38,10 @@ export function createLinearTriggers(
     const project = ctx.store.project(t.projectId);
     if (!project) return false;
     const group =
-      project.groups?.find(
-        g => t.worktreeId && g.worktreeIds.includes(t.worktreeId),
+      project.groups?.find(g =>
+        t.worktreeId
+          ? g.worktreeIds.includes(t.worktreeId)
+          : g.id === t.workspaceGroupId,
       ) ?? project.groups?.find(g => g.id === 'default');
 
     return group?.autoLinearStatus !== false;

@@ -79,6 +79,31 @@ test('worktree created after a PR was already merged is not marked merged', () =
   );
 });
 
+test('worktree with a closed PR is marked closed, unless the PR closed before the worktree was made', () => {
+  const closedPr: BranchPr = {...mergedPr, state: 'closed', closedAt: 1_000};
+
+  assert.equal(
+    worktreeFinished(worktree, status({ahead: 2, dirty: 1}), closedPr, true),
+    'closed',
+  );
+
+  assert.equal(
+    worktreeFinished(
+      {...worktree, createdAt: 2_000},
+      status({ahead: 2}),
+      closedPr,
+      true,
+    ),
+    null,
+  );
+
+  // Its commits landed another way.
+  assert.equal(
+    worktreeFinished(worktree, status({movedFromBase: true}), closedPr, true),
+    'merged',
+  );
+});
+
 test('worktree with uncommitted changes or conflicts is not locally merged', () => {
   assert.equal(
     worktreeFinished(

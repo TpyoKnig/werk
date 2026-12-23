@@ -87,6 +87,10 @@ const MOD_ICONS: Record<string, LucideIcon> = {
 };
 
 export interface ModUiContextValue {
+  openBrowserTab?: (
+    threadId: string | undefined,
+    url: unknown,
+  ) => Promise<void>;
   snapshot: ModUiSnapshot;
   /** True once the initial modsUiList() call has resolved. */
   loaded: boolean;

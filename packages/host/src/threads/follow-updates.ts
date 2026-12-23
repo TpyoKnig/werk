@@ -21,14 +21,18 @@ export const Notice = Reference.extend({
 });
 export type Notice = z.infer<typeof Notice>;
 
+export function checkSnapshot(snapshot?: Snapshot) {
+  if (
+    snapshot?.page &&
+    Object.hasOwn(snapshot.arguments ?? {}, snapshot.page.before)
+  )
+    throw new Error('A page cursor cannot replace a fixed lookup argument.');
+}
+
 export function checkLookups(f: McpFollow): void {
   for (const {key, snapshot, response} of f.notices ?? []) {
     if (snapshot?.key && !key) throw new Error('Specify a matching event key.');
-    if (
-      snapshot?.page &&
-      Object.hasOwn(snapshot.arguments ?? {}, snapshot.page.before)
-    )
-      throw new Error('A page cursor cannot replace a fixed lookup argument.');
+    checkSnapshot(snapshot);
     if (snapshot?.onMissingDetail && !key)
       throw new Error('A detail lookup requires a matching event key.');
     if (!response) continue;
@@ -108,7 +112,11 @@ export function notice(
   return rule && project(rule, index, data, {eventId, timestamp});
 }
 
-async function* items(read: ReadPage, snapshot: Snapshot, lookup?: Fields) {
+export async function* items(
+  read: ReadPage,
+  snapshot: Snapshot,
+  lookup?: Fields,
+) {
   const {tool, page, where} = snapshot;
   const args = {...snapshot.arguments, ...lookup};
   const seen = new Set<unknown>();

@@ -19,6 +19,7 @@ import {feedbackHandlers} from './handlers/feedback-handlers';
 import {fileHandlers} from './handlers/file-handlers';
 import {importHandlers} from './handlers/import-handlers';
 import {issueHandlers} from './handlers/issue-handlers';
+import {keymapHandlers} from './handlers/keymap-handlers';
 import {linkPreviewHandlers} from './handlers/link-preview-handlers';
 import {mcpHandlers} from './handlers/mcp-handlers';
 import {memoryHandlers} from './handlers/memory-handlers';
@@ -43,6 +44,7 @@ import {ticketPlan, validateProjectTicket} from './issues/issue-service';
 import {projectLinear} from './issues/linear-cache';
 import {projectCatchUpHandlers} from './issues/project-catch-up';
 import {projectLauncher} from './issues/project-launch';
+import {projectMemoryDiscoveryHandlers} from './issues/project-memory-discovery';
 import {requireProjects} from './issues/projects-flag';
 import {startCredentialCheck} from './settings-apply';
 import {SettingsStore} from './stores/settings-store';
@@ -127,6 +129,7 @@ function hostHandlers(ctx: AppContext) {
     ...mcpHandlers(ctx),
     ...skillHandlers(ctx),
     ...themeHandlers(ctx),
+    ...keymapHandlers(ctx),
     ...importHandlers(ctx),
     ...memoryHandlers(ctx),
     ...scratchpadHandlers(ctx),
@@ -136,6 +139,7 @@ function hostHandlers(ctx: AppContext) {
     ...worktreeHandlers(ctx, worktrees),
     ...issueHandlers(ctx),
     ...projectCatchUpHandlers(ctx),
+    ...projectMemoryDiscoveryHandlers(ctx),
     projectTicketPlan,
     validateProjectTicket: validate,
     launchProjectTickets: projectLauncher(
@@ -403,6 +407,7 @@ export async function createHost({
           Promise.allSettled([
             context.mods.stop(),
             context.follows?.close(),
+            context.botEvents?.close(),
             context.threads.shutdown(),
             context.releaseAllTurnLeases(),
           ]),

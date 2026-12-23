@@ -1,4 +1,5 @@
-type WindowKeyHandler = (keyId: string) => void;
+/** Gets the character of the window shortcut's key, e.g. `'w'` for Cmd+W. */
+type WindowKeyHandler = (char: string) => void;
 
 let activeHandler: WindowKeyHandler | null = null;
 
@@ -8,9 +9,9 @@ export function isShortcutsCaptureActive(): boolean {
 }
 
 /** Routes a main-process window shortcut (`Cmd+W/N/T/,`) to the active Shortcuts map when open. */
-export function captureWindowShortcut(keyId: string): boolean {
+export function captureWindowShortcut(char: string): boolean {
   if (!activeHandler) return false;
-  activeHandler(keyId);
+  activeHandler(char);
 
   return true;
 }

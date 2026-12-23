@@ -95,9 +95,22 @@ const PAGE_REPORTER = `(() => {
       pinch = 0;
     }
   }, { passive: false });
-  // A right-click the page doesn't handle itself opens the app's menu for it, where it was clicked.
+  // A right-click the page doesn't handle itself opens the app's menu for it, where it was clicked — unless the user
+  // right-clicked selected text, an editable field, or a link, where the app's fallback menu handles Copy/Paste/Link.
+  const nonTextInputs = new Set(["button", "checkbox", "color", "file", "hidden", "image", "radio", "range", "reset", "submit"]);
+  const hasNativeMenu = (target) => {
+    if (getSelection()?.toString().length) return true;
+    const el = target instanceof Element ? target : target?.parentElement;
+    if (!el) return false;
+    if (el.closest("a[href], area[href], textarea")) return true;
+    const input = el.closest("input");
+    if (input && !nonTextInputs.has((input.type || "text").toLowerCase())) return true;
+    return el instanceof HTMLElement && el.isContentEditable;
+  };
   addEventListener("contextmenu", (e) => {
-    setTimeout(() => e.defaultPrevented || post({ type: "contextmenu", x: e.clientX, y: e.clientY }));
+    if (e.defaultPrevented || hasNativeMenu(e.target)) return;
+    if (!/(?:^|[#&])inline(?:=|&|$)/.test(location.hash)) e.preventDefault();
+    post({ type: "contextmenu", x: e.clientX, y: e.clientY });
   });
   // The height of what the page holds, not of its frame, so a frame sized to it can shrink as well as grow.
   addEventListener("DOMContentLoaded", () => {

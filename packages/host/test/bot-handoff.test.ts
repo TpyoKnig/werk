@@ -810,9 +810,18 @@ const briefed = {
 
 test("a thread a bot started sends its answer back to the bot, titled, once it's done", () => {
   const [, ...rest] = finished('Three options, in pages/sidebar.');
-  const reply = taskReply(TASK, [briefed, ...rest], MIRA);
+  const posted: {threadId: string; text: string}[] = [];
+  const reply = taskReply(TASK, [briefed, ...rest], MIRA, (threadId, m) =>
+    posted.push({threadId, text: m.text}),
+  );
+
   assert.ok(reply);
   assert.equal(reply.threadId, MIRA.threadId);
+  // Given somewhere to post, it sends the same answer there, once.
+  assert.deepEqual(posted, [
+    {threadId: MIRA.threadId, text: reply.message.text},
+  ]);
+
   assert.equal(
     reply.message.text,
     '[Message from Explore sidebar designs] Three options, in pages/sidebar.',

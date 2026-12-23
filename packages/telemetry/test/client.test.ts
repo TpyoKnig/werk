@@ -418,6 +418,95 @@ describe('Browser telemetry', () => {
     assert.equal('$set_once' in result, false);
   });
 
+  it('sends interview events without anything that links them to an install or session', async () => {
+    let beforeSend: ((event: unknown) => unknown) | undefined;
+    const captured: {event: string; properties: Record<string, unknown>}[] = [];
+
+    const adapter = createPostHogBrowserAdapter(
+      {apiKey: 'phc_key', host: 'https://example.invalid'},
+      async () =>
+        ({
+          init: (_key: string, config: {before_send: typeof beforeSend}) => {
+            beforeSend = config.before_send;
+          },
+          register: () => {},
+          opt_in_capturing: () => {},
+          capture: (event: string, properties: Record<string, unknown>) =>
+            captured.push({event, properties}),
+        }) as unknown as BrowserClient,
+    );
+
+    const client = createTelemetryClient({
+      adapter,
+      superProperties: {install_id: 'host_1', platform: 'darwin'},
+      defaultDistinctId: 'host_1',
+    });
+
+    const flowId = '3f2b8c1e-6a4d-4e0b-9c57-1d2e3f4a5b6c';
+    client.identify('acct_1');
+    // Without an ID of its own it would carry the account's, so it isn't sent.
+    client.track('user_interview_form_completed', {source: 'prompt'});
+    client.track(
+      'user_interview_form_completed',
+      {source: 'prompt'},
+      {distinctId: flowId},
+    );
+
+    // Nor under anything but a random ID.
+    client.track(
+      'user_interview_form_completed',
+      {source: 'prompt'},
+      {distinctId: 'ada@example.com'},
+    );
+
+    await adapter.flush();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(captured.length, 1);
+
+    const sent = beforeSend?.({
+      event: captured[0]?.event,
+      properties: {
+        // As posthog-js merges them: registered properties first, then the event's.
+        install_id: 'host_1',
+        feature_flags: {mods: true},
+        $device_id: 'device_1',
+        $session_id: 'session_1',
+        $current_url: 'file:///index.html',
+        token: 'phc_key',
+        ...captured[0]?.properties,
+      },
+    }) as {properties: Record<string, unknown>};
+
+    assert.deepEqual(sent.properties, {
+      source: 'prompt',
+      platform: 'darwin',
+      token: 'phc_key',
+      distinct_id: flowId,
+      $geoip_disable: true,
+      $process_person_profile: false,
+    });
+  });
+
+  it('keeps typed text out of interview events, whatever is passed', () => {
+    const mem = memoryAdapter();
+    const client = createTelemetryClient({adapter: mem.adapter, enabled: true});
+
+    client.track(
+      'user_interview_form_abandoned',
+      {
+        source: 'Ada Lovelace',
+        submit_failed: true,
+        name: 'Ada Lovelace',
+        email: 'ada@example.com',
+        contact: 'Ada Lovelace',
+      } as never,
+      {distinctId: '3f2b8c1e-6a4d-4e0b-9c57-1d2e3f4a5b6c'},
+    );
+
+    assert.equal(mem.events.length, 1);
+    assert.deepEqual(mem.events[0]?.properties, {submit_failed: true});
+  });
+
   it('retries loading on subsequent events after an import failure', async () => {
     const log: string[] = [];
     let attempts = 0;
@@ -454,6 +543,7 @@ describe('Browser telemetry', () => {
           person_profiles?: string;
           before_send?: (
             event: {
+              event?: string;
               properties?: Record<string, unknown>;
               $set?: Record<string, unknown>;
               $set_once?: Record<string, unknown>;
@@ -492,6 +582,7 @@ describe('Browser telemetry', () => {
     assert.deepEqual(registered.at(-1), {distinct_id: 'acct_42'});
 
     const out = initConfig.before_send({
+      event: 'app_opened',
       $set: {email: 'alice@example.com'},
       $set_once: {name: 'Alice'},
       properties: {

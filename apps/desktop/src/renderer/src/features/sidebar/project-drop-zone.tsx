@@ -1,20 +1,23 @@
-import type {Project, Worktree} from '@n8n-werk/protocol/host-api/types';
+import type {Project, WorkspaceGroup} from '@n8n-werk/protocol/host-api/types';
 import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  useCallback,
+  useMemo,
   useRef,
   useState,
 } from 'react';
-import {createPortal, flushSync} from 'react-dom';
+import {createPortal} from 'react-dom';
 
 import {assignWorktree, defaultGroup} from '@/features/workspace-groups/state';
+import {host} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 import {dismissNotice, showNotice} from '@/lib/notify';
 
-import {ProjectDrag} from './project-drag';
+import {ProjectDrag, ProjectDropTarget, ThreadMoves} from './project-drag';
 
 interface Drag {
-  tree: Worktree;
+  item: {id: string; name: string; thread?: boolean};
   from: string;
   x: number;
   y: number;
@@ -23,13 +26,16 @@ interface Drag {
 
 export function ProjectDropZone({
   project,
+  threadGroups,
   onReveal,
   children,
 }: {
   project: Project;
+  /** The projects a thread outside a worktree can move between. */
+  threadGroups: WorkspaceGroup[];
   onReveal: (id: string) => void;
   children: ReactNode;
-}) {
+}): ReactNode {
   const start = useRef<Drag | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
   const [over, setOver] = useState<string>();
@@ -37,25 +43,41 @@ export function ProjectDropZone({
   const multiple = project.groups?.some(g => g.id !== 'default');
 
   const target = (e: ReactPointerEvent) => {
-    const hit = document
-      .elementFromPoint(e.clientX, e.clientY)
-      ?.closest<HTMLElement>('[data-project-group]');
+    const zone = root.current;
+    const nav = zone?.closest('nav');
+    if (!zone || !nav) return;
+    const bounds = nav.getBoundingClientRect();
+    if (
+      e.clientX < bounds.left ||
+      e.clientX >= bounds.right ||
+      e.clientY < bounds.top ||
+      e.clientY >= bounds.bottom
+    )
+      return;
 
-    return hit && root.current?.contains(hit)
-      ? hit.dataset.projectGroup
-      : undefined;
+    // Use the whole row band, including the sidebar gutters and gaps between children.
+    for (const section of zone.querySelectorAll<HTMLElement>(
+      ':scope > [data-project-group]',
+    )) {
+      const {top, bottom} = section.getBoundingClientRect();
+      if (e.clientY >= top && e.clientY < bottom)
+        return section.dataset.projectGroup;
+    }
   };
 
-  function begin(e: ReactPointerEvent, tree: Worktree, from: string) {
-    if (e.button !== 0 || !e.isPrimary || e.pointerType === 'touch') return;
-    start.current = {
-      tree,
-      from,
-      x: e.clientX,
-      y: e.clientY,
-      pointer: e.pointerId,
-    };
-  }
+  const begin = useCallback(
+    (e: ReactPointerEvent, item: Drag['item'], from: string) => {
+      if (e.button !== 0 || !e.isPrimary || e.pointerType === 'touch') return;
+      start.current = {
+        item,
+        from,
+        x: e.clientX,
+        y: e.clientY,
+        pointer: e.pointerId,
+      };
+    },
+    [],
+  );
 
   function reset() {
     start.current = null;
@@ -71,8 +93,6 @@ export function ProjectDropZone({
       if (Math.hypot(e.clientX - initial.x, e.clientY - initial.y) < 5) return;
       e.currentTarget.setPointerCapture(e.pointerId);
       e.currentTarget.focus({preventScroll: true});
-      // Commit the temporary fold before hit-testing, even for a fast drag.
-      flushSync(() => setDrag(initial));
     }
 
     const nav = e.currentTarget.closest('nav');
@@ -87,35 +107,50 @@ export function ProjectDropZone({
     setOver(target(e));
   }
 
-  async function drop({tree, from}: Drag, id: string) {
-    const dest =
-      id === 'default' ? defaultGroup : project.groups?.find(g => g.id === id);
+  const drop = useCallback(
+    async (item: Drag['item'], from: string, id: string) => {
+      const dest =
+        id === 'default'
+          ? defaultGroup
+          : project.groups?.find(g => g.id === id);
 
-    if (!dest || id === from) return;
+      if (!dest || id === from) return;
 
-    try {
-      await assignWorktree(project.id, id, tree.id);
-      onReveal(id);
-      const notice = showNotice({
-        id: 'project-move:' + tree.id,
-        tone: 'done',
-        title: 'Moved to ' + dest.name,
-        actions: [
-          {
-            label: 'Undo',
-            onClick: () => {
-              dismissNotice(notice);
-              void assignWorktree(project.id, from, tree.id)
-                .then(() => onReveal(from))
-                .catch(report);
+      const assign = (groupId: string) =>
+        item.thread
+          ? host.moveThreadToGroup(project.id, groupId, item.id)
+          : assignWorktree(project.id, groupId, item.id);
+
+      try {
+        await assign(id);
+        onReveal(id);
+        const notice = showNotice({
+          id: 'project-move:' + item.id,
+          tone: 'done',
+          title: 'Moved to ' + dest.name,
+          actions: [
+            {
+              label: 'Undo',
+              onClick: () => {
+                dismissNotice(notice);
+                void assign(from)
+                  .then(() => onReveal(from))
+                  .catch(report);
+              },
             },
-          },
-        ],
-      });
-    } catch (error) {
-      report(error);
-    }
-  }
+          ],
+        });
+      } catch (error) {
+        report(error);
+      }
+    },
+    [project, onReveal],
+  );
+
+  const threadMoves = useMemo(
+    () => (multiple ? {groups: threadGroups, move: drop} : null),
+    [multiple, threadGroups, drop],
+  );
 
   const destination =
     over === 'default'
@@ -124,52 +159,58 @@ export function ProjectDropZone({
 
   return (
     <ProjectDrag.Provider value={multiple ? begin : null}>
-      <div
-        ref={root}
-        tabIndex={-1}
-        className={
-          drag
-            ? 'cursor-grabbing select-none [&_[data-project-contents]]:hidden outline-none'
-            : 'outline-none'
-        }
-        onPointerMove={move}
-        onPointerUp={e => {
-          const initial = start.current;
-          if (!initial || initial.pointer !== e.pointerId) return;
-
-          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-            const id = target(e);
-            if (id) void drop(initial, id);
+      <ThreadMoves.Provider value={threadMoves}>
+        <div
+          role="group"
+          ref={root}
+          tabIndex={-1}
+          className={
+            drag ? 'cursor-grabbing select-none outline-none' : 'outline-none'
           }
+          onPointerMove={move}
+          onPointerUp={e => {
+            const initial = start.current;
+            if (!initial || initial.pointer !== e.pointerId) return;
 
-          reset();
-        }}
-        onLostPointerCapture={reset}
-        onPointerCancel={reset}
-        onPointerLeave={() => {
-          if (!drag) start.current = null;
-        }}
-        onBlur={e => {
-          if (e.target === e.currentTarget) reset();
-        }}
-        onKeyDown={e => {
-          if (e.key === 'Escape') reset();
-        }}
-      >
-        {children}
-        {drag &&
-          createPortal(
-            <div
-              className="pointer-events-none fixed z-[100] rounded-md border border-hairline-soft bg-canvas px-2 py-1 type-small text-ink shadow-lg"
-              style={{left: drag.x + 14, top: drag.y + 12}}
-            >
-              {destination && destination.id !== drag.from
-                ? 'Move to ' + destination.name
-                : drag.tree.name}
-            </div>,
-            document.body,
-          )}
-      </div>
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+              const id = target(e);
+              if (id) void drop(initial.item, initial.from, id);
+            }
+
+            reset();
+          }}
+          onLostPointerCapture={reset}
+          onPointerCancel={reset}
+          onPointerLeave={() => {
+            if (!drag) start.current = null;
+          }}
+          onBlur={e => {
+            // Pressing another row blurs the zone before its drag starts.
+            if (drag && e.target === e.currentTarget) reset();
+          }}
+          onKeyDown={e => {
+            if (e.key === 'Escape') reset();
+          }}
+        >
+          <ProjectDropTarget.Provider
+            value={drag && over !== drag.from ? over : undefined}
+          >
+            {children}
+          </ProjectDropTarget.Provider>
+          {drag &&
+            createPortal(
+              <div
+                className="pointer-events-none fixed z-[100] rounded-md border border-hairline-soft bg-canvas px-2 py-1 type-small text-ink shadow-lg"
+                style={{left: drag.x + 14, top: drag.y + 12}}
+              >
+                {destination && destination.id !== drag.from
+                  ? 'Move to ' + destination.name
+                  : drag.item.name}
+              </div>,
+              document.body,
+            )}
+        </div>
+      </ThreadMoves.Provider>
     </ProjectDrag.Provider>
   );
 }

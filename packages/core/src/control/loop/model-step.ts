@@ -28,9 +28,10 @@ import {
   STREAM_STALL_TIMEOUT_MS,
 } from './model-retry.ts';
 import {createRepairToolCall} from './repair-tool-call.ts';
-import {hasSafetyLimitMarker, isSafetyFinishReason} from './safety.ts';
+import {isSafetyFinishReason} from './safety.ts';
 import type {SessionOptions} from './session-options.ts';
 import type {PendingCall} from './tool-runner.ts';
+import {ToolTextGuard} from './tool-text.ts';
 
 /**
  * Stream parts that don't mean the model just sent new output: the SDK emits them
@@ -95,16 +96,14 @@ function trackToolInputDelta(stats: ToolInputStats, delta: string): boolean {
 export interface ModelStepResult {
   calls: PendingCall[];
   answered: boolean;
-  /** Neither text nor calls came back; nothing of it was added to the history. */
+  /** No usable completion. A rejected text call may have a clean prefix in history. */
   empty: boolean;
   /** Whether the model emitted reasoning tokens before ending empty. */
   hadReasoning: boolean;
-  /** Why the model stopped, as its provider said it. */
+  /** Provider stop reason or the local reason for rejecting a step. */
   finishReason?: string;
   /** Model id reported by the provider in response metadata, when present. */
   servedModelId?: string;
-  /** Whether the visible reply started with the `Safety limit:` marker. */
-  safetyMarker?: boolean;
 }
 
 interface ModelStepState {
@@ -129,8 +128,26 @@ export interface ModelStepContext {
     names: Record<string, string>;
   }>;
   currentDeferred: () => readonly ToolNamespace[];
-  dropThinking: (from: number) => boolean;
+  dropThinking: (from: number, scope?: 'anthropic' | 'all') => boolean;
+  changedFrom: (index: number) => void;
   lowerImageLimits: (err: unknown) => void;
+}
+
+/** Appends plain assistant text, merging into a trailing plain-string assistant message to avoid consecutive assistant turns. */
+function appendAssistantText(
+  messages: ModelMessage[],
+  text: string,
+  changedFrom: (index: number) => void,
+): void {
+  const last = messages.at(-1);
+
+  if (last?.role === ROLE.assistant && typeof last.content === 'string') {
+    const idx = messages.length - 1;
+    messages[idx] = {...last, content: last.content + text};
+    changedFrom(idx);
+  } else {
+    messages.push({role: ROLE.assistant, content: text});
+  }
 }
 
 /**
@@ -319,7 +336,16 @@ export async function runModelStep(
   let degenerateToolInput = false;
   const toolInputStats = new Map<string, ToolInputStats>();
   // What the model has written so far, kept if the user stops it mid-reply.
+  const guard = new ToolTextGuard(priorWritten);
   let written = '';
+
+  const write = (text: string) => {
+    if (!text) return;
+    written += text;
+    ctx.state.writing = true;
+    ctx.emit({type: 'assistant.delta', text});
+  };
+
   let hadReasoning = false;
   // When the reply last moved, so a failed call can say whether the model ever answered.
   let lastPartAt: number | undefined;
@@ -339,14 +365,27 @@ export async function runModelStep(
         resetStallTimer();
       }
 
+      // Adjacent text blocks form one visible reply. Flush before a real call
+      // or the end of the step, not between arbitrary provider text blocks.
+      if (
+        part.type === 'tool-input-start' ||
+        part.type === PART.toolCall ||
+        part.type === 'finish-step'
+      ) {
+        write(guard.finish());
+
+        if (guard.leaked) {
+          responseAbort.abort();
+          break;
+        }
+      }
+
       switch (part.type) {
         case 'reasoning-delta':
           if (part.text) hadReasoning = true;
           break;
         case 'text-delta':
-          written += part.text;
-          ctx.state.writing = true;
-          ctx.emit({type: 'assistant.delta', text: part.text});
+          write(guard.push(part.text));
           break;
         // The model started writing a call. Its input can take a while (a whole canvas, say), so the client learns of
         // the call now, without input, and gets it again with its input when it runs.
@@ -371,7 +410,6 @@ export async function runModelStep(
 
           if (trackToolInputDelta(stats, part.delta)) {
             degenerateToolInput = true;
-            responseAbort.abort();
           }
 
           break;
@@ -406,22 +444,29 @@ export async function runModelStep(
 
           const input = part.totalUsage.inputTokens ?? 0;
           const output = part.totalUsage.outputTokens ?? 0;
+          const reasoning =
+            part.totalUsage.outputTokenDetails?.reasoningTokens ?? 0;
+
+          // Providers drop prior-turn reasoning on the next user turn, but can retain it during same-turn tool continuations.
+          const keptOutput =
+            calls.length > 0 ? output : Math.max(0, output - reasoning);
+
           usage.inputTokens += input;
           usage.outputTokens += output;
           ctx.state.lastCallAt = Date.now();
 
-          // Each call resends the whole conversation, so this call's input plus its reply is the context size.
+          // Each call resends the whole conversation, so this call's input plus its kept reply is the context size.
           if (input > 0) {
             measuredInput = input;
-            measuredOutput = output;
+            measuredOutput = keptOutput;
             ctx.emit({
               type: 'context.updated',
-              contextTokens: input + output,
+              contextTokens: input + keptOutput,
               breakdown: contextBreakdown(
                 ctx.promptSizes ?? {system: 0, rules: 0},
                 modelView(ctx.messages),
                 input,
-                output,
+                keptOutput,
               ),
               step: {
                 inputTokens: input,
@@ -451,7 +496,10 @@ export async function runModelStep(
           break;
       }
 
-      if (degenerateToolInput) break;
+      if (guard.leaked || degenerateToolInput) {
+        responseAbort.abort();
+        break;
+      }
     }
   } catch (err) {
     if (!signal.aborted) streamError ??= err;
@@ -460,44 +508,42 @@ export async function runModelStep(
     clearStallTimer();
   }
 
+  if (!signal.aborted && !streamError) write(guard.finish());
   const accumulated = priorWritten + written;
 
   if (signal.aborted) {
     finishDangling(new Set(), 'Cancelled', () => 'Cancelled');
     // The user saw this text, so the model should too: continuing the turn then picks up mid-sentence.
     if (accumulated.trim())
-      ctx.messages.push({role: ROLE.assistant, content: accumulated});
+      appendAssistantText(ctx.messages, accumulated, ctx.changedFrom);
     throw new Error('aborted');
   }
 
-  if (degenerateToolInput) {
-    finishDangling(
-      new Set(),
-      'Invalid tool call',
-      () =>
-        'Aborted degenerate tool call input (excessive whitespace or size).',
+  if (guard.leaked || degenerateToolInput) {
+    // Discard the SDK messages and pending calls together. Keep only the
+    // prefix already shown, so a retry can continue from it.
+    finishDangling(new Set(), 'Invalid tool call', () =>
+      guard.leaked
+        ? 'Tool syntax in assistant text.'
+        : 'Aborted degenerate tool call input (excessive whitespace or size).',
     );
 
     ctx.budget.unmeasure();
+    const hasText = !!accumulated.trim();
+    if (hasText)
+      appendAssistantText(ctx.messages, accumulated, ctx.changedFrom);
 
-    if (!written.trim()) {
-      return {
-        calls: [],
-        answered: false,
-        empty: true,
-        hadReasoning,
-        finishReason: 'MALFORMED_FUNCTION_CALL',
-      };
-    }
-
-    ctx.messages.push({role: ROLE.assistant, content: written});
+    // A real runaway call after prose already has a usable answer. A leaked
+    // header instead means that the answer was interrupted mid-generation.
+    const retry = guard.leaked || !hasText;
+    const reason = guard.leaked ? 'TOOL_IN_TEXT' : 'MALFORMED_FUNCTION_CALL';
 
     return {
       calls: [],
       answered: false,
-      empty: false,
+      empty: retry,
       hadReasoning,
-      finishReason: 'stop',
+      finishReason: retry ? reason : 'stop',
     };
   }
 
@@ -539,7 +585,7 @@ export async function runModelStep(
         await sleepAbortable(opts.delayMs, signal);
       } catch (err) {
         if (signal.aborted && accumulated.trim()) {
-          ctx.messages.push({role: ROLE.assistant, content: accumulated});
+          appendAssistantText(ctx.messages, accumulated, ctx.changedFrom);
         }
 
         throw err;
@@ -547,7 +593,7 @@ export async function runModelStep(
 
       if (signal.aborted) {
         if (accumulated.trim()) {
-          ctx.messages.push({role: ROLE.assistant, content: accumulated});
+          appendAssistantText(ctx.messages, accumulated, ctx.changedFrom);
         }
 
         throw new Error('aborted');
@@ -594,7 +640,7 @@ export async function runModelStep(
       !accumulated &&
       calls.length === 0 &&
       staleThinking(streamError) &&
-      ctx.dropThinking(0)
+      ctx.dropThinking(0, 'all')
     ) {
       ctx.budget.unmeasure();
 
@@ -658,7 +704,7 @@ export async function runModelStep(
 
     // Preserve partial text the user already saw so a manual Continue or next turn sees it too.
     if (accumulated.trim()) {
-      ctx.messages.push({role: ROLE.assistant, content: accumulated});
+      appendAssistantText(ctx.messages, accumulated, ctx.changedFrom);
     }
 
     throw new ModelCallError(streamError, {
@@ -708,7 +754,7 @@ export async function runModelStep(
 
     // If a mid-stream retry returned nothing because the prior partial text was already complete, keep it.
     if (priorWritten.trim()) {
-      ctx.messages.push({role: ROLE.assistant, content: priorWritten});
+      appendAssistantText(ctx.messages, priorWritten, ctx.changedFrom);
       if (measuredInput > 0)
         ctx.budget.measure(
           measuredInput + measuredOutput,
@@ -723,7 +769,6 @@ export async function runModelStep(
         hadReasoning,
         finishReason,
         ...(servedModelId ? {servedModelId} : {}),
-        ...(hasSafetyLimitMarker(priorWritten) ? {safetyMarker: true} : {}),
       };
     }
 
@@ -744,8 +789,20 @@ export async function runModelStep(
     };
   }
 
+  const trailing = ctx.messages.at(-1);
+  let savedPrefix = '';
+
+  if (
+    trailing?.role === ROLE.assistant &&
+    typeof trailing.content === 'string'
+  ) {
+    savedPrefix = trailing.content;
+    ctx.messages.pop();
+    ctx.changedFrom(ctx.messages.length);
+  }
+
   ctx.messages.push(
-    ...mergeContinuationMessages(priorWritten, responseMessages),
+    ...mergeContinuationMessages(savedPrefix + priorWritten, responseMessages),
   );
 
   if (measuredInput > 0)
@@ -793,6 +850,5 @@ export async function runModelStep(
     hadReasoning,
     finishReason,
     ...(servedModelId ? {servedModelId} : {}),
-    ...(hasSafetyLimitMarker(accumulated) ? {safetyMarker: true} : {}),
   };
 }

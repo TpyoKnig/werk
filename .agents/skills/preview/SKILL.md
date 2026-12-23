@@ -78,5 +78,30 @@ runtime by the page's `data-variant`, so one build serves "Today" and "Proposed"
 `.n8n-loop/pages/10c85231-9ceb-40ce-86fa-44992def49fe/keep-open/` (its `walk.cjs` plays scenarios and prints what's
 open). React fires a `<details>`' `onToggle` for nested `<details>` too: check `e.target === e.currentTarget`.
 
+## Before and after (screenshots for a PR)
+
+Build one preview twice from the same working tree, so no second checkout or Electron instance is needed:
+
+```sh
+cd apps/desktop
+CFG=../../.n8n-loop/pages/<thread>/<name>/vite.config.mts
+pnpm exec vite build --config $CFG                       # after  -> out/
+PREVIEW_OUT=out-before PREVIEW_STRIP='/features/changes/source-control.tsx:^\s*showCounts=\{showLineCounts\}\n' \
+  pnpm exec vite build --config $CFG                     # before -> out-before/
+```
+
+`PREVIEW_OUT` must be `out` or start with `out-`, because the build empties that folder; the config rejects anything else.
+`PREVIEW_STRIP=<file suffix>:<regex>` deletes the matching lines from that one real source file, so design the change
+behind a small prop or flag whose call sites the regex can remove (the change's own diff is the guide). When the
+change can't be stripped that way, build "before" in a worktree of `main` instead. Then call `show_page` with
+`dir: '.n8n-loop/pages/<thread>/<name>'` (the preview folder itself, not its `out/`) and
+`pages: [{file: 'out-before/index.html', label: 'Before', width}, {file: 'out/index.html', label: 'After', width}]`.
+
+Self-loading panels: mock the host calls the real component makes, not the component. `examples/source-control/` renders the
+real `<SourceControl>` (file rows with line counts) from fixtures: `mock.ts` answers `getBranchLog`,
+`getStagedChanges`, `getUnstagedChanges`, `getSettings` and resolves anything else to null; `main.tsx` passes a stub
+`GitActions`. Copy it to `<name>/src/`. A mock that lacks `getSettings` fails with "Cannot read properties of null
+(reading 'theme')". Fixtures should cover a range: large counts, additions-only, deletions-only, new and deleted files.
+
 Notes: the preview has no network, so remote images (avatars) fall back to initials. Bare imports in the preview's
 own files resolve from the renderer's dependencies through the config's `resolve-from-desktop` plugin.

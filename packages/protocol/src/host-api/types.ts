@@ -359,6 +359,17 @@ export interface WorkspaceGroup {
   orchestration?: {autoReplies: boolean; askBeforeStart: boolean};
 }
 
+/** A folder without a Git checkout hosts project threads directly. */
+export function usesProjectThreads(project: {
+  sources: readonly Pick<Source, 'kind' | 'repo'>[];
+  worktrees?: readonly Pick<Worktree, 'id'>[];
+}): boolean {
+  return (
+    !project.worktrees?.length &&
+    !project.sources.some(s => s.kind === 'repo' || s.repo)
+  );
+}
+
 export interface Project {
   /** The implicit 'default' group also contains every worktree not assigned to another group. */
   groups?: WorkspaceGroup[];
@@ -393,6 +404,8 @@ export interface Project {
   hooks?: ProjectHook[];
   /** Custom board stages; defaults to Plan -> Build -> Review -> Ship when absent. */
   board?: ProjectBoard;
+  /** Set on a bot's backing project; absent on user workspaces. */
+  botId?: string;
 }
 
 export type ThreadStatus = 'idle' | 'running' | 'waiting';
@@ -462,6 +475,8 @@ export interface ThreadSummary {
   projectId: string;
   /** A named project's coordinator has no checkout, even though worktreeId is null. */
   orchestratorGroupId?: string;
+  /** Named project for a thread without a worktree. Absent for Default. */
+  workspaceGroupId?: string;
   /** The worktree the thread works in, or null for Local on ordinary threads. */
   worktreeId: string | null;
   /** Where its files and commands are: this computer, or its own cloud sandbox. Fixed when it's created. */
@@ -527,6 +542,7 @@ export interface Workspace {
   activePlacement: Placement;
   /** The thread the blank one will be a sub-thread of, when it's drafted as one. Meaningless once a thread is open. */
   activeDraftParentId?: string | null;
+  activeDraftGroupId?: string;
   /** Where new threads can run on this host right now: cloud needs a cloud sandbox set up in settings. */
   placements: Placement[];
   /**
@@ -780,6 +796,8 @@ export interface GitState {
 export interface BranchLog {
   /** Null when HEAD is detached. */
   branch: string | null;
+  /** The commit HEAD was at when this was read, which the Changes page reviews; null before the first commit. */
+  head: string | null;
   /** What it's compared with: the override passed to `getBranchLog`, else the default branch or its remote; null when there is none. */
   base: string | null;
   /** The repository's default branch, regardless of `base`; null when it can't be found. */
@@ -879,6 +897,8 @@ export interface PostPrReviewResult {
 export interface DiffScope {
   stage: 'branch';
   base: string;
+  /** The commit the branch was read at, so its diffs show what a review of it will be posted against; HEAD if absent. */
+  head?: string;
 }
 
 /** A file a thread changed that another thread working in the same checkout changed too. */

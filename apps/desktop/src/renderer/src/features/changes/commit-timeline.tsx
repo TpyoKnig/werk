@@ -294,7 +294,7 @@ export function CompareBase({
   projectId,
   placement,
   log,
-  value,
+  value: saved,
   onChange,
 }: {
   variant?: 'inline' | 'field';
@@ -311,6 +311,11 @@ export function CompareBase({
   const listRef = useRef<HTMLDivElement>(null);
 
   const defaultName = log.defaultBranch ?? 'Default branch';
+  // A saved base that no longer exists isn't the one compared with: the host went back to automatic.
+  const value = saved === log.base ? saved : null;
+  // What "Automatic" resolves to. Unknown while a base is picked, because `log.base` is then the pick.
+  const autoBase = value === null ? log.base : null;
+
   const q = query.trim();
   const needle = q.toLowerCase();
 
@@ -318,38 +323,46 @@ export function CompareBase({
     key: string;
     label: string;
     value: string | null;
-    isDefault?: boolean;
+    /** Quiet text after the name. */
+    hint?: string;
+    title?: string;
   }
 
   const items: BaseItem[] = useMemo(() => {
     const list: BaseItem[] = [];
     const defaultItem: BaseItem = {
       key: '__default__',
-      label: defaultName,
+      label: 'Automatic',
       value: null,
-      isDefault: true,
+      hint: autoBase ?? undefined,
+      title:
+        "The open pull request's target, else the branch this one was created from, else the default branch",
     };
 
     if (
       !needle ||
-      defaultName.toLowerCase().includes(needle) ||
-      'default'.includes(needle)
+      'automatic'.includes(needle) ||
+      !!autoBase?.toLowerCase().includes(needle)
     ) {
       list.push(defaultItem);
     }
 
     if (branches) {
       for (const b of branches) {
-        if (b.name === log.defaultBranch) continue;
-
         if (!needle || b.name.toLowerCase().includes(needle)) {
-          list.push({key: b.name, label: b.name, value: b.name});
+          list.push({
+            key: b.name,
+            label: b.name,
+            value: b.name,
+            hint:
+              b.name === `origin/${log.defaultBranch}` ? 'default' : undefined,
+          });
         }
       }
     }
 
     return list;
-  }, [branches, defaultName, log.defaultBranch, needle]);
+  }, [branches, autoBase, log.defaultBranch, needle]);
 
   const at = items.length > 0 ? Math.min(active, items.length - 1) : 0;
 
@@ -468,6 +481,7 @@ export function CompareBase({
                     onMouseMove={() => i !== at && setActive(i)}
                     onClick={() => pick(item)}
                     className={row}
+                    title={item.title}
                   >
                     <GitBranchIcon
                       size={14}
@@ -481,9 +495,9 @@ export function CompareBase({
                     >
                       {item.label}
                     </span>
-                    {item.isDefault && (
-                      <span className="shrink-0 type-caption text-muted-soft">
-                        default
+                    {item.hint && (
+                      <span className="max-w-1/2 shrink-0 truncate type-caption text-muted-soft">
+                        {item.hint}
                       </span>
                     )}
                     {isSelected && (

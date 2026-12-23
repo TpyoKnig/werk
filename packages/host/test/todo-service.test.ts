@@ -31,6 +31,23 @@ const GITHUB_RESULTS: Record<string, unknown[]> = {
   ],
 };
 
+function checkoutStatus(git: boolean) {
+  return {
+    git,
+    branch: null,
+    defaultBranch: null,
+    worktrees: {},
+    current: {
+      dirty: 0,
+      ahead: 0,
+      behind: 0,
+      conflicts: 0,
+      missing: false,
+      unfinished: false,
+    },
+  };
+}
+
 function makeMockCtx() {
   const storage = memoryStorage();
   const pushes: Array<{name: string; payload: unknown}> = [];
@@ -42,6 +59,8 @@ function makeMockCtx() {
       projectId: string;
       title: string;
       worktreeId: string | null;
+      workspaceGroupId?: string;
+      issue?: unknown;
       placement: 'local' | 'cloud';
       updatedAt: number;
       archivedAt?: number;
@@ -176,6 +195,8 @@ function makeMockCtx() {
         title: string,
         _model?: string,
         worktreeId = null,
+        _placement?: string,
+        run?: {workspaceGroupId?: string},
       ) {
         const id = `thread-${nextThreadNum++}`;
         const meta = {
@@ -183,6 +204,9 @@ function makeMockCtx() {
           projectId,
           title,
           worktreeId,
+          ...(run?.workspaceGroupId && {
+            workspaceGroupId: run.workspaceGroupId,
+          }),
           placement: 'local' as const,
           updatedAt: Date.now(),
         };
@@ -555,6 +579,131 @@ describe('TodoService', () => {
     assert.equal(repicked.projectId, 'proj-a');
   });
 
+  it('starts local and synced tasks directly in a named project or Default', async () => {
+    const {ctx, queued, threads} = makeMockCtx();
+    const todos = new TodoService(ctx);
+    await todos.open();
+    const local = await todos.create({title: 'Draft notes'});
+    await todos.updateSource({id: 'github', enabled: true});
+
+    while (todos.snapshot().syncing) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+
+    const synced = todos.snapshot().tasks.find(t => t.source === 'github');
+    assert.ok(synced);
+    Object.assign(ctx, {todos, bots: {ofProject: () => false}});
+    const project = ctx.store.project('proj-a');
+    assert.ok(project);
+    Object.assign(project, {
+      groups: [
+        {id: 'g', taskIds: [local.id]},
+        {id: 'default', taskIds: [synced.id]},
+      ],
+    });
+
+    let git = true;
+    const start = projectTaskStarter(ctx, {
+      status: async (id, placement) => {
+        assert.equal(id, 'proj-a');
+        assert.equal(placement, 'local');
+
+        return checkoutStatus(git);
+      },
+      create: () => assert.fail('Unexpected worktree'),
+    });
+
+    await assert.rejects(
+      async () => start('proj-a', 'g', local.id, null, local.title),
+      /requires a worktree/,
+    );
+
+    assert.equal(threads.size, 0);
+    git = false;
+    const id = await start('proj-a', 'g', local.id, null, local.title);
+    const other = await start(
+      'proj-a',
+      'default',
+      synced.id,
+      null,
+      synced.title,
+    );
+
+    assert.equal(threads.get(id)?.workspaceGroupId, 'g');
+    assert.equal(threads.get(id)?.worktreeId, null);
+    assert.equal(threads.get(other)?.workspaceGroupId, undefined);
+    assert.equal(threads.get(other)?.worktreeId, null);
+    assert.equal(
+      todos.snapshot().tasks.find(t => t.id === synced.id)?.linkedThreadId,
+      other,
+    );
+
+    assert.deepEqual(queued, []);
+  });
+
+  it('rechecks a Linear ticket before creating its linked direct thread', async () => {
+    const {ctx, queued, threads} = makeMockCtx();
+    Object.assign(ctx, {bots: {ofProject: () => false}});
+    const issueId = 'ENG-412';
+    const project = ctx.store.project('proj-a');
+    assert.ok(project);
+    Object.assign(project, {
+      groups: [{id: 'g', issueIds: [issueId], linearProjectIds: []}],
+    });
+
+    assert.ok(ctx.mcpService);
+    Object.assign(ctx.mcpService, {
+      async callToolRaw() {
+        return {
+          ok: true,
+          text: JSON.stringify({
+            id: issueId,
+            url: 'https://linear.app/team/issue/ENG-412',
+            title: 'Draft notes',
+            status: 'Todo',
+            statusType: 'unstarted',
+            relations: {blockedBy: []},
+          }),
+        };
+      },
+    });
+
+    let git = true;
+    const start = projectTaskStarter(ctx, {
+      status: async (id, placement) => {
+        assert.equal(id, 'proj-a');
+        assert.equal(placement, 'local');
+
+        return checkoutStatus(git);
+      },
+      create: () => assert.fail('Unexpected worktree'),
+    });
+
+    await assert.rejects(
+      async () => start('proj-a', 'g', {issueId}, null, 'Old title'),
+      /changed/,
+    );
+
+    assert.equal(threads.size, 0);
+    await assert.rejects(
+      async () => start('proj-a', 'g', {issueId}, null, 'Draft notes'),
+      /requires a worktree/,
+    );
+
+    assert.equal(threads.size, 0);
+    git = false;
+    const id = await start('proj-a', 'g', {issueId}, null, 'Draft notes');
+    assert.equal(threads.get(id)?.workspaceGroupId, 'g');
+    assert.equal(threads.get(id)?.worktreeId, null);
+    assert.deepEqual(threads.get(id)?.issue, {
+      id: issueId,
+      provider: 'linear',
+      source: 'user',
+    });
+
+    assert.deepEqual(queued, []);
+  });
+
   it('starts a linked task once in the selected group without sending work', async () => {
     const {ctx, queued, threads, mcpCalls} = makeMockCtx();
     const todos = new TodoService(ctx);
@@ -573,6 +722,7 @@ describe('TodoService', () => {
 
     let creates = 0;
     const start = projectTaskStarter(ctx, {
+      status: () => assert.fail('Unexpected status check'),
       async create(projectId, input, activate) {
         creates++;
         assert.equal(projectId, 'proj-a');

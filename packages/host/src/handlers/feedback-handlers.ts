@@ -12,6 +12,7 @@ import type {Handlers} from '../dispatcher';
 import {
   buildFeedbackEnvelope,
   createFeedbackDelivery,
+  createInterviewDelivery,
   type FeedbackDelivery,
 } from '../feedback/feedback-delivery';
 import {redactPersonalData} from '../pii-scan';
@@ -108,7 +109,9 @@ function summarizeTraceEvents(
   return entries.slice(-MAX_TRACE_EVENTS);
 }
 
-function disabledFeedbackDelivery(message: string): FeedbackDelivery {
+function disabledDelivery(
+  message: string,
+): FeedbackDelivery<{submissionId: string}> {
   return {
     configured: false,
     submit: async envelope => ({
@@ -118,6 +121,24 @@ function disabledFeedbackDelivery(message: string): FeedbackDelivery {
       message,
     }),
   };
+}
+
+/** Runs `create`, or on invalid configuration returns a delivery that rejects everything and says why. */
+function deliveryOrDisabled<T extends {submissionId: string}>(
+  create: () => FeedbackDelivery<T>,
+): FeedbackDelivery<T> {
+  try {
+    return create();
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : 'Invalid feedback configuration.';
+
+    console.warn(
+      `[feedback] Invalid feedback configuration; feedback disabled: ${message}`,
+    );
+
+    return disabledDelivery(message);
+  }
 }
 
 /** Builds an anonymized diagnostic report with runtime metadata, scrubbed startup.log tail, and scrubbed active-thread trace. */
@@ -213,21 +234,12 @@ export async function collectDiagnosticReport(
 export function feedbackHandlers(
   ctx: AppContext,
   env: Record<string, string | undefined> = process.env,
-): Pick<Handlers, 'previewFeedbackReport' | 'submitFeedback'> {
-  let delivery: FeedbackDelivery;
-
-  try {
-    delivery = createFeedbackDelivery(env);
-  } catch (err) {
-    const message =
-      err instanceof Error ? err.message : 'Invalid feedback configuration.';
-
-    console.warn(
-      `[feedback] Invalid feedback configuration; feedback disabled: ${message}`,
-    );
-
-    delivery = disabledFeedbackDelivery(message);
-  }
+): Pick<
+  Handlers,
+  'previewFeedbackReport' | 'submitFeedback' | 'requestInterview'
+> {
+  const delivery = deliveryOrDisabled(() => createFeedbackDelivery(env));
+  const interviews = deliveryOrDisabled(() => createInterviewDelivery(env));
 
   // Hold up to 5 recently previewed diagnostic snapshots so submitting sends the exact bytes reviewed.
   const snapshots = new Map<
@@ -296,5 +308,13 @@ export function feedbackHandlers(
 
       return delivery.submit(envelope);
     },
+
+    requestInterview: input =>
+      interviews.submit({
+        schemaVersion: 1,
+        submissionId: input.submissionId,
+        name: input.name,
+        email: input.email,
+      }),
   };
 }

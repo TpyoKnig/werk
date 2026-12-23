@@ -7,9 +7,9 @@ export interface ServerRowActions {
   signIn: () => void;
   cancelSignIn: () => void;
   signOut: () => void;
-  toggle: () => void;
-  edit: () => void;
-  remove: () => void;
+  toggle?: () => void;
+  edit?: () => void;
+  remove?: () => void;
 }
 
 /** What the user can do with a server. */
@@ -55,6 +55,12 @@ export function describe(s: McpServerStatus): {
   hint?: string;
 } {
   switch (s.state) {
+    case 'untrusted':
+      return {
+        tone: 'attention',
+        label: 'Needs approval',
+        hint: `Review ${s.file} before this server can start`,
+      };
     case 'connected':
       return {tone: 'good', label: 'Connected'};
     case 'starting':

@@ -30,6 +30,7 @@ const defaults = {
   increaseContrast: false,
   announceProgress: true,
   screenReader: false,
+  showLineCounts: false,
 };
 
 type Preferences = typeof defaults;

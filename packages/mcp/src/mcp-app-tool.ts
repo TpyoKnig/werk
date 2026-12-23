@@ -17,16 +17,21 @@ import {
   type McpRequest,
   McpServerConfig,
   McpServerName,
-  type McpServerStatus,
-  type McpView,
   mcpCatalogInfo,
   mcpSecretRefs,
 } from '@n8n-werk/protocol';
 import {z} from 'zod';
 
-import type {McpService} from './service.ts';
+import type {
+  McpProject,
+  McpServerStatus,
+  McpService,
+  McpView,
+} from './service.ts';
 
 export interface McpAppToolOptions {
+  /** The checkout whose repository `.mcp.json` files are discovered; absent for global-only management. */
+  project?: McpProject;
   service: McpService;
   /** Only available on a thread that can receive events. */
   follows?: {
@@ -58,6 +63,7 @@ const ACTIONS = [
   'enable',
   'disable',
   'sign_in',
+  'trust',
 ] as const;
 
 const vars = z.record(z.string(), z.string());
@@ -65,7 +71,7 @@ const vars = z.record(z.string(), z.string());
 const Input = z.object({
   action: z.enum(ACTIONS),
   name: McpServerName.optional().describe(
-    "The server's name. Needed for every action but list and search_catalog (pass it to list when checking one server); add from_catalog defaults to the entry's.",
+    "The server's name. Needed for every action but list, search_catalog and trust (pass it to list when checking one server); add from_catalog defaults to the entry's.",
   ),
   query: z
     .string()
@@ -111,7 +117,7 @@ const Input = z.object({
 const ThreadInput = Input.extend({
   action: z.enum([...ACTIONS, 'events', 'follows', 'follow', 'unfollow']),
   name: McpServerName.optional().describe(
-    "The server's name. Needed for every action but list, search_catalog and follows (pass it to list when checking one server); add from_catalog defaults to the entry's.",
+    "The server's name. Needed for every action but list, search_catalog, trust and follows (pass it to list when checking one server); add from_catalog defaults to the entry's.",
   ),
   event: McpFollow.shape.event
     .optional()
@@ -128,12 +134,13 @@ const ThreadInput = Input.extend({
 
 type Input = z.infer<typeof ThreadInput>;
 
-const DESCRIPTION = `Manages the MCP servers connected to n8n Werk, the app you run in, the way the user would in its settings. Use it whenever the user wants to set up, check, fix, change or remove an MCP server; never edit ~/.n8n-werk/mcp.json yourself. Servers are shared by every project.
+const DESCRIPTION = `Manages the MCP servers connected to n8n Werk, the app you run in, the way the user would in its settings. Use it whenever the user wants to set up, check, fix, change or remove an MCP server; never edit ~/.n8n-werk/mcp.json yourself. Discovers global servers, which are shared by projects, and repository servers from the current project's .mcp.json files. Repository config is read-only here: update/remove/enable/disable require editing its .mcp.json instead, though sign-in and secret storage still work.
 - list, and status with a name: what's configured, whether it's connected and its tools. These run right away.
 - search_catalog with a query: known servers and how to set them up. Runs right away.
 - When the user is asking about one server, always pass its name (list, status) or the service (search_catalog query). If that server isn't working, the call shows the user a card instead and you get the outcome only once it's fixed or they cancel: a remote server that needs signing in gets a sign-in card that stays open, through failed attempts, until it connects; one that couldn't connect or is missing a secret gets a card that saves it again and asks for the secret. A list with no name never waits. Adding a server that already exists but isn't working does the same.
 - To set up or fix a server, or whenever a task needs a server whose sign-in expired or isn't connected, don't explain the problem and stop, and don't fall back to the browser: call sign_in or status with its name so the user gets the card right here, and continue with the server's tools once it connects.
-- add, update, remove, enable, disable, sign_in: shown to the user as a card they can adjust, approve or decline. You get the outcome once they answer.
+- trust: shows the exact current repository .mcp.json files for approval so their servers can start. Repository servers stay stopped until the user approves this card; changed files must be reviewed again. If no repository config needs approval, this is a read-only check.
+- add, update, remove, enable, disable, sign_in, trust: changes are shown to the user as a card they can adjust, approve or decline. You get the outcome once they answer.
 To set up a known service (GitHub, Linear, Notion, a browser…), search_catalog first and add with from_catalog: the id. Verified entries were checked against the vendor's docs; unverified ones come from the public MCP registry, so say so. Always prefer the vendor's official server: use a verified entry when there is one. When there isn't, don't pick a third-party registry server for a vendor's service; check whether the vendor hosts its own server (their docs, often mcp.<vendor>.com) and add that by hand. Use an unverified entry only when the vendor has no server of its own, and say who published it.
 add takes from_catalog, or a command (with args and env) for a server that runs on this computer, or a url (with headers) for a remote one. update changes only the fields you pass.
 Secrets: never ask the user to paste API keys or tokens into the chat. Write them as \${NAME} placeholders, e.g. env {"GITHUB_TOKEN": "\${GITHUB_TOKEN}"} or headers {"Authorization": "Bearer \${API_KEY}"}; the card asks the user for the value and keeps it on this computer.
@@ -150,13 +157,18 @@ Thread events:
 type Proposal = ProposalOf<'mcp'>;
 
 export function mcpAppTool(opts: McpAppToolOptions) {
-  const {service, follows} = opts;
+  const {service, project, follows} = opts;
   const connectTimeoutMs = opts.connectTimeoutMs ?? 20_000;
   const signInTimeoutMs = opts.signInTimeoutMs ?? 3 * 60_000;
 
+  const checkout = () => ({
+    ...(project ? {projectId: project.id} : {}),
+    ...(project?.worktreeId ? {worktreeId: project.worktreeId} : {}),
+  });
+
   const find = (input: Input): McpServerStatus => {
     const name = needName(input);
-    const found = service.server(name);
+    const found = service.server(name, project);
     if (!found) throw new Error(`There's no MCP server named "${name}".`);
 
     return found;
@@ -176,6 +188,19 @@ export function mcpAppTool(opts: McpAppToolOptions) {
       ...(entry ? {catalog: mcpCatalogInfo(entry)} : {}),
     };
   };
+
+  function trustProposal(): Proposal | null {
+    if (!project) return null;
+    const files = service.view(project).untrustedFiles;
+    if (files.length === 0) return null;
+
+    return proposal({
+      type: 'mcp.trust',
+      projectId: project.id,
+      ...(project.worktreeId ? {worktreeId: project.worktreeId} : {}),
+      files,
+    });
+  }
 
   const catalogEntry = (input: Input): McpCatalogEntry => {
     const id = input.from_catalog!;
@@ -207,8 +232,8 @@ export function mcpAppTool(opts: McpAppToolOptions) {
   async function signInFlow(
     name: string,
   ): Promise<{ok: boolean; output: string; summary: string}> {
-    const req = {type: 'mcp.signIn' as const, name};
-    const signIn = service.signIn(name);
+    const req = {type: 'mcp.signIn' as const, ...checkout(), name};
+    const signIn = service.signIn(name, project);
     signIn.then(
       () => changed(req),
       () => {},
@@ -238,7 +263,7 @@ export function mcpAppTool(opts: McpAppToolOptions) {
         summary: `Signing in to ${name}`,
       };
 
-    const status = service.server(name);
+    const status = service.server(name, project);
 
     return {
       ok: true,
@@ -271,8 +296,33 @@ export function mcpAppTool(opts: McpAppToolOptions) {
       );
     }
 
+    if (req.type === 'mcp.trust') {
+      try {
+        await service.handle(req, project);
+        changed(req);
+
+        return ok(
+          `Approved ${req.files.map(f => f.file).join(', ')}. Its repository MCP servers can now start.`,
+          'Approved repository MCP config',
+        );
+      } catch (err) {
+        return fail(
+          `Couldn't approve repository MCP config: ${err instanceof Error ? err.message : String(err)}. Call trust again to review the current files.`,
+        );
+      }
+    }
+
     if (!isMcpServerRequest(req)) return fail(`Can't apply ${req.type} here.`);
     const name = req.name;
+
+    if (
+      req.type === 'mcp.save' ||
+      req.type === 'mcp.remove' ||
+      req.type === 'mcp.setDisabled'
+    ) {
+      const current = service.server(name, project);
+      if (current?.scope === 'project') return fail(projectReadOnly(current));
+    }
 
     const note = edited
       ? ['The user changed your proposal before approving it.']
@@ -280,7 +330,7 @@ export function mcpAppTool(opts: McpAppToolOptions) {
 
     switch (req.type) {
       case 'mcp.save': {
-        const before = service.server(name);
+        const before = service.server(name, project);
         // The card saves the server itself and approves once it connects (or the user can't go further there);
         // saving it again would only drop that connection.
         const savedByCard =
@@ -288,15 +338,15 @@ export function mcpAppTool(opts: McpAppToolOptions) {
           identical(before.config, req.config) &&
           ['connected', 'disabled'].includes(before.state);
 
-        if (!savedByCard) await service.handle(req);
+        if (!savedByCard) await service.handle(req, project);
         changed(req);
         const verb = savedByCard ? 'Saved' : before ? 'Updated' : 'Added';
 
         const status = savedByCard
           ? before
-          : await service.settle(name, connectTimeoutMs);
+          : await service.settle(name, connectTimeoutMs, project);
 
-        const view = service.view();
+        const view = service.view(project);
         const saved = mcpSecretRefs(req.config).filter(
           n => p.missingSecrets?.includes(n) && view.secrets.includes(n),
         );
@@ -325,7 +375,7 @@ export function mcpAppTool(opts: McpAppToolOptions) {
       }
 
       case 'mcp.remove':
-        await service.handle(req);
+        await service.handle(req, project);
         changed(req);
 
         return ok(
@@ -334,11 +384,11 @@ export function mcpAppTool(opts: McpAppToolOptions) {
         );
 
       case 'mcp.setDisabled': {
-        await service.handle(req);
+        await service.handle(req, project);
         changed(req);
         const status = req.disabled
           ? undefined
-          : await service.settle(name, connectTimeoutMs);
+          : await service.settle(name, connectTimeoutMs, project);
 
         const verb = req.disabled ? 'Turned off' : 'Turned on';
 
@@ -352,7 +402,7 @@ export function mcpAppTool(opts: McpAppToolOptions) {
 
       case 'mcp.signIn': {
         // The card stays open, signing in as often as the user tries, and approves itself once the server connects.
-        const current = service.server(name);
+        const current = service.server(name, project);
 
         if (current?.state === 'connected') {
           changed(req);
@@ -361,6 +411,18 @@ export function mcpAppTool(opts: McpAppToolOptions) {
             `The user connected ${req.name} from the card (signing in, or changing its settings or secrets there). ${outcome(current)}`,
             `Connected ${req.name}`,
           );
+        }
+
+        if (current && !current.config.url) {
+          const status = await service.settle(name, connectTimeoutMs, project);
+          changed(req);
+
+          return status?.state === 'connected'
+            ? ok(
+                `Connected ${req.name}. ${outcome(status)}`,
+                `Connected ${req.name}`,
+              )
+            : fail(status ? outcome(status) : `${req.name} couldn't connect.`);
         }
 
         const r = await signInFlow(req.name);
@@ -395,15 +457,31 @@ export function mcpAppTool(opts: McpAppToolOptions) {
    * unreadable, so the user can fix it and the agent waits until they save or cancel. Null for a server that's fine.
    */
   function repairFor(s: McpServerStatus): Proposal | null {
+    // Repository code must be approved before a repair or sign-in can do anything with it.
+    if (s.state === 'untrusted') {
+      const trust = trustProposal();
+      if (trust) return trust;
+    }
+
     // A sign-in card stays open, through failed attempts, until the server connects or the user cancels.
     if (s.config.url && (s.state === 'needs-auth' || s.state === 'authorizing'))
-      return proposal({type: 'mcp.signIn', name: s.name});
+      return proposal({type: 'mcp.signIn', ...checkout(), name: s.name});
 
-    if (s.state !== 'error' && service.missingSecrets(s.config).length === 0)
-      return null;
+    const missing = service.missingSecrets(s.config);
+    if (s.state !== 'error' && missing.length === 0) return null;
+
+    if (s.scope === 'project') {
+      if (missing.length > 0)
+        return proposal(
+          {type: 'mcp.signIn', ...checkout(), name: s.name},
+          s.config,
+        );
+
+      throw new Error(projectReadOnly(s));
+    }
 
     return proposal(
-      {type: 'mcp.save', name: s.name, config: s.config},
+      {type: 'mcp.save', ...checkout(), name: s.name, config: s.config},
       s.config,
     );
   }
@@ -447,7 +525,7 @@ export function mcpAppTool(opts: McpAppToolOptions) {
         if (!term) return null;
         const wanted = term.toLowerCase();
 
-        for (const s of service.view().servers) {
+        for (const s of service.view(project).servers) {
           const name = s.name.toLowerCase();
           // Only a server the term names in full: "n8n" is a different server from "n8n-docs", so a search for one
           // mustn't turn into the other's sign-in card.
@@ -462,13 +540,16 @@ export function mcpAppTool(opts: McpAppToolOptions) {
       case 'add': {
         const entry = input.from_catalog ? catalogEntry(input) : undefined;
         const name = input.name ?? entry?.server ?? needName(input);
-        const existing = service.server(name);
+        const existing = service.server(name, project);
 
         // Setting up a server that's already there but not working is a repair: ask the user, and wait for them.
         if (existing) {
           const repair = repairFor(existing);
           if (repair) return repair;
         }
+
+        if (existing?.scope === 'project')
+          throw new Error(projectReadOnly(existing));
 
         if (existing) {
           throw new Error(
@@ -478,7 +559,7 @@ export function mcpAppTool(opts: McpAppToolOptions) {
 
         if (entry)
           return proposal(
-            {type: 'mcp.save', name, config: entry.config},
+            {type: 'mcp.save', ...checkout(), name, config: entry.config},
             entry.config,
             entry,
           );
@@ -490,11 +571,18 @@ export function mcpAppTool(opts: McpAppToolOptions) {
             : {url: input.url, headers: input.headers},
         );
 
-        return proposal({type: 'mcp.save', name, config}, config);
+        return proposal(
+          {type: 'mcp.save', ...checkout(), name, config},
+          config,
+        );
       }
+
+      case 'trust':
+        return trustProposal();
 
       case 'update': {
         const s = find(input);
+        if (s.scope === 'project') throw new Error(projectReadOnly(s));
         const base: Record<string, unknown> = {...s.config};
 
         if (input.command) {
@@ -523,23 +611,30 @@ export function mcpAppTool(opts: McpAppToolOptions) {
           ),
         });
 
-        return proposal({type: 'mcp.save', name: s.name, config}, config);
+        return proposal(
+          {type: 'mcp.save', ...checkout(), name: s.name, config},
+          config,
+        );
       }
 
       case 'remove': {
         const s = find(input);
 
-        return proposal({type: 'mcp.remove', name: s.name});
+        if (s.scope === 'project') throw new Error(projectReadOnly(s));
+
+        return proposal({type: 'mcp.remove', ...checkout(), name: s.name});
       }
 
       case 'enable':
 
       case 'disable': {
         const s = find(input);
+        if (s.scope === 'project') throw new Error(projectReadOnly(s));
         if (alreadyDone(input, s)) return null;
 
         return proposal({
           type: 'mcp.setDisabled',
+          ...checkout(),
           name: s.name,
           disabled: input.action === 'disable',
         });
@@ -547,13 +642,19 @@ export function mcpAppTool(opts: McpAppToolOptions) {
 
       case 'sign_in': {
         const s = find(input);
+
+        if (s.state === 'untrusted') {
+          const trust = trustProposal();
+          if (trust) return trust;
+        }
+
         if (!s.config.url)
           throw new Error(
             `"${s.name}" runs on this computer; there's nothing to sign in to.`,
           );
         if (alreadyDone(input, s)) return null;
 
-        return proposal({type: 'mcp.signIn', name: s.name});
+        return proposal({type: 'mcp.signIn', ...checkout(), name: s.name});
       }
     }
   }
@@ -611,7 +712,13 @@ export function mcpAppTool(opts: McpAppToolOptions) {
           'Listed events this thread follows',
         );
 
-      const view = service.view();
+      const view = service.view(project);
+      if (input.action === 'trust')
+        return ok(
+          'No repository MCP config needs approval.',
+          'Checked repository MCP config',
+        );
+
       if (input.action === 'list')
         return ok(formatList(view), 'Checked MCP servers');
 
@@ -636,6 +743,10 @@ export function mcpAppTool(opts: McpAppToolOptions) {
       return ok(formatStatus(s), `Checked ${s.name}`);
     },
   });
+}
+
+function projectReadOnly(s: McpServerStatus): string {
+  return `"${s.name}" is configured in this repository at ${s.file}. Repository MCP servers are read-only here; edit the repository's .mcp.json instead.`;
 }
 
 function needName(input: Input): string {
@@ -674,6 +785,8 @@ function outcome(s: McpServerStatus): string {
       return "It's turned off.";
     case 'idle':
       return "It hasn't connected yet.";
+    case 'untrusted':
+      return "This repository's .mcp.json needs approval. Call trust to show the user the exact current config.";
     default:
       return "It's still starting; its tools become available from a later message once it connects.";
   }
@@ -797,6 +910,10 @@ function formatList(view: McpView): string {
     return `- ${s.name}: ${detail}${error} · ${describeConfig(s.config)}`;
   });
 
+  if (view.untrustedFiles.length > 0)
+    lines.push(
+      'Repository MCP config needs approval. Call trust to review the exact current .mcp.json files.',
+    );
   if (lines.length > 0)
     lines.push(
       'To set up or fix one of these, call status (or sign_in) with its name: the user gets a card, and you get the outcome once it works or they cancel.',

@@ -1,8 +1,10 @@
 import type {
+  BranchPr,
   Placement,
   Project,
   ThreadSummary,
   Workspace,
+  WorkspaceGroup,
 } from '@n8n-werk/protocol/host-api/types';
 import {
   CheckIcon,
@@ -12,6 +14,7 @@ import {
   FolderGit2Icon,
   GitBranchPlusIcon,
   LayoutGridIcon,
+  PlusIcon,
   Rows3Icon,
   SearchIcon,
   XIcon,
@@ -80,12 +83,18 @@ import {DraftItem} from './draft-item';
 import {useMachineSide, useSwitchable} from './machine-side';
 import {MachineSwitch} from './machine-switch';
 import {MoreFewer} from './more-fewer';
+import {NeedMark} from './need-mark';
 import {
   requestManageWorktrees,
   requestNewWorktree,
 } from './new-worktree-request';
 import {usePlaceFolds} from './place-folds';
 import {worktreeFinished} from './place-format';
+import {
+  NewProjectRow,
+  ProjectFolders,
+  type FolderSection,
+} from './project-folder';
 import {
   cloudFallbackThreads,
   groupPlaces,
@@ -250,7 +259,7 @@ function localBranchOf(project: Project): string | null {
   return project.worktrees.length || project.cloud ? 'Local' : null;
 }
 
-/** Only worktree threads have a stable branch association; their PR, as the sidebar last read it, says if it merged. */
+/** Only worktree threads have a stable branch association; their PR, as the sidebar last read it, says if it merged or closed. */
 function recentState(thread: ThreadSummary, project: Project | undefined) {
   if (!project || !thread.worktreeId) return {};
   const worktree = project.worktrees.find(w => w.id === thread.worktreeId);
@@ -324,6 +333,7 @@ export const ProjectColumn = memo(function ProjectColumn({
   onEditProject,
   onOpenThread,
   onOpenConflicts,
+  onOpenPr,
   onOpenTerminal,
   onOpenCloudSettings,
 }: {
@@ -334,6 +344,7 @@ export const ProjectColumn = memo(function ProjectColumn({
   onEditProject: (project: Project, tab?: ProjectTabId) => void;
   onOpenThread?: () => void;
   onOpenConflicts?: (place: Place) => void;
+  onOpenPr?: (target: {place: Place; pr: BranchPr; branch: string}) => void;
   onOpenTerminal?: (place: Place) => void;
   onOpenCloudSettings?: () => void;
 }): ReactNode {
@@ -343,6 +354,18 @@ export const ProjectColumn = memo(function ProjectColumn({
   const {threads, signature, group, sections} = places;
   const own = useMemo(() => [...threads].sort(byRecent), [threads]);
   const [folds, setFolded] = usePlaceFolds(project.id);
+  const [naming, setNaming] = useState(false);
+  const nameInput = useRef<HTMLInputElement>(null);
+  const addButton = useRef<HTMLButtonElement>(null);
+
+  const newProject = () => {
+    setNaming(true);
+    requestAnimationFrame(() => {
+      nameInput.current?.focus();
+      nameInput.current?.scrollIntoView({block: 'nearest'});
+    });
+  };
+
   const reveal = useCallback(
     (id: string) => setFolded('group:' + id, false),
     [setFolded],
@@ -352,12 +375,6 @@ export const ProjectColumn = memo(function ProjectColumn({
   const local = useWorktreeStatus(project.id, true, signature, home);
 
   const plain = isPlainProject(local[0], project);
-  // Recover a saved selection in a plain folder, but not while Git status is loading.
-  const confirmedPlain = plain && local[0]?.git === false;
-  useEffect(() => {
-    if (confirmedPlain && group.id !== 'default')
-      selectGroup(project.id, 'default');
-  }, [confirmedPlain, group.id, project.id]);
 
   // Archiving the open thread opens the row below it, as the list reads: by place in a git project.
   const [side, setSide] = useMachineSide(project.id);
@@ -377,11 +394,10 @@ export const ProjectColumn = memo(function ProjectColumn({
     !plain && cloudOn && switchable ? side : home;
 
   const order = useMemo(() => {
-    if (plain) return own;
-
     return sections.flatMap(({group, visibleThreads, visibleWorktrees}) => {
       if (projectsOn && folds.has('group:' + group.id)) return [];
       const sorted = [...visibleThreads].sort(byRecent);
+      if (plain) return sorted;
       if (home !== 'cloud')
         return byPlace(visibleWorktrees, sorted, activePlacement);
       if (project.cloud?.state !== 'ready') return sorted;
@@ -391,35 +407,18 @@ export const ProjectColumn = memo(function ProjectColumn({
         ...cloudFallbackThreads(project, sorted, true),
       ];
     });
-  }, [plain, home, project, own, activePlacement, sections, folds, projectsOn]);
+  }, [plain, home, project, activePlacement, sections, folds, projectsOn]);
 
   useArchiveOrder(order);
-  const [showAll, setShowAll] = useState(false);
-  const plainGroups = useMemo(
-    () => (plain ? groupPlaceThreads(own) : []),
-    [plain, own],
-  );
 
-  const shownGroups = showAll
-    ? plainGroups
-    : plainGroups.filter(
-        (g, i) =>
-          i < LIMIT ||
-          groupContains(g, workspace.activeThreadId) ||
-          groupContains(g, workspace.activeDraftParentId ?? null),
-      );
+  // Plain projects share a folder; a non-default Git project needs one of its own worktrees.
+  const startThread = (group: WorkspaceGroup) => {
+    if (plain && projectsOn) {
+      selectGroup(project.id, group.id);
+      reveal(group.id);
+    }
 
-  const list = useRef<HTMLUListElement>(null);
-  useGlide(
-    list,
-    shownGroups.map(g => g.root.id),
-  );
-
-  // A new thread from the list's own menu starts in the main checkout of the machine the list shows, whichever
-  // worktree is open: each worktree has New thread in its own menu. Only the Default project owns the main checkout:
-  // in another project it starts in one of that project's worktrees, so the user stays in the project.
-  const newThread = () => {
-    const placement = !plain && cloudOn && switchable ? side : home;
+    const placement = activePlacement;
 
     if (group.id !== 'default') {
       if (
@@ -429,6 +428,7 @@ export const ProjectColumn = memo(function ProjectColumn({
           workspace.threads,
           placement,
           workspace.placements,
+          plain,
         )
       )
         onOpenThread?.();
@@ -437,8 +437,12 @@ export const ProjectColumn = memo(function ProjectColumn({
     }
 
     onOpenThread?.();
-    void host.newThread(project.id, undefined, placement);
+    if (plain && projectsOn)
+      void host.newThread(project.id, null, placement, null, group.id);
+    else void host.newThread(project.id, undefined, placement);
   };
+
+  const newThread = () => startThread(group);
 
   // The workspace's Overview or Board is open, with no thread.
   const groupPage = useGroupPage(project.id);
@@ -457,7 +461,28 @@ export const ProjectColumn = memo(function ProjectColumn({
     !workspace.overview &&
     !workspace.board;
 
-  const hasLocalDraft = useHasDraft(newThreadKey(project.id, null, 'local'));
+  const activeThread =
+    plain && projectsOn
+      ? workspace.threads.find(
+          t => t.id === workspace.activeThreadId && t.projectId === project.id,
+        )
+      : undefined;
+
+  const owner = activeThread
+    ? (activeThread.orchestratorGroupId ??
+      activeThread.workspaceGroupId ??
+      'default')
+    : plain && projectsOn && drafting
+      ? (workspace.activeDraftGroupId ??
+        (workspace.activeDraftParentId &&
+          workspace.threads.find(t => t.id === workspace.activeDraftParentId)
+            ?.workspaceGroupId) ??
+        'default')
+      : undefined;
+
+  useEffect(() => {
+    if (owner) reveal(owner);
+  }, [owner, activeThread?.id, reveal]);
 
   const allIds = useMemo(() => threads.map(t => t.id), [threads]);
   const boardAttention = useMemo(
@@ -506,6 +531,36 @@ export const ProjectColumn = memo(function ProjectColumn({
   // Offered on git workspaces (Worktree / PR status / Issue status) and on non-git workspaces when an issue tracker is connected (Threads / Issue status).
   const showGroupBy = isGit || issuesConnected;
 
+  const renderPlain = ({group: target, visibleThreads}: FolderSection) => {
+    const selected = !projectsOn || target.id === owner;
+    const sorted = [...visibleThreads].sort(byRecent);
+
+    return effectiveGroupBy === 'status' ? (
+      <PlainStatusGroupedList
+        project={project}
+        groupId={target.id}
+        placement={activePlacement}
+        threads={sorted}
+        activeThreadId={workspace.activeThreadId}
+        drafting={selected && drafting}
+        draftParentId={workspace.activeDraftParentId ?? null}
+        issues={issues}
+        onOpenThread={onOpenThread}
+      />
+    ) : (
+      <PlainThreadList
+        project={project}
+        workspace={workspace}
+        own={sorted}
+        drafting={selected && drafting}
+        placement={activePlacement}
+        groupId={target.id}
+        newThread={() => startThread(target)}
+        onOpenThread={onOpenThread}
+      />
+    );
+  };
+
   const showToolbar =
     showMachineSwitch || canCreateWorktree || canManageWorktrees || showGroupBy;
 
@@ -528,6 +583,25 @@ export const ProjectColumn = memo(function ProjectColumn({
         }
         actions={
           <>
+            {projectsOn && (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <SidebarAction
+                      ref={addButton}
+                      aria-label="New project"
+                      onMouseDown={event => {
+                        if (naming) event.preventDefault();
+                      }}
+                      onClick={newProject}
+                    >
+                      <PlusIcon size={16} />
+                    </SidebarAction>
+                  }
+                />
+                <TooltipContent side="bottom">New project</TooltipContent>
+              </Tooltip>
+            )}
             <NewThreadAction active={drafting} onClick={newThread} />
             <ProjectMenu
               project={project}
@@ -627,6 +701,14 @@ export const ProjectColumn = memo(function ProjectColumn({
         )}
       </div>
       <SidebarScroll className="pt-1">
+        {projectsOn && naming && (
+          <NewProjectRow
+            project={project}
+            inputRef={nameInput}
+            onClose={() => setNaming(false)}
+            onEscape={() => addButton.current?.focus()}
+          />
+        )}
         {showToolbar && !projectsOn && (
           <div className="flex h-7 items-center justify-between pr-1">
             {showMachineSwitch ? (
@@ -707,76 +789,33 @@ export const ProjectColumn = memo(function ProjectColumn({
             {...places}
             project={project}
             workspace={workspace}
-            folders={{folds, setFolded, reveal}}
+            folders={{folds, setFolded, reveal, newProject}}
             home={local}
             onOpenThread={onOpenThread}
             onOpenConflicts={onOpenConflicts}
+            onOpenPr={onOpenPr}
             onOpenCloudSettings={onOpenCloudSettings}
           />
         )}
-        {plain && group.id === 'default' && (
+        {plain && (
           <ProjectIssuesContext.Provider value={plainSidebarIssues}>
-            {effectiveGroupBy === 'status' ? (
-              <PlainStatusGroupedList
+            {projectsOn ? (
+              <ProjectFolders
                 project={project}
-                placement={activePlacement}
-                threads={own}
-                activeThreadId={workspace.activeThreadId}
-                drafting={drafting}
-                draftParentId={workspace.activeDraftParentId ?? null}
-                issues={issues}
+                sections={sections}
+                folders={{folds, setFolded, reveal, newProject}}
+                orchestratorGroupId={
+                  activeThread?.archivedAt
+                    ? null
+                    : activeThread?.orchestratorGroupId
+                }
                 onOpenThread={onOpenThread}
-              />
+                onNewThread={startThread}
+              >
+                {renderPlain}
+              </ProjectFolders>
             ) : (
-              <>
-                {/* A new thread being shaped, above the threads already started. */}
-                <ul className="flex flex-col gap-px empty:hidden">
-                  <DraftItem
-                    project={project}
-                    place="local"
-                    active={drafting && !workspace.activeDraftParentId}
-                    onOpen={onOpenThread}
-                  />
-                </ul>
-                {own.length === 0 && !hasLocalDraft && (
-                  <p className="mb-1 flex items-center gap-1 px-2 py-1 type-caption text-muted-soft">
-                    <span>No threads yet ·</span>
-                    <button
-                      type="button"
-                      onClick={newThread}
-                      className="cursor-pointer rounded-(--radius-xs) text-muted-ink underline-offset-2 transition-colors duration-(--duration-fast) hover:text-ink hover:underline focus-visible:outline-2 focus-visible:outline-focus-ring"
-                    >
-                      New thread
-                    </button>
-                  </p>
-                )}
-                {plainGroups.length > 0 && (
-                  <ul ref={list} className="flex flex-col gap-px">
-                    <ThreadGroupItems
-                      project={project}
-                      groups={shownGroups}
-                      activeThreadId={workspace.activeThreadId}
-                      draftParentId={
-                        drafting
-                          ? (workspace.activeDraftParentId ?? null)
-                          : null
-                      }
-                      onOpenThread={onOpenThread}
-                    />
-                  </ul>
-                )}
-                {plainGroups.length > LIMIT && (
-                  <button
-                    type="button"
-                    onClick={() => setShowAll(v => !v)}
-                    className="mt-px w-full cursor-pointer rounded-(--radius-sm) px-2 py-1.5 text-left type-small text-muted-ink hover:bg-floor-hover hover:text-body-strong"
-                  >
-                    {showAll
-                      ? 'Show fewer'
-                      : `Show ${plainGroups.length - shownGroups.length} more`}
-                  </button>
-                )}
-              </>
+              sections[0] && renderPlain(sections[0])
             )}
           </ProjectIssuesContext.Provider>
         )}
@@ -785,6 +824,99 @@ export const ProjectColumn = memo(function ProjectColumn({
     </>
   );
 });
+
+function PlainThreadList({
+  project,
+  workspace,
+  own,
+  placement,
+  groupId,
+  drafting,
+  onOpenThread,
+  newThread,
+}: {
+  project: Project;
+  workspace: Workspace;
+  own: ThreadSummary[];
+  placement: Placement;
+  groupId: string;
+  drafting: boolean;
+  onOpenThread?: () => void;
+  newThread: () => void;
+}) {
+  const hasDraft = useHasDraft(
+    newThreadKey(project.id, null, placement, null, groupId),
+  );
+
+  const [showAll, setShowAll] = useState(false);
+  const plainGroups = useMemo(() => groupPlaceThreads(own), [own]);
+
+  const shownGroups = showAll
+    ? plainGroups
+    : plainGroups.filter(
+        (g, i) =>
+          i < LIMIT ||
+          groupContains(g, workspace.activeThreadId) ||
+          groupContains(g, workspace.activeDraftParentId ?? null),
+      );
+
+  const list = useRef<HTMLUListElement>(null);
+  useGlide(
+    list,
+    shownGroups.map(g => g.root.id),
+  );
+
+  return (
+    <>
+      {/* A new thread being shaped, above the threads already started. */}
+      <ul className="flex flex-col gap-px empty:hidden">
+        <DraftItem
+          project={project}
+          place={placement}
+          groupId={groupId}
+          active={drafting && !workspace.activeDraftParentId}
+          onOpen={onOpenThread}
+        />
+      </ul>
+      {own.length === 0 && !hasDraft && (
+        <p className="mb-1 flex items-center gap-1 px-2 py-1 type-caption text-muted-soft">
+          <span>No threads yet ·</span>
+          <button
+            type="button"
+            onClick={newThread}
+            className="cursor-pointer rounded-(--radius-xs) text-muted-ink underline-offset-2 transition-colors duration-(--duration-fast) hover:text-ink hover:underline focus-visible:outline-2 focus-visible:outline-focus-ring"
+          >
+            New thread
+          </button>
+        </p>
+      )}
+      {plainGroups.length > 0 && (
+        <ul ref={list} className="flex flex-col gap-px">
+          <ThreadGroupItems
+            project={project}
+            groups={shownGroups}
+            activeThreadId={workspace.activeThreadId}
+            draftParentId={
+              drafting ? (workspace.activeDraftParentId ?? null) : null
+            }
+            onOpenThread={onOpenThread}
+          />
+        </ul>
+      )}
+      {plainGroups.length > LIMIT && (
+        <button
+          type="button"
+          onClick={() => setShowAll(v => !v)}
+          className="mt-px w-full cursor-pointer rounded-(--radius-sm) px-2 py-1.5 text-left type-caption text-muted-ink hover:bg-floor-hover hover:text-body-strong"
+        >
+          {showAll
+            ? 'Show fewer'
+            : `Show ${plainGroups.length - shownGroups.length} more`}
+        </button>
+      )}
+    </>
+  );
+}
 
 /**
  * The project's threads in the order its column lists them: by place on the side shown (Local, then worktrees in their
@@ -882,29 +1014,37 @@ export function HomeColumn({
   useArchiveOrder(archiveOrder);
 
   // New threads being shaped, across projects: above the recent ones, the last edited first.
+  const projectsOn = useFeatureFlag('projects');
   const draftKeys = useNewThreadDraftKeys();
-  const openPlace =
-    workspace.activeWorktreeId ??
-    (workspace.activePlacement === 'cloud' ? 'cloud' : 'local');
 
   const drafting =
     workspace.activeProjectId !== null &&
     workspace.activeThreadId === null &&
     !workspace.overview &&
     !workspace.board
-      ? `${workspace.activeProjectId}:${openPlace}${workspace.activeDraftParentId ? `/${workspace.activeDraftParentId}` : ''}`
+      ? newThreadKey(
+          workspace.activeProjectId,
+          workspace.activeWorktreeId ?? null,
+          workspace.activePlacement,
+          workspace.activeDraftParentId,
+          workspace.activeDraftGroupId,
+        )
       : null;
 
   const drafts = useMemo(() => {
     return draftKeys.flatMap(key => {
       const parsed = parseNewThreadKey(key);
       if (!parsed) return [];
-      const id = key.slice('new:'.length);
       const project = projectById.get(parsed.projectId);
-      const {place, parentId} = parsed;
-      // A worktree removed since leaves its page behind; it has nowhere to open.
+      const {place, parentId, groupId} = parsed;
+      const group = groupId
+        ? project?.groups?.find(g => g.id === groupId)
+        : undefined;
+
+      // A removed project or worktree leaves its page behind; it has nowhere to open.
       if (
         !project ||
+        (groupId && (!projectsOn || !group)) ||
         (place !== 'local' &&
           place !== 'cloud' &&
           !project.worktrees.some(w => w.id === place))
@@ -915,14 +1055,15 @@ export function HomeColumn({
         const draftText = segmentsToText(keptDrafts.get(key) ?? []);
         const matches =
           project.name.toLowerCase().includes(normalizedQuery) ||
+          group?.name.toLowerCase().includes(normalizedQuery) ||
           draftText.toLowerCase().includes(normalizedQuery);
 
         if (!matches) return [];
       }
 
-      return [{id, project, place, parentId}];
+      return [{id: key, project, place, parentId, groupId}];
     });
-  }, [draftKeys, projectById, normalizedQuery]);
+  }, [draftKeys, projectById, normalizedQuery, projectsOn]);
 
   const shown = activeRecent.slice(0, limit);
   const list = useRef<HTMLUListElement>(null);
@@ -1022,6 +1163,7 @@ export function HomeColumn({
               project={d.project}
               place={d.place}
               parentId={d.parentId}
+              groupId={d.groupId}
               active={d.id === drafting}
               showProject
               localBranch={localBranchOf(d.project)}
@@ -1055,7 +1197,14 @@ export function HomeColumn({
             />
             {mergedRecent.length > 0 && (
               <div className="mt-2 -ml-2 border-t border-hairline-soft pt-1 pl-2">
-                <div className="opacity-[0.72] transition-opacity duration-(--duration-fast) ease-(--ease-out) hover:opacity-100 focus-within:opacity-100 motion-reduce:transition-none dark:opacity-[0.52] dark:hover:opacity-[0.92] dark:focus-within:opacity-[0.92]">
+                <div
+                  className={cn(
+                    'opacity-[0.72] transition-opacity duration-(--duration-fast) ease-(--ease-out) hover:opacity-100 focus-within:opacity-100 motion-reduce:transition-none dark:opacity-[0.52] dark:hover:opacity-[0.92] dark:focus-within:opacity-[0.92]',
+                    // Folded, a thread in here that needs you shows at full strength.
+                    !closedExpanded &&
+                      'has-[[data-need]]:opacity-100 dark:has-[[data-need]]:opacity-100',
+                  )}
+                >
                   <SidebarFoldRow>
                     <SidebarFold
                       open={closedExpanded}
@@ -1064,6 +1213,14 @@ export function HomeColumn({
                     >
                       Closed
                     </SidebarFold>
+                    {!closedExpanded && (
+                      <span className="mr-auto ml-0.5 flex">
+                        <NeedMark
+                          threads={mergedRecent}
+                          onOpenThread={onOpenThread}
+                        />
+                      </span>
+                    )}
                   </SidebarFoldRow>
                   {closedExpanded && (
                     <>
@@ -1120,9 +1277,11 @@ const RecentThreadRow = memo(function RecentThreadRow({
   const note =
     finished === 'merged'
       ? 'Merged'
-      : finished === 'deleted'
-        ? 'Deleted'
-        : null;
+      : finished === 'closed'
+        ? 'PR closed'
+        : finished === 'deleted'
+          ? 'Deleted'
+          : null;
 
   return (
     <ThreadListRow

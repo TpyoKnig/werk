@@ -16,6 +16,8 @@ import {fileURLToPath} from 'node:url';
 
 import {parse} from 'yaml';
 
+import {verifyPackagedFeed} from './release-assets.mjs';
+
 const desktop = fileURLToPath(new URL('../apps/desktop/', import.meta.url));
 const {version} = JSON.parse(
   readFileSync(join(desktop, 'package.json'), 'utf8'),
@@ -47,6 +49,7 @@ try {
   });
 
   const root = join(cwd, 'squashfs-root');
+  await verifyPackagedFeed(join(root, 'resources/app-update.yml'));
   const entry = readFileSync(join(root, 'n8n-werk.desktop'), 'utf8');
   assert.match(entry, /^Icon=n8n-werk$/m);
   assert.match(entry, /^Exec=AppRun %U$/m);

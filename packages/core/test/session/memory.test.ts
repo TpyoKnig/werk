@@ -4293,3 +4293,49 @@ test('a turn recovers from a second context overflow once it has added enough si
   assert.equal(result.status, 'completed', result.error);
   assert.equal(observer.calls.length, 2);
 });
+
+test('a reloaded session seeded with initialContextTokens reports the provider measurement on resume', async () => {
+  const {sandbox} = tempSandbox();
+  const memory = memoryModel(
+    '<observations>\n* 🔴 saved note\n</observations>',
+  );
+
+  const first = new Session({
+    model: new MockLanguageModelV4({doStream: [textStep('One.')]}),
+    contextWindow: 1_000_000,
+    memory: {model: {model: memory.model}, observeAtShare: 0},
+    sandbox,
+    onEvent: () => {},
+  });
+
+  await first.handle({type: 'session.message', text: 'turn one'});
+  await first.settled();
+  const savedHistory = [...first.history];
+  first.dispose();
+
+  const events: CoreEvent[] = [];
+  const reloaded = new Session({
+    model: new MockLanguageModelV4({doStream: [textStep('Two.')]}),
+    history: savedHistory,
+    initialContextTokens: 473_350,
+    contextWindow: 1_000_000,
+    memory: {
+      model: {model: memory.model},
+      observeAtShare: 0.2,
+      cacheTtlMs: -1,
+    },
+    sandbox,
+    onEvent: e => events.push(e),
+  });
+
+  await reloaded.handle({type: 'session.message', text: 'turn two'});
+  await reloaded.settled();
+  reloaded.dispose();
+
+  const resumed = events.find(
+    e => e.type === 'memory.updated' && e.phase === 'resumed',
+  );
+
+  assert.ok(resumed && resumed.type === 'memory.updated');
+  assert.equal(resumed.tokensBefore, 473_350);
+});

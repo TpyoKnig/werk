@@ -12,6 +12,7 @@ import {
   CopyIcon,
   FolderOpenIcon,
   FolderInputIcon,
+  GitCompareIcon,
   GitMergeIcon,
   GlobeIcon,
   KeyRoundIcon,
@@ -52,6 +53,7 @@ export function worktreeMenu({
   own,
   merged,
   mergedPr,
+  onSwap,
   placement,
   onRename,
   onRemove,
@@ -72,6 +74,7 @@ export function worktreeMenu({
   /** Its work is all in its base, so removing it is the likely next step and comes first. */
   merged: boolean;
   mergedPr?: BranchPr;
+  onSwap?: () => void;
   /** The machine it's on. */
   placement: Placement;
   onRename: () => void;
@@ -170,6 +173,12 @@ export function worktreeMenu({
         <ComposeIcon size={13} />
         New thread
       </DropdownMenuItem>
+      {onSwap && (
+        <DropdownMenuItem disabled={!usable} onClick={onSwap}>
+          <GitCompareIcon size={13} />
+          Swap with {placement === 'cloud' ? 'Cloud' : 'Local'}…
+        </DropdownMenuItem>
+      )}
       {mergedPr && (
         <DropdownMenuItem
           render={<a href={mergedPr.url} target="_blank" rel="noreferrer" />}

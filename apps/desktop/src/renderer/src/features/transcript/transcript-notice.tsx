@@ -5,10 +5,18 @@ import type {ReactNode} from 'react';
 import {
   TAB_ACTION,
   TAB_ACTION_DANGER,
+  TAB_ACTION_OUTLINE,
   TAB_ACTION_PRIMARY,
 } from '@/components/composer-tab';
 
 export type TranscriptNoticeStatus = 'error' | 'info' | 'done';
+
+export interface TranscriptNoticeAction {
+  label: string;
+  onClick: () => void;
+  danger?: boolean;
+  variant?: 'primary' | 'outline' | 'danger';
+}
 
 /** Neutral, except an error, which is faint red. */
 const PILL: Record<TranscriptNoticeStatus, string> = {
@@ -34,6 +42,7 @@ export function TranscriptNotice({
   icon,
   pill,
   action,
+  actions,
   children,
   panelClassName,
   wide,
@@ -45,7 +54,9 @@ export function TranscriptNotice({
   /** Overrides the pill's text, e.g. "Continued" for a resolved turn. */
   pill?: string;
   /** The one thing to do about it, shown beside the panel's text; `danger` when it discards or breaks something. */
-  action?: {label: string; onClick: () => void; danger?: boolean};
+  action?: TranscriptNoticeAction;
+  /** Multiple actions shown side by side on the right of the panel's text. */
+  actions?: TranscriptNoticeAction[];
   /** The panel's content: usually a sentence. */
   children: ReactNode;
   panelClassName?: string;
@@ -58,6 +69,8 @@ export function TranscriptNotice({
       : status === 'info'
         ? InfoIcon
         : CircleCheckIcon;
+
+  const buttonList = actions ?? (action ? [action] : []);
 
   return (
     <div
@@ -90,18 +103,27 @@ export function TranscriptNotice({
         <div className="min-w-0 flex-1 type-small text-pretty wrap-break-word text-muted-ink">
           {children}
         </div>
-        {action && (
-          <button
-            type="button"
-            onClick={action.onClick}
-            className={cn(
-              TAB_ACTION,
-              'shrink-0',
-              action.danger ? TAB_ACTION_DANGER : TAB_ACTION_PRIMARY,
-            )}
-          >
-            {action.label}
-          </button>
+        {buttonList.length > 0 && (
+          <div className="flex shrink-0 items-center gap-1.5">
+            {buttonList.map(a => (
+              <button
+                key={a.label}
+                type="button"
+                onClick={a.onClick}
+                className={cn(
+                  TAB_ACTION,
+                  'shrink-0',
+                  a.danger || a.variant === 'danger'
+                    ? TAB_ACTION_DANGER
+                    : a.variant === 'outline'
+                      ? TAB_ACTION_OUTLINE
+                      : TAB_ACTION_PRIMARY,
+                )}
+              >
+                {a.label}
+              </button>
+            ))}
+          </div>
         )}
       </div>
     </div>

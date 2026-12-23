@@ -2,6 +2,7 @@
 
 const BOOLEAN = new Set([
   'fresh',
+  'show',
   'keep-data',
   'interactive',
   'double',

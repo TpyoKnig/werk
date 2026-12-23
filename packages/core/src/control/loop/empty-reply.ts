@@ -1,7 +1,8 @@
 /**
- * Policy for handling empty model replies (no visible text and no tool calls).
+ * Policy for model replies with no usable completion.
  *
- * Empty replies fall into three distinct causes, each needing different handling:
+ * Reasons for retrying:
+ * - `TOOL_IN_TEXT`: keep any visible prefix and ask for a real call, then plain prose.
  * - `MALFORMED_FUNCTION_CALL`: server-side JSON validation rejected a tool call; retry up to twice with escalating
  *   steering hints so the model simplifies the call instead of repeating it verbatim.
  * - Transient provider/stream error (`finishReason === 'error'`): usually an upstream hiccup (e.g. OpenRouter/Vertex
@@ -87,6 +88,7 @@ export const ERROR_RETRY_DELAYS_MS = [1_000, 3_000] as const;
 export function classifyEmptyReply(
   finishReason: string | undefined,
 ): EmptyReplyKind {
+  if (finishReason === 'TOOL_IN_TEXT') return 'malformed';
   if (finishReason === 'MALFORMED_FUNCTION_CALL') return 'malformed';
   if (finishReason?.toLowerCase() === 'error') return 'error';
   if (isSafetyFinishReason(finishReason)) return 'safety';
@@ -134,6 +136,12 @@ function emptyRetryHint(
   attempt: number,
   hadReasoning?: boolean,
 ): string {
+  if (finishReason === 'TOOL_IN_TEXT') {
+    return attempt === 1
+      ? '<system_reminder>Your tool call appeared as text and was not executed. Continue without repeating any visible answer. Use a structured tool call or answer in plain text.</system_reminder>'
+      : '<system_reminder>The tool call was again written as text and not executed. Finish the answer in plain text without repeating the visible part.</system_reminder>';
+  }
+
   if (kind === 'malformed') {
     if (attempt >= 2) {
       return '<system_reminder>Your tool call was rejected again as malformed (finish reason: MALFORMED_FUNCTION_CALL), so nothing was sent or executed. Do not repeat the same large tool call. Break the work into a much smaller, simpler tool call with minimal JSON arguments, or explain briefly in plain text what you need to do next.</system_reminder>';
@@ -158,6 +166,10 @@ export function emptyReplyMessage(
 ): string {
   if (classifyEmptyReply(finishReason) === 'safety') {
     return BLOCKED_REPLY_MESSAGE;
+  }
+
+  if (finishReason === 'TOOL_IN_TEXT') {
+    return 'The model kept writing a tool call as text. The call was not executed.';
   }
 
   const count = attempts === 2 ? 'twice' : `${attempts} times`;

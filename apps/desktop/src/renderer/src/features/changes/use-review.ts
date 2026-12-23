@@ -23,10 +23,17 @@ import {host} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 import {telemetry} from '@/lib/telemetry';
 
-import type {ReviewComment} from './review';
 import {
+  type NewComment,
+  type ReviewComment,
+  askedIn,
+  newComment,
+} from './review';
+import {
+  type CommentEdits,
   type Draft,
   type ReviewDraft,
+  createCommentEdits,
   getReviewDrafts,
   removeReviewDraft,
   startReviewDraft,
@@ -48,10 +55,15 @@ export interface ReviewApi {
   changeDraft(key: string, text: string): void;
   cancelDraft(key: string): void;
   addComment(key: string, text: string): void;
+  /** Adds a comment made some other way than a draft, such as from a question's answer, on the comparison it names. */
+  makeComment(comment: ReviewComment): void;
   /** New comments in it get the time they were made, for their place in the thread's tray. */
   setComments: (comments: ReviewComment[]) => void;
+  commentEdits: CommentEdits;
   updateComment: (id: string, text: string) => void;
   removeComment: (id: string) => void;
+  /** Drops these comments, e.g. once they were posted, keeping any made since. */
+  removeComments: (ids: string[]) => void;
   /** Quotes and comments on the thread itself, waiting to go out with the diff comments. */
   quotes: SavedQuote[];
   addQuote: (quote: NewQuote) => SavedQuote;
@@ -128,15 +140,19 @@ export function useReview(
   // All mounted tabs share the same drafts. Typing stays local to the editor.
   const [, refreshDrafts] = useState(0);
 
+  const [commentEditStore] = useState(() =>
+    createCommentEdits(() => refreshDrafts(n => n + 1)),
+  );
+
+  const commentEdits = useMemo(
+    () => commentEditStore.forThread(threadId),
+    [commentEditStore, threadId],
+  );
+
   const cancelDraft = (key: string) => {
     removeReviewDraft(threadId, key);
     refreshDrafts(n => n + 1);
   };
-
-  const [state, setState] = useState<{
-    threadId: string | null;
-    review: ReviewState;
-  }>({threadId: null, review: EMPTY_REVIEW});
 
   const [status, setStatus] = useState<{
     threadId: string | null;
@@ -183,86 +199,13 @@ export function useReview(
   );
 
   const [asking, setAsking] = useState<Set<string>>(() => new Set());
-  const review = state.threadId === threadId ? state.review : EMPTY_REVIEW;
-  const latest = useRef(review);
-  const current = useRef(threadId);
-  useLayoutEffect(() => {
-    latest.current = review;
-    current.current = threadId;
-  });
+  const {review, reviewLoaded, setState, latest, update, flush} =
+    useReviewStore(threadId);
 
+  // Comments may also disappear when the review is sent or cleared from the tray.
   useEffect(() => {
-    if (!threadId) return undefined;
-    let live = true;
-    void host
-      .getReview(threadId)
-      .catch(() => EMPTY_REVIEW)
-      .then(r => live && setState({threadId, review: r}));
-
-    // The agent review runs on the host: its progress and findings come in as it goes. Decisions made here and not yet
-    // saved win over the host's.
-    const off = host.onReviewChanged(({threadId: id, review: r}) => {
-      if (!live || id !== threadId) return;
-      setState(prev =>
-        prev.threadId === threadId
-          ? {
-              threadId,
-              review: {
-                ...prev.review,
-                findings: withDecisions(r.findings, prev.review.findings),
-                agentReview: r.agentReview,
-              },
-            }
-          : prev,
-      );
-    });
-
-    return () => {
-      live = false;
-      off();
-    };
-  }, [threadId]);
-
-  // Saves after changes settle; a pending save still goes out when the thread changes.
-  const pending = useRef<{threadId: string; timer: number} | null>(null);
-  const flush = useCallback(() => {
-    const p = pending.current;
-    if (!p) return;
-    clearTimeout(p.timer);
-    pending.current = null;
-    void host.saveReview(p.threadId, latest.current).catch(() => {});
-  }, []);
-
-  useLayoutEffect(() => flush, [threadId, flush]);
-
-  const update = useCallback(
-    (change: (r: ReviewState) => ReviewState) => {
-      // A late answer for a thread no longer open goes straight to that thread's file.
-      if (!threadId) return;
-
-      if (current.current !== threadId) {
-        void host
-          .getReview(threadId)
-          .then(r => host.saveReview(threadId, change(r)))
-          .catch(() => {});
-
-        return;
-      }
-
-      setState(prev =>
-        prev.threadId === threadId
-          ? {threadId, review: change(prev.review)}
-          : prev,
-      );
-
-      if (pending.current) clearTimeout(pending.current.timer);
-      pending.current = {
-        threadId,
-        timer: window.setTimeout(flush, SAVE_DELAY_MS),
-      };
-    },
-    [threadId, flush],
-  );
+    if (reviewLoaded) commentEdits.retain(review.comments);
+  }, [commentEdits, reviewLoaded, review.comments]);
 
   const viewed = useMemo(() => new Set(review.viewed), [review.viewed]);
   // Hashing every diff takes tens of milliseconds in a thread that changed many files, so it's worked out only when a
@@ -354,10 +297,7 @@ export function useReview(
       };
 
       if (decision === 'added') {
-        const base = findingComment(f, diffs.get(f.path));
-        const comment = scope
-          ? {...base, stage: 'branch' as const, base: scope.base}
-          : base;
+        const comment = newComment(findingComment(f, diffs.get(f.path)), scope);
 
         comments = [...comments, comment];
         next = {...next, commentId: comment.id};
@@ -407,7 +347,7 @@ export function useReview(
   const ask: ReviewApi['ask'] = q => {
     if (!threadId) return;
     const id = crypto.randomUUID();
-    update(r => ({...r, asks: [...r.asks, {id, ...q}]}));
+    update(r => ({...r, asks: [...r.asks, {id, ...q, ...askedIn(scope)}]}));
     const {anchor: _, ...question} = q;
     send(id, question, (a, result) => ({...a, ...result}));
   };
@@ -468,19 +408,14 @@ export function useReview(
       const target = getReviewDrafts(threadId).find(d => d.key === key);
       if (!target) return;
       const {key: _key, ...where} = target;
-      const comment = {
-        ...where,
-        ...(scope &&
-          !where.stage && {stage: 'branch' as const, base: scope.base}),
-        id: crypto.randomUUID(),
-        at: Date.now(),
-        text,
-      };
+      const comment = newComment({...where, text}, scope);
 
       update(r => ({...r, comments: [...r.comments, comment]}));
       cancelDraft(key);
       telemetry.track('comment_created', {kind: 'diff', action: 'add'});
     },
+    makeComment: comment =>
+      update(r => ({...r, comments: [...r.comments, comment]})),
     setComments: comments =>
       update(r => {
         const known = new Set(r.comments.map(c => c.id));
@@ -493,13 +428,20 @@ export function useReview(
           ),
         };
       }),
-    updateComment: (id, text) =>
+    commentEdits,
+    updateComment: (id, text) => {
+      commentEdits.cancel(id);
       update(r => ({
         ...r,
         comments: r.comments.map(c => (c.id === id ? {...c, text} : c)),
-      })),
+      }));
+    },
     removeComment: id =>
       update(r => ({...r, comments: r.comments.filter(c => c.id !== id)})),
+    removeComments: ids => {
+      const drop = new Set(ids);
+      update(r => ({...r, comments: r.comments.filter(c => !drop.has(c.id))}));
+    },
     quotes: review.quotes,
     addQuote: quote => {
       const made = {...quote, id: crypto.randomUUID(), at: Date.now()};
@@ -577,7 +519,7 @@ function withDecisions(
 function findingComment(
   f: ReviewFinding,
   diff: LoadedDiff | undefined,
-): ReviewComment {
+): NewComment {
   const code =
     diff && !('error' in diff)
       ? diff.modified
@@ -591,7 +533,6 @@ function findingComment(
     : '';
 
   return {
-    id: crypto.randomUUID(),
     path: f.path,
     side: 'new',
     startLine: f.startLine,
@@ -599,6 +540,107 @@ function findingComment(
     anchor: f.endLine,
     code,
     text: `${f.title}. ${f.comment}${suggestion}`,
-    at: Date.now(),
   };
+}
+
+export type ReviewStore = ReturnType<typeof useReviewStore>;
+
+function useReviewStore(threadId: string | null) {
+  const [state, setState] = useState<{
+    threadId: string | null;
+    review: ReviewState;
+  }>({threadId: null, review: EMPTY_REVIEW});
+
+  const reviewLoaded = threadId !== null && state.threadId === threadId;
+  const review = reviewLoaded ? state.review : EMPTY_REVIEW;
+  const latest = useRef(review);
+  const current = useRef(threadId);
+  useLayoutEffect(() => {
+    latest.current = review;
+    current.current = threadId;
+  });
+
+  // Once unmounted nothing renders this store, so a late change (a send that finished after its view closed) is
+  // applied to the host's latest review instead of saving this stale copy over it.
+  useLayoutEffect(
+    () => () => {
+      current.current = null;
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!threadId) return undefined;
+    let live = true;
+    void host
+      .getReview(threadId)
+      .catch(() => EMPTY_REVIEW)
+      .then(r => live && setState({threadId, review: r}));
+
+    // The agent review runs on the host: its progress and findings come in as it goes. Decisions made here and not yet
+    // saved win over the host's.
+    const off = host.onReviewChanged(({threadId: id, review: r}) => {
+      if (!live || id !== threadId) return;
+      setState(prev =>
+        prev.threadId === threadId
+          ? {
+              threadId,
+              review: {
+                ...prev.review,
+                findings: withDecisions(r.findings, prev.review.findings),
+                agentReview: r.agentReview,
+              },
+            }
+          : prev,
+      );
+    });
+
+    return () => {
+      live = false;
+      off();
+    };
+  }, [threadId]);
+
+  // Saves after changes settle; a pending save still goes out when the thread changes.
+  const pending = useRef<{threadId: string; timer: number} | null>(null);
+  const flush = useCallback(() => {
+    const p = pending.current;
+    if (!p) return;
+    clearTimeout(p.timer);
+    pending.current = null;
+    void host.saveReview(p.threadId, latest.current).catch(() => {});
+  }, []);
+
+  useLayoutEffect(() => flush, [threadId, flush]);
+
+  const update = useCallback(
+    (change: (r: ReviewState) => ReviewState) => {
+      // A late answer for a thread no longer open goes straight to that thread's file.
+      if (!threadId) return;
+
+      if (current.current !== threadId) {
+        void host
+          .getReview(threadId)
+          .then(r => host.saveReview(threadId, change(r)))
+          .catch(() => {});
+
+        return;
+      }
+
+      setState(prev =>
+        prev.threadId === threadId
+          ? {threadId, review: change(prev.review)}
+          : prev,
+      );
+
+      if (pending.current) clearTimeout(pending.current.timer);
+      pending.current = {
+        threadId,
+        timer: window.setTimeout(flush, SAVE_DELAY_MS),
+      };
+    },
+    [threadId, flush],
+  );
+
+  return {threadId, review, reviewLoaded, setState, latest, update, flush};
 }

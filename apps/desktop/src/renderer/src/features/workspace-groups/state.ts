@@ -10,7 +10,7 @@ import {viewState} from '@/lib/view-state';
 
 export const defaultGroup: WorkspaceGroup = {
   id: 'default',
-  name: 'Default project',
+  name: 'No project',
   description: '',
   notes: '',
   issueIds: [],
@@ -73,7 +73,13 @@ export function useWorkspaceGroup(project?: Project): WorkspaceGroup {
 
 // Project details are a subpage of the workspace overview, not a second checkout or a thread.
 let pageSeq = 0;
-let page: {projectId: string; create: boolean; seq: number} | null = null;
+let page: {
+  projectId: string;
+  create: boolean;
+  seq: number;
+  /** The section to show first, when what opened the page asked for one. */
+  tab?: string;
+} | null = null;
 
 export function useGroupPage(projectId?: string): typeof page {
   return useSyncExternalStore(subscribe, () =>
@@ -81,9 +87,13 @@ export function useGroupPage(projectId?: string): typeof page {
   );
 }
 
-export function openGroupPage(projectId: string, create = false): void {
+export function openGroupPage(
+  projectId: string,
+  create = false,
+  tab?: string,
+): void {
   void host.openOverview(projectId);
-  page = {projectId, create, seq: ++pageSeq};
+  page = {projectId, create, seq: ++pageSeq, ...(tab && {tab})};
   notify();
 }
 
@@ -130,6 +140,8 @@ export function useGroupNavigation(
 
   const owner =
     thread?.orchestratorGroupId ??
+    thread?.workspaceGroupId ??
+    (!thread ? workspace?.activeDraftGroupId : undefined) ??
     project?.groups?.find(g => tree && g.worktreeIds.includes(tree))?.id ??
     'default';
 

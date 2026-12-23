@@ -3,10 +3,12 @@ import {projectBoardStages} from '@n8n-werk/protocol/host-api/board';
 import type {Bot, BotInput} from '@n8n-werk/protocol/host-api/bots';
 import type {Checkout} from '@n8n-werk/protocol/host-api/inputs';
 import type {
+  BranchPr,
   ChangeStage,
   Project,
   ThreadSummary,
 } from '@n8n-werk/protocol/host-api/types';
+import {usesProjectThreads} from '@n8n-werk/protocol/host-api/types';
 import {
   CircleAlertIcon,
   FileDiffIcon,
@@ -72,8 +74,7 @@ import {
   fileStatus,
   GuideNav,
   type ReviewMode,
-  useBranchLog,
-  useBranchPr,
+  useBranchComparison,
   useFileDiffs,
   useGitState,
   useIndex,
@@ -82,6 +83,7 @@ import {
 } from '@/features/changes';
 import {
   appCommands,
+  THREADS_PAGE,
   threadSearchCommand,
 } from '@/features/command-palette/app-commands';
 import {CommandPalette} from '@/features/command-palette/command-palette';
@@ -124,7 +126,11 @@ import {
   windowAt,
 } from '@/features/context-meter';
 import {useFeatureFlag} from '@/features/feature-flags';
-import {FeedbackDialog, openFeedback} from '@/features/feedback';
+import {
+  FeedbackDialog,
+  openFeedback,
+  useInterviewPrompt,
+} from '@/features/feedback';
 import {useFindShortcut} from '@/features/find/use-find-shortcut';
 import {WebFindBar} from '@/features/find/web-find-bar';
 import {BackdropHostContext} from '@/features/home';
@@ -133,6 +139,7 @@ import {
   McpIconsContext,
   OpenMcpSettingsContext,
   useMcpIcons,
+  useMcpInstallListener,
 } from '@/features/mcp';
 import {MemoryNav, type MemoryView, useMemory} from '@/features/memory';
 import {
@@ -145,6 +152,7 @@ import {
   ModComposerBanner,
   ModRightSidebar,
   ModUiContext,
+  openModTab,
   useModNotices,
   useMods,
   useModUi,
@@ -221,6 +229,9 @@ import {KeyFixContext} from '@/features/transcript/key-fix';
 import {isAuthError} from '@/features/transcript/transcript-reducer';
 import {WorktreeErrorCard} from '@/features/transcript/worktree-error-card';
 import {UsageCard, useUsage} from '@/features/usage';
+import {TRANSCRIPT_TARGET} from '@/features/vim/nav-targets';
+import {useVimNavigation} from '@/features/vim/use-vim-navigation';
+import {VimIndicator, VimModeSlot} from '@/features/vim/vim-indicator';
 import {useActiveEditorSelection} from '@/features/voice/active-selection';
 import {useVoiceControl} from '@/features/voice/use-voice-control';
 import {findBestByName} from '@/features/voice/voice-actions';
@@ -264,6 +275,7 @@ import {
 import {showNotice} from '@/lib/notify';
 import {
   newThreadKey,
+  openPlace,
   type Place,
   placeKey,
   resolveConflictsRequest,
@@ -277,6 +289,7 @@ import {setThemePreference} from '@/lib/theme';
 import {transcriptLink} from '@/lib/transcript-links';
 import {useIsMobile} from '@/lib/use-is-mobile';
 import {cn} from '@/lib/utils';
+import {useVimMode} from '@/lib/vim-mode';
 
 import {AppLoading} from './app-loading';
 import {AppRail, type RailView} from './app-rail';
@@ -533,6 +546,11 @@ export function App() {
 
   // Bumped by Cmd+Shift+F, so the file tree opens its search.
   const [fileSearch, setFileSearch] = useState(0);
+  // Bumped when opening a PR from the sidebar so Source Control brings its PR tab to the front.
+  const [prTabSignal, setPrTabSignal] = useState(0);
+  // Pending PR review to open once returnToPlace finishes switching to the PR's checkout.
+  const prReviewAfterSwitch = useRef<string | null>(null);
+
   // In a bot's conversation the right panel holds the requests it handed other bots, opened apart from the files panel.
   const [requestsOpen, setRequestsOpen] = useStoredState(
     'rokura.bot.requests',
@@ -655,6 +673,18 @@ export function App() {
         artifactsAfterSwitch.current = null;
         dispatch({type: 'open-page', page: {kind: 'new-artifact'}});
       }
+
+      if (
+        prReviewAfterSwitch.current &&
+        prReviewAfterSwitch.current === info.projectId
+      ) {
+        prReviewAfterSwitch.current = null;
+        setSavedChangesScope('branch');
+        setChangesCompareBase(null);
+        dispatch({type: 'open-page', page: {kind: 'changes'}});
+        showPanelForReview();
+        setPrTabSignal(n => n + 1);
+      }
     },
   });
 
@@ -673,7 +703,7 @@ export function App() {
   );
 
   const allBotPeers = useMemo(() => botPeers(botsView), [botsView]);
-  const botProjectIds = useBotProjectIds(botsView);
+  const botProjectIds = useBotProjectIds(botsView, workspace?.projects);
   // Bots' places and conversations live under Bots, not in the project lists. Kept from one render to the next, so the
   // sidebar's lists re-render when the workspace changes and not with every update of the transcript.
   const listed = useMemo(
@@ -788,6 +818,7 @@ export function App() {
         placeWorktreeId,
         placement,
         session.threadId ? null : (workspace?.activeDraftParentId ?? null),
+        session.threadId ? undefined : workspace?.activeDraftGroupId,
       )
     : null;
 
@@ -1033,7 +1064,12 @@ export function App() {
     scheduleThread !== undefined,
     issueThread !== null,
     modUi.snapshot.panels,
-    Boolean(projectsOn && currentProject && (workspaceHasGit || details)),
+    Boolean(
+      projectsOn &&
+      currentProject &&
+      workspaceHasGit &&
+      !usesProjectThreads(currentProject),
+    ),
   );
 
   const activePanelTab = resolvePanelTab(panelTab, shownPanelTabs);
@@ -1246,6 +1282,7 @@ export function App() {
           thread.worktreeId ?? null,
           thread.placement ?? 'local',
           thread.startedBy ?? null,
+          thread.workspaceGroupId,
         ) &&
       thread.createdAt >= started.at - 1000
     ) {
@@ -1275,6 +1312,60 @@ export function App() {
       await local.browserNavigate(id, url);
     },
     [local, openBrowserTab, openInSplit, openBesideChat, selectTab],
+  );
+
+  const activeLocalThread = useLatest(
+    local && !cloudHere && workspace?.activeThreadId === threadId
+      ? threadId
+      : null,
+  );
+
+  const pendingModTabs = useRef(new Map<string, Promise<string>>());
+  const modTabFocus = useRef(new Map<string, symbol>());
+  const openedModTabs = useRef(new Map<string, {id: string; url: string}>());
+  const modFocusContext = useMemo(
+    () => ({view, activeTabId}),
+    [view, activeTabId],
+  );
+
+  const currentModFocusContext = useLatest(modFocusContext);
+  const openModBrowserTab = useCallback(
+    async (origin: string | undefined, url: unknown) => {
+      if (!local) throw new Error('Browser tabs require Werk desktop.');
+      if (!origin || origin !== threadId)
+        throw new Error('Open a local thread first.');
+      await openModTab(url, {
+        threadId: origin,
+        pending: pendingModTabs.current,
+        focus: modTabFocus.current,
+        opened: openedModTabs.current,
+        view: () => currentModFocusContext.current,
+        list: () => local.browserTabs(),
+        open: () => browserTabs.open('mod'),
+        close: browserTabs.close,
+        current: () => origin === activeLocalThread.current,
+        select: id => {
+          dispatch({type: 'leave'});
+          selectTab(id);
+        },
+        navigate: (id, href) =>
+          local.browserNavigate(id, href, {loopbackOnly: true}),
+      });
+    },
+    [
+      activeLocalThread,
+      browserTabs,
+      currentModFocusContext,
+      dispatch,
+      local,
+      selectTab,
+      threadId,
+    ],
+  );
+
+  const modUiValue = useMemo(
+    () => ({...modUi, openBrowserTab: openModBrowserTab}),
+    [modUi, openModBrowserTab],
   );
 
   const front = frontCover(view);
@@ -1571,21 +1662,17 @@ export function App() {
       : `place:${gitAt.projectId}:${gitAt.worktreeId ?? ''}`
     : null;
 
-  const branchLog = useBranchLog(
+  const {log: branchLog, pr: branchPr} = useBranchComparison(
     gitAt,
     git,
     changesCompareBase,
     changes,
     branchCheckoutKey,
-    changesPageOpen || sourceControlOpen,
-  );
-
-  const branchPr = useBranchPr(
-    readOnlyLocal ? null : (session?.threadId ?? null),
-    branchLog?.branch ?? null,
-    git.version,
-    branchCheckoutKey,
-    changesPageOpen,
+    {
+      active: changesPageOpen || sourceControlOpen,
+      prAt: readOnlyLocal ? null : gitAt,
+      prActive: changesPageOpen,
+    },
   );
 
   const branchChanges = useMemo(
@@ -1615,16 +1702,23 @@ export function App() {
   const activeReviewChanges =
     effectiveChangesScope === 'branch' ? branchChanges : pageChanges;
 
+  // Read at the head the branch log saw, the commit a GitHub review of these diffs is posted against.
   const activeDiffScope = useMemo(
     () =>
       effectiveChangesScope === 'branch' && branchLog?.base
-        ? {stage: 'branch' as const, base: branchLog.base}
+        ? {
+            stage: 'branch' as const,
+            base: branchLog.base,
+            ...(branchLog.head && {head: branchLog.head}),
+          }
         : undefined,
-    [effectiveChangesScope, branchLog?.base],
+    [effectiveChangesScope, branchLog?.base, branchLog?.head],
   );
 
   const diffs = useFileDiffs(
-    readOnlyLocal ? null : (session?.threadId ?? null),
+    readOnlyLocal
+      ? null
+      : (session?.threadId ?? (activeDiffScope ? gitAt : null)),
     activeReviewChanges,
     git.version,
     changesPageOpen || sourceControlOpen,
@@ -1799,6 +1893,30 @@ export function App() {
     onPickWorkspace: n => keys.current.pickWorkspace(n),
   });
 
+  // Vim-style navigation, off unless chosen in Settings. Set up after the shortcuts above, so theirs run first.
+  const vimMode = useVimMode();
+
+  useVimNavigation(vimMode, {
+    openPalette: () => {
+      setQuickOpen(false);
+      palette.current?.open();
+    },
+    switchThread: () => {
+      setQuickOpen(false);
+      palette.current?.close();
+      palette.current?.toggle(THREADS_PAGE);
+    },
+    newThread: () => keys.current.newThread(),
+    findFile: () => {
+      // As Cmd+P: with no project open there are no files to find, and a finder asked for now would open later.
+      if (!canQuickOpen) return;
+      palette.current?.close();
+      setQuickOpen(true);
+    },
+    toggleTerminal: () => keys.current.toggleTerminal(),
+    toggleSidebar: () => toggleSidebarIn('main'),
+  });
+
   // Cmd+F finds in the window, as in Chrome; an open search follows the window to whatever it shows next.
   const findView = JSON.stringify([
     session?.threadId ?? null,
@@ -1824,6 +1942,11 @@ export function App() {
   };
 
   useUpdateNotice(local, () => openSettings('updates'));
+  useInterviewPrompt({
+    ready: Boolean(local && settings && workspace && session),
+    onboarding,
+  });
+
   useModNotices(modsOn, modId => {
     mods.selectMod(modId);
     openSettings('mods');
@@ -1831,6 +1954,7 @@ export function App() {
 
   // A server's name on its sign-in card opens it here.
   const openMcpSettings = () => openSettings('mcp');
+  useMcpInstallListener(local, openMcpSettings);
 
   // Starting a thread from anywhere leaves the page covering the thread view (Bots, Usage, Settings),
   // brings the conversation in front of any open tab, and moves focus into the prompt box.
@@ -2043,8 +2167,9 @@ export function App() {
     openPage({kind: 'changes', all: true});
   }, [openPage, setSavedChangesScope]);
 
-  const onReviewBranch = useStableCallback((base?: string) => {
-    if (base) setChangesCompareBase(base);
+  const onReviewBranch = useStableCallback((base: string | null) => {
+    // Null too: saving what "Automatic" resolved to would hold every other branch and project to this one's base.
+    setChangesCompareBase(base);
     setSavedChangesScope('branch');
 
     if (!session?.threadId && currentProject) {
@@ -2162,6 +2287,7 @@ export function App() {
     onReviewBranch,
     onAskAgentText,
     onOpenConflicts,
+    prTabSignal,
     onOpenPortUrl,
     scheduleThreadId: scheduleThread?.id ?? null,
     scheduleThreadStatus: scheduleThread?.status,
@@ -2255,7 +2381,8 @@ export function App() {
     (pageChanges.length > 0 ||
       branchChanges.length > 0 ||
       (effectiveChangesScope === 'branch' && branchLog === null)) &&
-    Boolean(session.threadId);
+    (Boolean(session.threadId) ||
+      (effectiveChangesScope === 'branch' && Boolean(gitAt)));
 
   // An open page shows when it's the one in front and the chat wasn't brought in front of it; it stays a tab either way.
   const showingConflicts = conflictsOpen && pageInFront('conflicts');
@@ -2351,8 +2478,9 @@ export function App() {
       ? botsView?.bots.find(b => b.threadId === thread.id)
       : undefined;
 
+  // An archived conversation of a live project's Orchestrator is history: opened from its panel, never restored.
   const restoreArchivedThread =
-    isArchived && thread
+    isArchived && thread && !orchestratorGroup
       ? () => {
           void archiveThreads([thread.id], false);
           showNotice({
@@ -2364,14 +2492,19 @@ export function App() {
       : undefined;
 
   const forkArchivedThread =
-    isArchived && thread && !openBotOf && !readOnlyLocal && finishedTurns > 0
+    isArchived &&
+    thread &&
+    !openBotOf &&
+    !orchestratorGroup &&
+    !readOnlyLocal &&
+    finishedTurns > 0
       ? () => {
           void fork(finishedTurns);
         }
       : undefined;
 
   const deleteArchivedThread =
-    isArchived && thread && !openBotOf
+    isArchived && thread && !openBotOf && !orchestratorGroup
       ? () => {
           void host.deleteThread(thread.id);
           showNotice({
@@ -2514,8 +2647,7 @@ export function App() {
     rememberBot(bot.id);
 
     if (bot.threadId === session?.threadId) {
-      dispatch({type: 'uncover', kind: 'hub'});
-      dispatch({type: 'uncover', kind: 'mod'});
+      dispatch({type: 'leave'});
     }
 
     void host.openThread(bot.threadId);
@@ -2840,6 +2972,8 @@ export function App() {
           workspace.threads,
           nextPlacement,
           workspace.placements,
+          usesProjectThreads(target) &&
+            (target.id !== project?.id || checkoutGit?.git !== true),
         )
       )
         dispatch({type: 'to-thread'});
@@ -2875,6 +3009,37 @@ export function App() {
 
   const closeProject = () => dispatch({type: 'uncover', kind: 'project'});
   const closeRail = () => dispatch({type: 'uncover', kind: 'rail'});
+
+  /** Opens a worktree's PR in the Code Review artefact (branch scope) with Source Control on the PR tab. */
+  const openPr = async (target: {
+    place: Place;
+    pr: BranchPr;
+    branch: string;
+  }) => {
+    const needsThread = target.place.placement === 'cloud';
+    dispatch({type: 'to-thread'});
+    setSavedChangesScope('branch');
+    setChangesCompareBase(null);
+    openPage({kind: 'changes'});
+    showPanelForReview();
+    setPrTabSignal(n => n + 1);
+
+    if (place && samePlace(place, target.place) && (!needsThread || threadId))
+      return;
+
+    prReviewAfterSwitch.current = target.place.projectId;
+
+    try {
+      await (needsThread
+        ? openPlace(workspace.threads, target.place)
+        : returnToPlace(workspace.threads, target.place));
+    } catch (err) {
+      console.error(err);
+    } finally {
+      if (prReviewAfterSwitch.current === target.place.projectId)
+        prReviewAfterSwitch.current = null;
+    }
+  };
 
   /** Opens the conflicts page for a checkout, going to it first (as it was left) if it isn't in view. */
   const openConflicts = (target: Place) => {
@@ -3010,7 +3175,19 @@ export function App() {
         placement={placement}
         // Only a blank thread can still change where it runs.
         placements={session.threadId ? undefined : workspace.placements}
-        onPlacement={p => void host.newThread(project.id, undefined, p)}
+        onPlacement={p =>
+          void host.newThread(
+            project.id,
+            undefined,
+            p,
+            null,
+            projectsOn &&
+              !session.threadId &&
+              workspace.activeProjectId === project.id
+              ? workspace.activeDraftGroupId
+              : undefined,
+          )
+        }
         onPlace={
           session.threadId
             ? undefined
@@ -3032,6 +3209,7 @@ export function App() {
         // The thread's own calls from the usage ledger: the figure the usage page shows, whatever model it runs on
         // now. A fork's copied turns are its source's spend, not this thread's.
         cost={threadCost(session.spend)}
+        indicator={vimMode ? <VimModeSlot /> : undefined}
         planCost={session.spend?.planCost}
         onShowCost={() => {
           threadContext.selectFromEnd(0);
@@ -3144,7 +3322,7 @@ export function App() {
         whileRunning={settings?.messageWhileRunning}
         sending={sending}
         suggestion={
-          orchestratorId || settings?.promptSuggestions === false
+          settings?.promptSuggestions === false
             ? null
             : session.promptSuggestion
         }
@@ -3645,27 +3823,53 @@ export function App() {
       isPinned,
     );
 
-  /**
-   * Close others: closes a pane's tabs but one, the chat and the pinned ones, and brings the one kept to the front.
-   * A page the agent still works in stays. A file with unsaved edits stays too; the first of them comes to the front
-   * instead and asks whether to save them.
-   */
-  const closeOthers = (pane: ShownPane, keep: string) => {
-    const others = tabsOf(pane).filter(
-      id => id !== keep && !isPinned(id) && id !== tabs.peekBrowser?.id,
-    );
+  /** Whether a tab's menu may close it along with others: not a pinned tab, nor the page the agent still works in. */
+  const closesWithOthers = (id: string) =>
+    !isPinned(id) && id !== tabs.peekBrowser?.id;
 
-    const unsaved = others.filter(id => {
+  /** What Close others closes: every closable tab in the pane except `keep`, the tab that was right-clicked. */
+  const othersOf = (pane: ShownPane, keep: string) =>
+    tabsOf(pane).filter(id => id !== keep && closesWithOthers(id));
+
+  /**
+   * What Close to the right closes: the closable tabs to the right of `from`, the tab that was right-clicked. When
+   * that's the chat, which comes first, it's all of them.
+   */
+  const rightOf = (pane: ShownPane, from: string) => {
+    const strip = tabsOf(pane);
+
+    return strip.slice(strip.indexOf(from) + 1).filter(closesWithOthers);
+  };
+
+  /**
+   * Closes many of a pane's tabs at once, then brings `front` to the front when given. Files with unsaved edits
+   * stay. The first unsaved file comes to the front with a prompt asking whether to save them.
+   */
+  const closeMany = (ids: string[], front?: string) => {
+    const unsaved = ids.filter(id => {
       const file = fileTabs.tabs.find(t => t.id === id);
 
       return file && !file.pick && unsavedPaths.has(file.path);
     });
 
-    const closing = others.filter(id => !unsaved.includes(id));
-    panes.close(closing, unsaved[0] ?? keep);
+    const closing = ids.filter(id => !unsaved.includes(id));
+    panes.close(closing, unsaved[0] ?? front);
     marks.forget(closing);
     for (const id of closing) closeTab(id);
     if (unsaved[0]) setAskingClose(unsaved[0]);
+  };
+
+  /** Close others: closes a pane's tabs but one, the chat and the pinned ones, and brings the one kept to the front. */
+  const closeOthers = (pane: ShownPane, keep: string) =>
+    closeMany(othersOf(pane, keep), keep);
+
+  /**
+   * Close to the right: closes the tabs to the right of `from`, the tab that was right-clicked, except the pinned
+   * ones. The tab in front stays there, unless it was one of them; then `from` comes to the front.
+   */
+  const closeToRight = (pane: ShownPane, from: string) => {
+    const right = rightOf(pane, from);
+    closeMany(right, right.includes(pane.front) ? from : undefined);
   };
 
   const pagesOf = (pane: ShownPane) => {
@@ -5431,12 +5635,6 @@ export function App() {
       const mark = marks.of(id);
       const file = fileTabs.tabs.find(t => t.id === id);
 
-      // What Close others would close: not the pinned ones, nor the page the agent still works in.
-      const closable = tabsOf(pane).some(
-        other =>
-          other !== id && !isPinned(other) && other !== tabs.peekBrowser?.id,
-      );
-
       return {
         moves: movesOf(pane, id),
         pinned: Boolean(mark?.pinned),
@@ -5452,7 +5650,14 @@ export function App() {
               },
         color: mark?.color,
         onColor: color => marks.set(id, {color}),
-        onCloseOthers: closable ? () => closeOthers(pane, id) : undefined,
+        onCloseOthers:
+          othersOf(pane, id).length > 0
+            ? () => closeOthers(pane, id)
+            : undefined,
+        onCloseToRight:
+          rightOf(pane, id).length > 0
+            ? () => closeToRight(pane, id)
+            : undefined,
       };
     };
 
@@ -5576,10 +5781,11 @@ export function App() {
         !showingProjectPage &&
         !showSettings &&
         editingProject === undefined &&
-        restoreArchivedThread &&
-        deleteArchivedThread && (
+        (orchestratorGroup ||
+          (restoreArchivedThread && deleteArchivedThread)) && (
           <ArchivedThreadBar
             key={thread.id}
+            orchestrator={Boolean(orchestratorGroup)}
             archivedAt={archivedAt}
             retentionDays={settings.archiveRetentionDays}
             onRestore={restoreArchivedThread}
@@ -5636,7 +5842,11 @@ export function App() {
                 style={
                   projectsOn && mainKind === 'overview' ? undefined : pageFade
                 }
-                className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto md:[scrollbar-gutter:stable_both-edges]"
+                // Where Vim-style navigation's normal mode puts the keyboard, which only then can be put here: it scrolls
+                // from here, and its indicator says so.
+                {...TRANSCRIPT_TARGET}
+                tabIndex={vimMode ? -1 : undefined}
+                className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto outline-none md:[scrollbar-gutter:stable_both-edges]"
               >
                 <MainPage
                   kind={mainKind}
@@ -5720,9 +5930,38 @@ export function App() {
                           />
                         ) : undefined,
                       pr: branchPr,
+                      headSha: branchLog?.head ?? null,
                       onPostPrReview:
                         session.threadId && !readOnlyLocal
                           ? input => host.postPrReview(session.threadId!, input)
+                          : undefined,
+                      onStartThread:
+                        !session.threadId && currentProject && !readOnlyLocal
+                          ? async () => {
+                              const label = branchPr
+                                ? `PR #${branchPr.number}: ${branchPr.title}`.slice(
+                                    0,
+                                    200,
+                                  )
+                                : branchLog?.branch
+                                  ? `Review ${branchLog.branch}`
+                                  : 'Code review';
+
+                              const id = await host.createReviewThread(
+                                currentProject.id,
+                                placeWorktreeId ?? undefined,
+                                label,
+                              );
+
+                              openReviews.current.set(id, {
+                                mode: reviewMode,
+                                behind: false,
+                              });
+
+                              setSavedChangesScope('branch');
+                              openPage({kind: 'changes'});
+                              showPanelForReview();
+                            }
                           : undefined,
                     },
                   }}
@@ -5961,9 +6200,7 @@ export function App() {
                 showingContext={showingContextPage}
                 showingNewArtifact={showingNewArtifact}
                 onNewThread={newThread}
-                onOpenThread={() => {
-                  dispatch({type: 'to-thread'});
-                }}
+                onOpenThread={() => dispatch({type: 'to-thread'})}
                 readOnly={readOnlyLocal}
                 hasGit={workspaceHasGit && !orchestratorId}
                 onNewProject={() => openProject(null)}
@@ -6314,6 +6551,7 @@ export function App() {
                         dispatch({type: 'uncover', kind: 'mod'});
                       }}
                       onOpenConflicts={openConflicts}
+                      onOpenPr={target => void openPr(target)}
                       onOpenTerminal={target => void openArtifactsAt(target)}
                       changesView={
                         // The files are in the right panel; the guide's steps or the review's findings take the sidebar.
@@ -6550,6 +6788,7 @@ export function App() {
                   : undefined
               }
             />
+            {vimMode && <VimIndicator />}
             {voiceControlOn && (
               <VoiceHud
                 voice={voice}
@@ -6611,7 +6850,7 @@ export function App() {
   );
 
   return (
-    <ModUiContext.Provider value={modUi}>
+    <ModUiContext.Provider value={modUiValue}>
       <McpIconsContext.Provider value={mcpIcons}>
         <Navigation params={navigation} historyRef={navHistoryRef}>
           {shell}

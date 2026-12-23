@@ -193,6 +193,29 @@ export function scrubProperties(
   return clean;
 }
 
+/**
+ * All an unlinked event may carry: its own properties, with only these values so nothing typed gets in, and the kind
+ * of build. Never an install, account or session.
+ */
+const UNLINKED_VALUES = new Map<string, readonly unknown[]>([
+  ['how', ['no_thanks', 'closed']],
+  ['source', ['prompt', 'feedback']],
+  ['submit_failed', [true, false]],
+]);
+
+const BUILD_PROPERTIES = new Set(['app_version', 'env', 'platform', 'runtime']);
+
+export function unlinkProperties(
+  properties: Record<string, unknown>,
+): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(properties).filter(
+      ([key, value]) =>
+        BUILD_PROPERTIES.has(key) || UNLINKED_VALUES.get(key)?.includes(value),
+    ),
+  );
+}
+
 export function scrubError(error: unknown): Error {
   if (error instanceof Error) {
     const safe = new Error(scrubString(error.message));

@@ -50,15 +50,17 @@ const filters = Object.keys(states) as Filter[];
 export function ProjectTickets({
   view,
   projectId,
+  plain,
   group,
   threads,
   onStart,
 }: {
   view: LinearView;
   projectId: string;
+  plain: boolean;
   group: WorkspaceGroup;
   threads: ThreadSummary[];
-  onStart: (issue: ProjectTicket['issue']) => void;
+  onStart?: (issue: ProjectTicket['issue']) => void;
 }): ReactNode {
   const groupId = group.id;
   const linked = Boolean(
@@ -69,7 +71,7 @@ export function ProjectTickets({
   const [review, setReview] = useState<ProjectTicketPlan>();
   const [results, setResults] = useState<ProjectLaunchResult[]>([]);
   const tickets = plan?.tickets ?? [];
-  const reviewButton = plan && tickets.length > 0 && (
+  const reviewButton = !plain && plan && tickets.length > 0 && (
     <Button
       size="sm"
       onClick={() => {
@@ -123,7 +125,7 @@ export function ProjectTickets({
           reviewButton={reviewButton}
         />
       )}
-      {review && (
+      {!plain && review && (
         <Review
           data={{
             ...review,
@@ -154,7 +156,7 @@ function TicketList({
 }: {
   plan?: ProjectTicketPlan;
   threads: ThreadSummary[];
-  onStart: (issue: ProjectTicket['issue']) => void;
+  onStart?: (issue: ProjectTicket['issue']) => void;
   onRefresh: () => void;
   checking: boolean;
   reviewButton: ReactNode;
@@ -277,7 +279,7 @@ export function TicketRow({
   issue: ProjectTicket['issue'];
   ticket?: ProjectTicket;
   thread?: string;
-  onStart: (issue: ProjectTicket['issue']) => void;
+  onStart?: (issue: ProjectTicket['issue']) => void;
   anchor?: string;
   blockerLinks?: ReactNode;
   children?: ReactNode;
@@ -292,7 +294,7 @@ export function TicketRow({
       source="Linear"
       anchor={anchor}
       thread={thread}
-      onStart={() => onStart(issue)}
+      onStart={onStart && (() => onStart(issue))}
       blockerLinks={blockerLinks}
     >
       {children}
@@ -321,7 +323,7 @@ export function TaskRow({
   source: string;
   anchor?: string;
   thread?: string;
-  onStart: () => void;
+  onStart?: () => void;
   blockerLinks?: ReactNode;
   children?: ReactNode;
 }): ReactNode {
@@ -368,7 +370,12 @@ export function TaskRow({
         </Button>
       )}
       {state === 'ready' && !thread && (
-        <Button size="xs" variant="outline" onClick={onStart}>
+        <Button
+          size="xs"
+          variant="outline"
+          disabled={!onStart}
+          onClick={onStart}
+        >
           Start work
         </Button>
       )}

@@ -379,6 +379,7 @@ export class CloudGit {
 
       return {
         branch,
+        head: head || null,
         base,
         defaultBranch: local,
         ahead,

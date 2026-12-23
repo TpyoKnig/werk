@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {
   type Catalog,
   CommitAttributionTracker,
+  effectiveContextWindow,
   formatAttributionLabel,
   loadCatalog,
   type SettingsHost,
@@ -24,7 +25,6 @@ import {
   McpService,
   parseMcpFile,
 } from '@n8n-werk/mcp';
-import type {MemoryStore} from '@n8n-werk/protocol';
 import {projectBoardStages} from '@n8n-werk/protocol/host-api/board';
 import type {
   ModelPricing,
@@ -36,6 +36,7 @@ import {noopTelemetry, type TelemetryClient} from '@n8n-werk/telemetry';
 
 import {autoGate} from './auto-gate';
 import {boardService} from './board/board-service';
+import type {BotEvents} from './bots/bot-events';
 import {botGate} from './bots/bot-gate';
 import {isOpenRequest} from './bots/bot-handoff';
 import type {Bots} from './bots/bots';
@@ -54,7 +55,7 @@ import {
   composeBots,
   moveOldAutomations,
 } from './composition/bots';
-import {composeMemory} from './composition/memory';
+import {composeMemory, type HostMemoryStore} from './composition/memory';
 import {composeMods} from './composition/mods';
 import {composeThreadRoutines} from './composition/thread-routines';
 import {sessionTools} from './composition/tools';
@@ -76,7 +77,12 @@ import {createGithubWriteGate} from './github-write-gate';
 import {readThemes, themesDir} from './handlers/theme-handlers';
 import {refreshLinearAfterProgress} from './issues/linear-cache';
 import {createLinearTriggers} from './issues/linear-triggers';
-import {reportChildOutcome} from './issues/orchestrator-context';
+import {
+  refreshOrchestratorFolders,
+  reportChildOutcome,
+} from './issues/orchestrator-context';
+import {isPastOrchestrator} from './issues/project-members';
+import {projectsEnabled} from './issues/projects-flag';
 import {createThreadOutcomes} from './issues/thread-outcomes';
 import type {MemoryWatch} from './memory-watch';
 import type {MemoryCallLog} from './memory-watch/call-log';
@@ -85,6 +91,7 @@ import {
   longTermForObserver,
   memoryOn,
   projectMemoryScopes,
+  threadMemoryScopes,
 } from './memory/long-term-memory';
 import type {SkillWatch} from './memory/skill-watch';
 import {modelPrice} from './model-price';
@@ -176,6 +183,7 @@ export class AppContext {
   /** Managed MCP service for desktop/host config mutations; absent when `env.mcp` overrides MCP. */
   readonly mcpService?: McpService;
   follows?: ThreadFollows;
+  botEvents?: BotEvents;
   /** The folders the open file tree shows, watched for changes. */
   readonly fileWatch: FileWatch;
   /** The checkout Source Control shows, watched so it refreshes when anything git status shows changes. */
@@ -185,7 +193,7 @@ export class AppContext {
   /** Durable threads only: a Git ref and turn history would outlive an ephemeral host. */
   readonly snapshots?: ThreadSnapshots;
   /** Long-term memory: facts every thread of every project can use, kept by the host. */
-  readonly memory!: MemoryStore;
+  readonly memory!: HostMemoryStore;
   /** Tidies long-term memory once a day, as proposals the user approves. */
   readonly dreamer!: Dreamer;
   /** Skills the agent learned for each project, kept in the data folder rather than the repository. */
@@ -462,6 +470,19 @@ export class AppContext {
       this.commitTrackers.delete(id);
     };
 
+    store.onCreated = (thread, source) =>
+      this.telemetry.track('thread_created', {
+        source,
+        has_worktree: Boolean(thread.worktreeId),
+        is_cloud_sandbox: thread.placement === 'cloud',
+      });
+
+    store.onWorktreeAdded = (worktree, source) =>
+      this.telemetry.track('worktree_created', {
+        kind: worktree.placement === 'cloud' ? 'cloud' : 'local',
+        source,
+      });
+
     store.onArchived = ids => {
       this.loopEvents.archived(ids);
 
@@ -505,7 +526,10 @@ export class AppContext {
         if (
           bots.some(b =>
             b.triggers?.some(
-              t => t.enabled && t.when.event === 'git.committed',
+              t =>
+                t.enabled &&
+                t.when.source === 'loop' &&
+                t.when.event === 'git.committed',
             ),
           )
         )
@@ -611,6 +635,7 @@ export class AppContext {
         onChange: () => {
           push('mcpChanged', null);
           this.follows?.sync();
+          this.botEvents?.sync();
         },
       });
 
@@ -650,12 +675,17 @@ export class AppContext {
         : undefined,
       images: this.env.images,
       longTerm: {
-        render: async projectId =>
+        render: async (projectId, threadId) =>
           !memoryOn(store, projectId)
             ? ''
             : longTermForObserver(
                 this.memory,
-                projectMemoryScopes(store, projectId),
+                threadMemoryScopes(
+                  store,
+                  projectId,
+                  threadId,
+                  projectsEnabled(this),
+                ),
               ),
         durable: () => {},
         sessionSummary: (projectId, threadId, title, observations) => {
@@ -703,13 +733,21 @@ export class AppContext {
           fullAccessGate(this, threadId),
           createGithubWriteGate({
             isBot: () => Boolean(owner()),
-            isGithub: server =>
-              this.mcpService?.signInClientOf(server) === 'github',
+            isGithub: (server, client) =>
+              client === 'github' ||
+              this.mcpService?.signInClientOf(
+                server,
+                this.isCloudThread(threadId)
+                  ? null
+                  : (this.mcpProject(projectId, threadId) ?? null),
+              ) === 'github',
           }),
         ];
 
-        if (owner()) list.push(botGate(this, owner));
-        else if (this.follows) list.push(this.follows.replyGate(threadId));
+        if (owner()) {
+          list.push(botGate(this, owner));
+          if (this.botEvents) list.push(this.botEvents.guard(threadId));
+        } else if (this.follows) list.push(this.follows.replyGate(threadId));
 
         return list;
       },
@@ -723,8 +761,11 @@ export class AppContext {
       onEvent: event => {
         push('event', event);
         this.queue.onEvent(event);
-        if (this.follows && event.type === 'turn.finished')
-          setImmediate(() => this.follows?.idle(event.sessionId));
+        if (event.type === 'turn.finished')
+          setImmediate(() => {
+            this.follows?.idle(event.sessionId);
+            this.botEvents?.idle(event.sessionId);
+          });
       },
       onThreadEvent: (threadId, event) => {
         // A reviewer's work is followed by its review, and isn't the user's to remember.
@@ -925,6 +966,15 @@ export class AppContext {
             provider: modelCfg?.providerId ?? 'unknown',
             model: modelCfg?.modelId ?? modelCfg?.id ?? 'unknown',
             ...(meta?.effort ? {effort: meta.effort} : {}),
+            ...(modelCfg
+              ? {
+                  context_limit: effectiveContextWindow(
+                    modelCfg,
+                    meta?.contextLimit,
+                  ),
+                  context_window: modelCfg.contextWindow,
+                }
+              : {}),
             has_attachments: (event.attachments?.length ?? 0) > 0,
             is_bot: isBot,
             source: isBot ? 'bot' : 'user',
@@ -1115,6 +1165,7 @@ export class AppContext {
         this.threads.liveSession(threadId)?.unsteer(index) ?? false,
       cancel: threadId => void this.threads.liveSession(threadId)?.cancel(),
       onChanged: (threadId, queued, botQueue) => {
+        if (!queued.length) setImmediate(() => this.botEvents?.idle(threadId));
         push('queueChanged', {
           threadId,
           queued,
@@ -1170,7 +1221,7 @@ export class AppContext {
       telemetry: ctx.telemetry,
     });
 
-    (ctx as {memory: MemoryStore}).memory = mem.memory;
+    (ctx as {memory: HostMemoryStore}).memory = mem.memory;
     (ctx as {memoryCalls: MemoryCallLog}).memoryCalls = mem.memoryCalls;
     (ctx as {learnedSkills: SkillStores}).learnedSkills = mem.learnedSkills;
     (ctx as {skillWatch: SkillWatch}).skillWatch = mem.skillWatch;
@@ -1195,7 +1246,13 @@ export class AppContext {
     ) {
       const {ThreadFollows} = await import('./threads/thread-follows');
       ctx.follows = await ThreadFollows.open(ctx, ctx.mcpService);
-      store.onThreadAccessChanged = () => ctx.follows?.sync();
+      const {BotEvents} = await import('./bots/bot-events');
+      ctx.botEvents = await BotEvents.open(ctx, ctx.mcpService);
+
+      store.onThreadAccessChanged = () => {
+        ctx.follows?.sync();
+        ctx.botEvents?.sync();
+      };
     }
 
     ctx.threadRoutines.start();
@@ -1255,7 +1312,11 @@ export class AppContext {
   }
 
   /** Starts a turn in the thread with a message whose attachments are already saved with it. */
-  async startTurn(threadId: string, message: OutgoingMessage): Promise<void> {
+  async startTurn(
+    threadId: string,
+    message: OutgoingMessage,
+    canStart?: () => boolean,
+  ): Promise<void> {
     const meta = this.store.thread(threadId);
 
     if (meta?.orchestratorGroupId) {
@@ -1266,6 +1327,11 @@ export class AppContext {
           ?.groups?.some(g => g.id === meta.orchestratorGroupId)
       )
         throw new Error('This project orchestrator is no longer active.');
+      // A turn would bring it back beside the current one.
+      if (isPastOrchestrator(this.store, meta))
+        throw new Error(
+          'This Orchestrator conversation is archived. Continue in the project’s current one.',
+        );
       const previous = this.orchestratorTurns.get(threadId);
 
       if (previous) {
@@ -1273,11 +1339,11 @@ export class AppContext {
           throw new Error('The agent is still working.');
         await previous;
 
-        return this.startTurn(threadId, message);
+        return this.startTurn(threadId, message, canStart);
       }
     }
 
-    const starting = this.beginTurn(threadId, message);
+    const starting = this.beginTurn(threadId, message, canStart);
 
     if (meta?.orchestratorGroupId) {
       const done = starting
@@ -1303,6 +1369,7 @@ export class AppContext {
   private async beginTurn(
     threadId: string,
     {text, attachments, intent, external, edited, firstTurn}: OutgoingMessage,
+    canStart?: () => boolean,
   ): Promise<{finished: Promise<void>}> {
     if (this.startingTurns.has(threadId) || this.threads.running(threadId)) {
       throw new Error('The agent is still working.');
@@ -1335,7 +1402,7 @@ export class AppContext {
         throw new Error('The agent is still working.');
       }
 
-      // A group may have disappeared while the session was loading. Its archived orchestrator is history only.
+      // A group may have disappeared or rotated to a newer conversation while the session was loading.
       const meta = this.store.thread(threadId);
       if (
         meta?.orchestratorGroupId &&
@@ -1344,6 +1411,16 @@ export class AppContext {
           ?.groups?.some(g => g.id === meta.orchestratorGroupId)
       )
         throw new Error('This project orchestrator is no longer active.');
+      if (isPastOrchestrator(this.store, meta))
+        throw new Error(
+          'This Orchestrator conversation is archived. Continue in the project’s current one.',
+        );
+
+      if (canStart && !canStart())
+        throw new Error('This delivery is no longer ready.');
+
+      // Before the turn reads its folders and their instruction files: a worktree that left the project is gone.
+      if (meta?.orchestratorGroupId) refreshOrchestratorFolders(this, threadId);
 
       // Picking an archived thread back up brings it back.
       if (meta?.archivedAt) {
@@ -1545,7 +1622,7 @@ export class AppContext {
     );
   }
 
-  /** The project's folders, where its skills folders live; in a thread's worktree when given one. */
+  /** The project's folders, where skills and `.mcp.json` live; in a thread's worktree when given one. */
   mcpProject(projectId: string, threadId?: string): McpProject | undefined {
     const worktree = threadId
       ? this.store.worktreeOf(projectId, threadId)
@@ -1571,6 +1648,7 @@ export class AppContext {
     return (
       project && {
         id: project.id,
+        ...(worktree && {worktreeId: worktree.id}),
         dirs: sandboxMounts(project.sources, worktree)
           .map(m => m.path)
           .filter(Boolean),
@@ -1583,6 +1661,7 @@ export class AppContext {
     await this.store.refreshAsync();
     if (await this.settings.refresh()) this.threads.invalidateAll();
     this.follows?.sync();
+    this.botEvents?.sync();
   }
 
   private get catalogFile(): string {
@@ -1706,6 +1785,7 @@ export class AppContext {
 
   broadcastSettings(): void {
     this.follows?.sync();
+    this.botEvents?.sync();
     this.events.push('settingsChanged', this.settings.toPublic(this.catalog));
   }
 
@@ -1719,6 +1799,7 @@ export class AppContext {
     worktreeId: string | null = null,
     placement: 'local' | 'cloud' = this.env.cloudOnly ? 'cloud' : 'local',
     parentId: string | null = null,
+    groupId?: string,
   ): void {
     // Coalesce selection + unread into one DB write, and let the session's event read run ahead of it.
     let release!: () => void;
@@ -1734,6 +1815,7 @@ export class AppContext {
           worktreeId,
           placement,
           parentId,
+          groupId,
         );
 
         this.attention.seen(threadId);
@@ -1803,6 +1885,8 @@ export class AppContext {
           null,
           store.draftWorktreeId,
           'cloud',
+          null,
+          store.draftGroupId,
         );
 
         return true;
@@ -1819,7 +1903,14 @@ export class AppContext {
 
     if (store.draftPlacement !== 'cloud' && worktree?.placement !== 'cloud')
       return moved;
-    store.setActive(store.activeProjectId, null, null, 'local');
+    store.setActive(
+      store.activeProjectId,
+      null,
+      null,
+      'local',
+      null,
+      store.draftGroupId,
+    );
 
     return true;
   }
@@ -1830,6 +1921,7 @@ export class AppContext {
   /** The computer woke up: timers stood still while it slept. */
   resume(): void {
     this.follows?.resume();
+    this.botEvents?.resume();
     this.refreshModelsIfDue?.();
   }
 
@@ -1872,6 +1964,11 @@ export class AppContext {
     this.activate(meta.projectId, threadId);
     // In front of any page, e.g. a bot's card the user was told about while in settings.
     this.events.push('showThread', {threadId});
+  }
+
+  /** How many workspaces the user has; a bot's own folder isn't one. */
+  projectCount(): number {
+    return this.store.projects.filter(p => !this.bots.ofProject(p.id)).length;
   }
 
   /** A checkout's folders, for a terminal opened in it: a worktree's copies of git folders, if it is one. */

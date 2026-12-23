@@ -130,6 +130,8 @@ export function threadModel(
 export function smallThreadModel(
   ctx: AppContext,
   threadId?: string,
+  /** Where usage counts when the thread doesn't exist yet. */
+  projectId?: string,
 ): ResolvedModel | null {
   const {store, settings} = ctx;
   const thread = threadId ? store.thread(threadId) : undefined;
@@ -147,7 +149,7 @@ export function smallThreadModel(
     connection.keys,
     connection.env,
     {},
-    {threadId, projectId: thread?.projectId},
+    {threadId, projectId: thread?.projectId ?? projectId},
   );
 }
 

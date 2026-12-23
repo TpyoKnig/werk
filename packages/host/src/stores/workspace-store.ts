@@ -43,6 +43,8 @@ import type {
   ThreadData,
   ThreadMeta,
   ThreadRunOptions,
+  ThreadSource,
+  WorktreeSource,
 } from './workspace/types';
 import {WorkspaceRecords} from './workspace/workspace-records';
 
@@ -53,6 +55,7 @@ export type {
   ThreadData,
   ThreadMeta,
   ThreadRunOptions,
+  WorktreeSource,
 } from './workspace/types';
 
 /**
@@ -70,6 +73,10 @@ export class WorkspaceStore {
   onThreadAccessChanged?: () => void;
   /** Told of a thread just deleted, however that happened, so what hangs off it (its schedules) goes too. */
   onDeleted?: (threadId: string) => void;
+  /** Told of every new thread, however it was made, and what started it. */
+  onCreated?: (thread: ThreadMeta, source: ThreadSource) => void;
+  /** Told of every new worktree, however it was made, and what started it. */
+  onWorktreeAdded?: (worktree: StoredWorktree, source: WorktreeSource) => void;
 
   private constructor(
     legacyWorkspace: string | null,
@@ -188,6 +195,10 @@ export class WorkspaceStore {
     return this.selection.draftPlacement;
   }
 
+  get draftGroupId(): string | undefined {
+    return this.selection.draftGroupId;
+  }
+
   get draftParentId(): string | null {
     return this.selection.draftParentId;
   }
@@ -279,8 +290,16 @@ export class WorkspaceStore {
     worktreeId: string | null = null,
     placement: 'local' | 'cloud' = 'local',
     parentId: string | null = null,
+    groupId?: string,
   ): void {
-    this.selection.set(projectId, threadId, worktreeId, placement, parentId);
+    this.selection.set(
+      projectId,
+      threadId,
+      worktreeId,
+      placement,
+      parentId,
+      groupId,
+    );
   }
 
   /** Opens a project's Overview: no thread open, and no blank one. */
@@ -301,8 +320,13 @@ export class WorkspaceStore {
     return this.file.batch(fn, opts);
   }
 
-  addWorktree(projectId: string, worktree: StoredWorktree): void {
+  addWorktree(
+    projectId: string,
+    worktree: StoredWorktree,
+    source: WorktreeSource = 'user',
+  ): void {
     this.projectRepo.addWorktree(projectId, worktree);
+    this.onWorktreeAdded?.(worktree, source);
   }
 
   updateWorktreeRepos(
@@ -325,6 +349,36 @@ export class WorkspaceStore {
     this.projectRepo.markWorktreeBoardManaged(projectId, worktreeId);
   }
 
+  /** Resolve Default to an omitted membership, and reject foreign project ids. */
+  threadGroup(projectId: string, groupId: string): string | undefined {
+    const project = this.project(projectId);
+    if (!project) throw new Error('Workspace not found.');
+    if (groupId === 'default') return undefined;
+    if (!project.groups?.some(g => g.id === groupId))
+      throw new Error('Destination project not found.');
+
+    return groupId;
+  }
+
+  moveThreadToGroup(
+    projectId: string,
+    groupId: string,
+    threadId: string,
+  ): void {
+    this.file.refresh();
+    const target = this.threadGroup(projectId, groupId);
+    const thread = this.thread(threadId);
+    if (!thread || thread.projectId !== projectId)
+      throw new Error('Thread not found in this workspace.');
+    if (thread.worktreeId || thread.orchestratorGroupId)
+      throw new Error(
+        'Cannot move a worktree thread or orchestrator independently.',
+      );
+    if (target) thread.workspaceGroupId = target;
+    else delete thread.workspaceGroupId;
+    this.file.save({kind: 'threads', ids: [threadId]});
+  }
+
   moveWorktreesToGroup(
     projectId: string,
     groupId: string,
@@ -334,13 +388,19 @@ export class WorkspaceStore {
   }
 
   deleteWorkspaceGroup(projectId: string, groupId: string): string[] {
-    const ids = this.threadIndex
-      .inProject(projectId)
+    const threads = this.threadIndex.inProject(projectId);
+    const ids = threads
       .filter(t => t.orchestratorGroupId === groupId)
       .map(t => t.id);
 
     this.batch(() => {
       this.projectRepo.deleteWorkspaceGroup(projectId, groupId);
+
+      for (const thread of threads) {
+        if (thread.workspaceGroupId === groupId) delete thread.workspaceGroupId;
+      }
+
+      this.selection.check();
 
       // Retain the marker: history must never become an ordinary Local thread.
       if (ids.length) {
@@ -393,8 +453,12 @@ export class WorkspaceStore {
     this.threadIndex.setProject(threadId, projectId);
   }
 
-  createProject(input: ProjectInput): StoredProject {
-    return this.projectRepo.create(input);
+  createProject(input: ProjectInput, opts?: {botId?: string}): StoredProject {
+    return this.projectRepo.create(input, opts);
+  }
+
+  setProjectBotId(id: string, botId: string): boolean {
+    return this.projectRepo.setBotId(id, botId);
   }
 
   /** An account project's folder for `remote` that has no place on this host yet. */
@@ -489,7 +553,22 @@ export class WorkspaceStore {
     placement: 'local' | 'cloud' = 'local',
     run?: ThreadRunOptions,
   ): ThreadMeta {
-    return this.threadIndex.create(
+    const parent = run?.startedBy ? this.thread(run.startedBy) : undefined;
+    const groupId =
+      run?.workspaceGroupId ??
+      (!worktreeId && parent?.projectId === projectId
+        ? parent.workspaceGroupId
+        : undefined);
+
+    if (groupId !== undefined) {
+      if (worktreeId || run?.orchestratorGroupId)
+        throw new Error(
+          'Cannot assign a worktree thread or orchestrator to a project.',
+        );
+      run = {...run, workspaceGroupId: this.threadGroup(projectId, groupId)};
+    }
+
+    const thread = this.threadIndex.create(
       projectId,
       firstMessage,
       modelId,
@@ -497,6 +576,10 @@ export class WorkspaceStore {
       placement,
       run,
     );
+
+    this.onCreated?.(thread, run?.source ?? 'user');
+
+    return thread;
   }
 
   updateThread(id: string, patch: ThreadPatch): void {
@@ -566,6 +649,7 @@ export class WorkspaceStore {
     const data = cut(id);
     const thread = this.threadIndex.fork(source, id, turns, title);
     const imported = !!source.imported;
+    this.onCreated?.(thread, 'user');
 
     return {
       thread,
@@ -637,6 +721,7 @@ export class WorkspaceStore {
       // Listed first: saveThread only writes threads it knows.
       const thread = this.threadIndex.addImported(projectId, id, input);
       await this.saveThread(id, data);
+      this.onCreated?.(thread, 'import');
 
       return thread;
     } catch (err) {

@@ -61,6 +61,19 @@ test('the dispatcher parses arguments against the contract before handlers run',
   assert.equal(renamed.length, 1);
 });
 
+test('a failed interview sign-up is not reported, as the report would link it to an install', async () => {
+  const reported: string[] = [];
+  const dispatcher = new Dispatcher(
+    () => ({}) as Handlers,
+    name => reported.push(name),
+  );
+
+  const invalid = {name: 'Ada', email: 'not-an-email', submissionId: 'x'};
+  await assert.rejects(dispatcher.call('requestInterview', [invalid]));
+  await assert.rejects(dispatcher.call('renameThread', ['t1', 42]));
+  assert.deepEqual(reported, ['renameThread']);
+});
+
 test('an in-memory client gets copies of results and pushes, as over a wire', async () => {
   const {dispatcher, events} = fakeHost();
   const client = connectInMemory(dispatcher, events);

@@ -323,8 +323,13 @@ export class MemoryScheduler {
     if (idleMs <= memory.cacheTtlMs && !full && !switched) return false;
     // The whole conversation as it's sent now; a small one costs little to cache again, and observations would lose
     // detail for nothing.
-    const tokensBefore = budget.sentTokens(turnStart);
-    if (!overLimit && !this.worthResuming(tokensBefore, memory)) return false;
+    const sent = budget.sentTokens(turnStart);
+    const tokensBefore = budget.contextTokens > 0 ? budget.contextTokens : sent;
+    if (
+      !overLimit &&
+      !this.worthResuming(Math.max(budget.contextTokens, sent), memory)
+    )
+      return false;
 
     // An observation still being written covers more; resuming from the one before would leave it unused. Merely
     // crowded, the turn doesn't hold up for it: the next turn starts from it.
@@ -363,8 +368,7 @@ export class MemoryScheduler {
       type: 'memory.updated',
       phase: 'resumed',
       ...(full && {reason: 'limit' as const}),
-      tokensBefore:
-        budget.contextTokens > 0 ? budget.contextTokens : tokensBefore,
+      tokensBefore,
       tokensAfter: found.observation.tokens,
     });
 

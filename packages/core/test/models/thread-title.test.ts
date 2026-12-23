@@ -4,11 +4,13 @@ import {test} from 'node:test';
 import {MockLanguageModelV4} from 'ai/test';
 
 import {
+  cleanBranchSlug,
   configFromCatalog,
   configFromCustom,
   DEFAULT_SMALL_MODELS,
   detectTopicShift,
   extractThreadTopics,
+  generateThreadNames,
   generateThreadTitle,
   isTrivialFollowUp,
   memoryLimits,
@@ -265,4 +267,77 @@ test('extractThreadTopics validates turn indices, fills missing turn 0, and dedu
     {turnIndex: 3, label: 'Staging endpoint retry backoff'},
     {turnIndex: 6, label: 'Q4 eval dashboard latency'},
   ]);
+});
+
+test('cleanBranchSlug keeps a-z, 0-9 and single hyphens, within 40 characters', () => {
+  assert.equal(
+    cleanBranchSlug('Fix Login_Redirect  loop!'),
+    'fix-login-redirect-loop',
+  );
+
+  assert.equal(cleanBranchSlug('--add//dark-mode--'), 'add-dark-mode');
+  assert.equal(cleanBranchSlug('werk/fix-login-loop'), 'fix-login-loop');
+  assert.equal(
+    cleanBranchSlug('refs/heads/werk/add-dark-mode'),
+    'add-dark-mode',
+  );
+
+  assert.equal(
+    cleanBranchSlug('foo..bar@{0}~1^2:baz.lock'),
+    'foo-bar-0-1-2-baz-lock',
+  );
+
+  assert.equal(cleanBranchSlug('???'), null);
+  assert.equal(cleanBranchSlug('   '), null);
+  assert.equal(cleanBranchSlug('日本語のタスク'), null);
+  assert.equal(cleanBranchSlug('a'.repeat(45)), null);
+
+  const long = cleanBranchSlug(
+    'implement-a-really-long-descriptive-branch-name-here',
+  );
+
+  assert.ok(long && long.length <= 40 && !long.endsWith('-'));
+});
+
+test('generates a title and a branch slug in one call', async () => {
+  const model = mockJsonModel({
+    title: 'Fix login redirect loop',
+    slug: 'werk/Fix login redirect loop!',
+  });
+
+  assert.deepEqual(
+    await generateThreadNames({model, message: 'Login loops', branch: true}),
+    {title: 'Fix login redirect loop', slug: 'fix-login-redirect-loop'},
+  );
+
+  assert.equal(model.doGenerateCalls.length, 1);
+  const format = model.doGenerateCalls[0]?.responseFormat;
+  assert.ok(format?.type === 'json');
+  assert.deepEqual(format.schema?.required, ['title', 'slug']);
+});
+
+test('generateThreadNames skips blank messages and tolerates an omitted slug', async () => {
+  let called = false;
+  const untouched = new MockLanguageModelV4({
+    doGenerate: async () => {
+      called = true;
+      throw new Error('should not be called');
+    },
+  });
+
+  assert.deepEqual(
+    await generateThreadNames({model: untouched, message: '   ', branch: true}),
+    {title: null, slug: null},
+  );
+
+  assert.equal(called, false);
+
+  assert.deepEqual(
+    await generateThreadNames({
+      model: mockJsonModel({title: 'Fix login redirect loop'}),
+      message: 'Login loops',
+      branch: true,
+    }),
+    {title: 'Fix login redirect loop', slug: null},
+  );
 });

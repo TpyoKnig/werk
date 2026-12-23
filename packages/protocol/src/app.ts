@@ -375,7 +375,9 @@ function describeMemory(p: Extract<AppProposal, {domain: 'memory'}>): string {
       ? 'your memory'
       : p.scope.kind === 'repo'
         ? `${p.scope.remote}'s memory`
-        : "this workspace's memory";
+        : p.scope.kind === 'group'
+          ? "this project's memory"
+          : "this workspace's memory";
 
   switch (p.change.kind) {
     case 'add':
@@ -392,6 +394,8 @@ function describeMemory(p: Extract<AppProposal, {domain: 'memory'}>): string {
 function describeMcp(r: McpProposalRequest): string {
   if (r.type === 'mcp.follow' || r.type === 'mcp.unfollow')
     return `${r.type === 'mcp.follow' ? 'Follow' : 'Stop following'} ${followSubject(r)} from ${r.name} in this thread`;
+  if (r.type === 'mcp.trust')
+    return `Allow MCP servers from ${r.files.map(f => f.file).join(', ')}`;
   if (!isMcpServerRequest(r)) return r.type;
 
   switch (r.type) {

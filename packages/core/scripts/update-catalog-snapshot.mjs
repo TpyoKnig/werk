@@ -2,7 +2,14 @@
 // Only the providers that ship as presets are kept, trimmed to the fields the parser reads.
 import {writeFileSync} from 'node:fs';
 
-const PRESETS = ['anthropic', 'openai', 'google', 'google-vertex'];
+const PRESETS = [
+  'anthropic',
+  'openai',
+  'google',
+  'google-vertex',
+  'openrouter',
+];
+
 const res = await fetch('https://models.dev/api.json');
 if (!res.ok) throw new Error(`models.dev responded ${res.status}`);
 const all = await res.json();

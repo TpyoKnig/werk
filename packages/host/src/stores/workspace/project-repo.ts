@@ -118,7 +118,7 @@ export class ProjectRepo {
   }
 
   /** A project made without saying anything about its icon gets a random one; a null icon keeps the default. */
-  create(input: ProjectInput): StoredProject {
+  create(input: ProjectInput, opts?: {botId?: string}): StoredProject {
     this.file.refresh();
     const sources = normalizeSources(input.sources, []);
     const icon =
@@ -141,6 +141,7 @@ export class ProjectRepo {
         defaultPlacement: input.defaultPlacement,
       }),
       ...(input.machineSize && {machineSize: input.machineSize}),
+      ...(opts?.botId && {botId: opts.botId}),
       createdAt: Date.now(),
     };
 
@@ -148,6 +149,17 @@ export class ProjectRepo {
     this.file.save();
 
     return project;
+  }
+
+  /** Stamps a bot's id onto its backing project; saves only when it changed. */
+  setBotId(id: string, botId: string): boolean {
+    this.file.refresh();
+    const project = this.get(id);
+    if (!project || project.botId === botId) return false;
+    project.botId = botId;
+    this.file.save();
+
+    return true;
   }
 
   /** Returns whether the sources changed. */

@@ -2,6 +2,7 @@ import type {ThreadSummary} from '@n8n-werk/protocol/host-api/types';
 import {
   ArchiveIcon,
   CopyIcon,
+  FolderInputIcon,
   Link2OffIcon,
   LinkIcon,
   PencilIcon,
@@ -15,6 +16,9 @@ import {
   ContextMenuItem,
   ContextMenuSeparator,
   ContextMenuTrigger,
+  ContextMenuSub,
+  ContextMenuSubTrigger,
+  ContextMenuSubContent,
 } from '@/components/ui/context-menu';
 import {IssueLinkDialog} from '@/features/issues/issue-link-dialog';
 import {IssueChip} from '@/features/issues/linear';
@@ -28,6 +32,7 @@ import {relativeTime, useRelativeTimeTick} from '@/lib/relative-time';
 import {useThreadGroupBy} from '@/lib/thread-group-by';
 import {cn} from '@/lib/utils';
 
+import {ProjectDrag, ThreadMoves} from './project-drag';
 import {
   SidebarAction,
   SidebarLabel,
@@ -85,6 +90,13 @@ export const ThreadListRow = memo(function ThreadListRow({
     void host.openThread(thread.id);
   };
 
+  // A thread in a worktree moves between projects with its worktree; one in a plain folder or the main checkout
+  // carries its own project.
+  const threadMoves = useContext(ThreadMoves);
+  const moves = thread.worktreeId === null ? threadMoves : null;
+  const beginDrag = useContext(ProjectDrag);
+  const from = thread.workspaceGroupId ?? 'default';
+  const item = {id: thread.id, name: thread.title, thread: true};
   const mark = hasMark(thread);
   // Every mark but the spinner is something for you to see to (an answer, a restart, a finished turn), so its title
   // stands out; a running thread needs nothing yet, and the open one is lit by its row already.
@@ -162,7 +174,8 @@ export const ThreadListRow = memo(function ThreadListRow({
           className="gap-2 pr-1 focus-visible:outline-none"
           title={topicHover.hasTopics ? undefined : title}
           onClick={open}
-          onPointerDown={() => {
+          onPointerDown={e => {
+            if (moves) beginDrag?.(e, item, from);
             if (!active) prefetchThreadNow(thread.id);
           }}
           onFocus={() => {
@@ -182,7 +195,10 @@ export const ThreadListRow = memo(function ThreadListRow({
             <span className="flex w-4 shrink-0 justify-center">{icon}</span>
           )}
           <SidebarLabel
-            className={cn('text-[12.5px]', needsYou && 'font-medium text-ink')}
+            className={cn(
+              'text-[12.5px] in-[[data-project-group]]:type-caption',
+              needsYou && 'font-medium text-ink',
+            )}
           >
             {thread.title}
           </SidebarLabel>
@@ -252,6 +268,26 @@ export const ThreadListRow = memo(function ThreadListRow({
               </ContextMenuItem>
               <ContextMenuSeparator />
             </>
+          )}
+          {moves && (
+            <ContextMenuSub>
+              <ContextMenuSubTrigger>
+                <FolderInputIcon size={13} />
+                Move to project
+              </ContextMenuSubTrigger>
+              <ContextMenuSubContent>
+                {moves.groups
+                  .filter(g => g.id !== from)
+                  .map(g => (
+                    <ContextMenuItem
+                      key={g.id}
+                      onClick={() => moves.move(item, from, g.id)}
+                    >
+                      {g.name}
+                    </ContextMenuItem>
+                  ))}
+              </ContextMenuSubContent>
+            </ContextMenuSub>
           )}
           <ContextMenuItem onClick={() => setRenaming(true)}>
             <PencilIcon size={13} />
@@ -327,7 +363,7 @@ function RenameInput({
       aria-label="Thread name"
       value={value}
       maxLength={200}
-      className="mx-1 h-[22px] min-w-0 flex-1 rounded-(--radius-xs) bg-surface px-1.5 text-[12.5px] text-ink ring-1 ring-hairline-strong outline-none"
+      className="mx-1 h-[22px] min-w-0 flex-1 rounded-(--radius-xs) bg-surface px-1.5 text-[12.5px] in-[[data-project-group]]:type-caption text-ink ring-1 ring-hairline-strong outline-none"
       onChange={e => setValue(e.target.value)}
       onFocus={e => e.target.select()}
       onBlur={() => onDone(value.trim() || null)}

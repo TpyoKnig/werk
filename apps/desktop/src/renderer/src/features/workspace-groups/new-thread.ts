@@ -30,7 +30,14 @@ export function newGroupThread(
   threads: readonly ThreadSummary[],
   placement: Placement,
   placements: readonly Placement[],
+  plain: boolean,
 ): boolean {
+  if (plain) {
+    void host.newThread(project.id, null, placement, null, group.id);
+
+    return true;
+  }
+
   const worktree = groupThreadWorktree(
     groupPlaces(project, [], group).visibleWorktrees,
     threads,

@@ -38,7 +38,7 @@ A **mod** is a folder containing a `mod.json` manifest and a `host.ts` entrypoin
 ```
 
 - `id`: lowercase kebab-case (`/^[a-z0-9][a-z0-9-]{0,63}$/`).
-- `permissions`: declare everything the mod uses — **enforced at runtime**. Valid values: `ui.slots`, `workspace.read`, `threads.events`, `threads.deliver`, `threads.approvals`, `threads.attachments`, `bots.read`, `bots.events`, `bots.prompt`, `network`.
+- `permissions`: declare everything the mod uses — **enforced at runtime**. Valid values: `ui.slots`, `browser.open`, `workspace.read`, `threads.events`, `threads.deliver`, `threads.approvals`, `threads.attachments`, `bots.read`, `bots.events`, `bots.prompt`, `network`.
 - `secrets`: keys must match `/^[A-Z][A-Z0-9_]{0,63}$/`. **Never** ask the user to paste secrets into chat or hardcode them in files. Declare them in `mod.json`, read them via `ctx.secrets.get('KEY')`, and tell the user to enter them in **Settings → Mods** (where they are stored encrypted).
 
 ## Host entrypoint (`host.ts`)
@@ -145,6 +145,7 @@ export default {
   - n8n Werk injects `window.n8nWerkMod` (with `window.n8nLoopMod` kept as a legacy alias) with:
     - `window.n8nWerkMod.context` (`{projectId, threadId, workspacePath, branch}`)
     - `await window.n8nWerkMod.rpc(method, payload)`
+    - `await window.n8nWerkMod.openBrowserTab(url)` requires `browser.open`. Use it on a user action: it opens or focuses a tab in the current local desktop thread using the signed-in browser session without another prompt. Only HTTP(S) URLs on `localhost`, `127.0.0.1` or `[::1]` without credentials are accepted. Feature-detect the method and handle navigation errors.
     - `window.n8nWerkMod.onEvent((event, data) => { ... })`
   - Style using n8n Werk's injected CSS variables so light and dark themes work automatically: `--color-canvas`, `--color-floor`, `--color-surface`, `--color-surface-soft`, `--color-ink`, `--color-muted`, `--color-muted-ink`, `--color-muted-soft`, `--color-hairline`, `--color-hairline-soft`, `--color-primary`, `--color-on-primary`, `--color-accent`, `--color-accent-ink`, `--color-success-ink`, `--color-success-soft`, `--color-warning-ink`, `--color-warning-soft`, `--color-error-ink`, `--color-error-soft`, `--font-sans`, `--font-mono`. Never hardcode light-only or dark-only colours.
 

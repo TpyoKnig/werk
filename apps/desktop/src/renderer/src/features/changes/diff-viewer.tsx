@@ -1,10 +1,11 @@
-import {XIcon} from 'lucide-react';
+import {PencilIcon, XIcon} from 'lucide-react';
 import {
   type ReactNode,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 
@@ -24,6 +25,7 @@ import './diff-viewer.css';
 import {languageFor, monaco} from './monaco';
 import {lineLabel, type ReviewComment} from './review';
 import type {Draft, ReviewDraft} from './review-drafts';
+import type {ReviewApi} from './use-review';
 
 export type {Draft};
 
@@ -56,10 +58,17 @@ interface Props {
   onAddComment?: (key: string, text: string) => void;
   /** Asks about the drafted lines instead of commenting; without it the draft can only comment. */
   onAsk?: (key: string, text: string) => void;
+  commentEdits?: ReviewApi['commentEdits'];
+  onEditComment?: (id: string, text: string) => void;
   onDeleteComment?: (id: string) => void;
   lineNumbers?: boolean;
   sideBySide?: boolean;
   notes?: DiffNote[];
+  /**
+   * Kept built away from the view: resizes don't lay it out (with many kept, that made resizing the window lag); it
+   * lays out once when this turns false.
+   */
+  offscreen?: boolean;
   /** Height to hold before Monaco finishes folding unchanged lines, so remounting offscreen diffs never jumps. */
   initialHeight?: number;
   /** Called with the editor's measured height once unchanged lines are folded. */
@@ -112,6 +121,9 @@ export function DiffViewer(props: Props) {
   const [origEditor, setOrigEditor] =
     useState<monaco.editor.ICodeEditor | null>(null);
 
+  // Lays out a diff whose host resized while it was offscreen; null while there's no editor.
+  const relayout = useRef<(() => void) | null>(null);
+
   // Handlers change every render; the editor's listeners and zones read the latest through this.
   const latest = useRef(props);
   useLayoutEffect(() => {
@@ -143,6 +155,7 @@ export function DiffViewer(props: Props) {
     const shownModel = whole === 'deleted' ? originalModel : modifiedModel;
     const commentSide = whole === 'deleted' ? 'old' : 'new';
     let diff: monaco.editor.IStandaloneDiffEditor | null = null;
+    let diffViewModel: monaco.editor.IDiffEditorViewModel | null = null;
     let side: monaco.editor.ICodeEditor;
     let orig: monaco.editor.ICodeEditor | null = null;
     let revealFrame = 0;
@@ -229,7 +242,12 @@ export function DiffViewer(props: Props) {
         diffWordWrap: 'on',
       });
 
-      diff.setModel({original: originalModel, modified: modifiedModel});
+      diffViewModel = diff.createViewModel({
+        original: originalModel,
+        modified: modifiedModel,
+      });
+
+      diff.setModel(diffViewModel);
       const changed = diff;
       folded = false;
       changed.onDidUpdateDiff(() => {
@@ -306,10 +324,18 @@ export function DiffViewer(props: Props) {
       }
     }
 
+    let laidOutWidth = 0;
+    let laidOutHeight = 0;
+    // Resized while offscreen: laid out when it comes near instead.
+    let stale = false;
+
     const layout = () => {
       if (!host.current) return;
       const {clientWidth: width, clientHeight: height} = host.current;
       if (width === 0 || height === 0) return;
+      laidOutWidth = width;
+      laidOutHeight = height;
+      stale = false;
       (diff ?? side).layout({width, height});
     };
 
@@ -349,12 +375,37 @@ export function DiffViewer(props: Props) {
       if (folded) latest.current.onHeightChange?.(next);
     };
 
-    const resizeObserver = new ResizeObserver(() => {
+    const resized = () => {
       if (!host.current || host.current.clientWidth === 0) return;
+      const {clientWidth: width, clientHeight: height} = host.current;
+
+      if (
+        width === laidOutWidth &&
+        height === laidOutHeight &&
+        (revealed || revealFrame !== 0)
+      ) {
+        stale = false;
+
+        return;
+      }
+
+      if (latest.current.offscreen) {
+        stale = true;
+
+        return;
+      }
+
+      stale = false;
       layout();
       fit();
       reveal();
-    });
+    };
+
+    const resizeObserver = new ResizeObserver(resized);
+
+    relayout.current = () => {
+      if (stale) resized();
+    };
 
     resizeObserver.observe(hostEl);
     side.onDidContentSizeChange(fit);
@@ -751,6 +802,7 @@ export function DiffViewer(props: Props) {
     return () => {
       disposed = true;
       resizeObserver.disconnect();
+      relayout.current = null;
 
       if (!sideBySide) {
         document.removeEventListener('copy', onCopy);
@@ -772,15 +824,21 @@ export function DiffViewer(props: Props) {
       setLineChanges(null);
       if (revealFrame) cancelAnimationFrame(revealFrame);
       hostEl.style.visibility = '';
-      // Detach models before disposing so Monaco cancels any in-flight worker diff cleanly.
-      diff?.setModel(null);
+      // Monaco 0.52 leaks the RefCounted wrapper created inside setModel(), so disposing the editor alone
+      // never disposes the DiffEditorViewModel (or cancels its in-flight worker diff). Dispose it directly
+      // right after the editor so the cancellation token fires before the deferred model disposal.
       (diff ?? side).dispose();
+      diffViewModel?.dispose();
       setTimeout(() => {
         originalModel.dispose();
         modifiedModel.dispose();
       }, 0);
     };
   }, [path, original, modified, lineNumbers, sideBySide]);
+
+  useEffect(() => {
+    if (!props.offscreen) relayout.current?.();
+  }, [props.offscreen]);
 
   // In unified mode, a removed line's draft is in Monaco's removed-lines block and can't be decorated; in
   // side-by-side mode, the original pane is a full editor so old-side drafts highlight there.
@@ -818,6 +876,8 @@ export function DiffViewer(props: Props) {
         <CommentCard
           number={number}
           comment={c}
+          edits={props.commentEdits}
+          onEdit={props.onEditComment}
           onDelete={() => latest.current.onDeleteComment?.(c.id)}
         />
       ),
@@ -834,7 +894,7 @@ export function DiffViewer(props: Props) {
       node: (
         <DraftCard
           label={lineLabel(d)}
-          initialText={d.text}
+          value={d.text}
           onChangeText={text => latest.current.onChangeDraft?.(d.key, text)}
           onCancel={() => latest.current.onCancelDraft?.(d.key)}
           onSubmit={text => latest.current.onAddComment?.(d.key, text)}
@@ -1189,12 +1249,20 @@ function ZoneBox({
 function CommentCard({
   number,
   comment,
+  edits,
+  onEdit,
   onDelete,
 }: {
   number: number;
   comment: ReviewComment;
+  edits?: ReviewApi['commentEdits'];
+  onEdit?: (id: string, text: string) => void;
   onDelete: () => void;
 }) {
+  if (edits && onEdit && edits.get(comment.id) !== undefined) {
+    return <CommentEditor comment={comment} edits={edits} onEdit={onEdit} />;
+  }
+
   return (
     <div className="w-fit min-w-[min(320px,100%)] max-w-[min(560px,100%)] overflow-hidden rounded-[14px] border border-hairline bg-surface-card">
       <div className="flex items-start gap-2.5 px-3 py-2.5">
@@ -1215,43 +1283,89 @@ function CommentCard({
             </span>
           </div>
         </div>
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          aria-label="Delete comment"
-          title="Delete comment"
-          className="shrink-0 rounded-full text-muted-soft hover:text-error-ink"
-          onClick={onDelete}
-        >
-          <XIcon className="size-3.5" />
-        </Button>
+        <div className="flex shrink-0 gap-0.5">
+          {edits && onEdit && (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Edit comment"
+              title="Edit comment"
+              className="rounded-full text-muted-soft hover:text-ink"
+              onClick={() => edits.start(comment)}
+            >
+              <PencilIcon className="size-3" />
+            </Button>
+          )}
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label="Delete comment"
+            title="Delete comment"
+            className="rounded-full text-muted-soft hover:text-error-ink"
+            onClick={onDelete}
+          >
+            <XIcon className="size-3.5" />
+          </Button>
+        </div>
       </div>
     </div>
   );
 }
 
+function CommentEditor({
+  comment,
+  edits,
+  onEdit,
+}: {
+  comment: ReviewComment;
+  edits: ReviewApi['commentEdits'];
+  onEdit: (id: string, text: string) => void;
+}) {
+  const {id} = comment;
+  const text = useSyncExternalStore(edits.subscribe, () => edits.get(id));
+  if (text === undefined) return null;
+
+  return (
+    <DraftCard
+      editing
+      label={lineLabel(comment)}
+      value={text}
+      onChangeText={next => edits.change(id, next)}
+      onCancel={() => edits.cancel(id)}
+      onSubmit={next => onEdit(id, next)}
+    />
+  );
+}
+
 function DraftCard({
+  editing,
   label,
-  initialText,
+  value,
   onChangeText,
   onCancel,
   onSubmit,
   onAsk,
 }: {
   label: string;
-  initialText: string;
+  value: string;
+  editing?: boolean;
   onChangeText: (text: string) => void;
   onCancel: () => void;
   onSubmit: (text: string) => void;
   onAsk?: (text: string) => void;
 }) {
-  const [text, setText] = useState(initialText);
+  const [draft, setDraft] = useState(value);
+  const text = editing ? value : draft;
   const ref = useRef<HTMLTextAreaElement>(null);
-  const focusOnMount = useRef(initialText === '');
+  const focusOnMount = useRef(!!editing || value === '');
 
   useEffect(() => {
-    if (focusOnMount.current) ref.current?.focus();
-  }, []);
+    const field = ref.current;
+    if (!focusOnMount.current || !field) return;
+    field.focus();
+    if (editing)
+      field.setSelectionRange(field.value.length, field.value.length);
+  }, [editing]);
 
   const submit = () => text.trim() && onSubmit(text.trim());
 
@@ -1260,6 +1374,7 @@ function DraftCard({
     <div className="flex flex-col gap-1 max-w-2xl rounded-lg border border-hairline bg-surface p-3 transition-[border-color] duration-(--duration-fast) ease-(--ease-out) focus-within:border-hairline-strong/30">
       <textarea
         ref={ref}
+        aria-label={editing ? 'Edit comment' : undefined}
         value={text}
         rows={2}
         placeholder={
@@ -1270,7 +1385,7 @@ function DraftCard({
         className="block max-h-[240px] min-h-[44px] w-full resize-none overflow-y-auto bg-transparent text-ink outline-none placeholder:text-muted-soft [field-sizing:content]"
         onChange={e => {
           const next = e.target.value;
-          setText(next);
+          if (!editing) setDraft(next);
           onChangeText(next);
         }}
         onKeyDown={e => {
@@ -1280,7 +1395,8 @@ function DraftCard({
       />
       <div className="flex items-center gap-1.5">
         <span className="type-caption text-muted-soft">
-          {shortcutHint('submit-field', '↵')} to add · Esc to cancel
+          {shortcutHint('submit-field', '↵')} to {editing ? 'save' : 'add'} ·
+          Esc to cancel
         </span>
         <Button
           variant="ghost"
@@ -1308,7 +1424,7 @@ function DraftCard({
           disabled={!text.trim()}
           onClick={submit}
         >
-          Add comment
+          {editing ? 'Save' : 'Add comment'}
         </Button>
       </div>
     </div>

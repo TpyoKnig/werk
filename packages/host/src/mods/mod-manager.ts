@@ -150,6 +150,7 @@ interface DiscoveredMod {
 }
 
 interface ActiveMod {
+  canOpenBrowserTab: boolean;
   def: HostModDefinition;
   fingerprint: string;
   threadEventHandlers: Set<
@@ -293,7 +294,11 @@ function safeResolveEntry(folderPath: string, rel: string): string {
 /**
  * Discovers, persists, loads, isolates, and dispatches hooks to host mods.
  */
-function wrapModSlotHtml(rawHtml: string, context: ModRenderContext): string {
+function wrapModSlotHtml(
+  rawHtml: string,
+  context: ModRenderContext,
+  canOpenBrowserTab: boolean,
+): string {
   const safeCtx = JSON.stringify(context).replace(/</g, '\\u003c');
   const injected = `<style id="n8n-werk-mod-theme">html,body{margin:0;padding:0;background:var(--color-canvas,transparent);color:var(--color-ink,inherit);font-family:var(--font-sans,system-ui,sans-serif);font-size:13px;line-height:1.45;}*{box-sizing:border-box;}</style>
 <script>
@@ -334,14 +339,18 @@ function wrapModSlotHtml(rawHtml: string, context: ModRenderContext): string {
       });
     }
   });
+  function request(type, method, payload) {
+    return new Promise(function(resolve, reject) {
+      var reqId = ++seq;
+      pending.set(reqId, { resolve: resolve, reject: reject });
+      window.parent.postMessage({ __loopModNonce: NONCE, type: type, reqId: reqId, method: method, payload: payload }, '*');
+    });
+  }
   window.n8nWerkMod = {
     context: ${safeCtx},
+    ${canOpenBrowserTab ? "openBrowserTab: function(url) { return request('open-browser-tab', null, url); }," : ''}
     rpc: function(method, payload) {
-      return new Promise(function(resolve, reject) {
-        var reqId = ++seq;
-        pending.set(reqId, { resolve: resolve, reject: reject });
-        window.parent.postMessage({ __loopModNonce: NONCE, type: 'rpc', reqId: reqId, method: method, payload: payload }, '*');
-      });
+      return request('rpc', method, payload);
     },
     onEvent: function(fn) {
       listeners.add(fn);
@@ -756,6 +765,7 @@ export class ModManager {
 
   /** Returns all UI contributions currently registered by active mods. */
   uiSnapshot(): ModUiSnapshot {
+    const browserOpenModIds: string[] = [];
     const panels: ModPanelContribution[] = [];
     const railPages: ModRailContribution[] = [];
     const commands: ModCommandContribution[] = [];
@@ -770,6 +780,8 @@ export class ModManager {
     const mods = [...this.active].sort(([a], [b]) => (a < b ? -1 : 1));
 
     for (const [modId, active] of mods) {
+      if (active.canOpenBrowserTab) browserOpenModIds.push(modId);
+
       const modName = this.discovered.get(modId)?.manifest.name ?? modId;
 
       for (const panel of active.panels.values()) {
@@ -883,6 +895,7 @@ export class ModManager {
     }
 
     return {
+      browserOpenModIds,
       panels,
       railPages,
       commands,
@@ -920,7 +933,7 @@ export class ModManager {
     try {
       const ms = this.deps.timeouts?.renderMs ?? RENDER_TIMEOUT_MS;
       const result = await withTimeout(
-        this.renderSlot(input, item, def),
+        this.renderSlot(input, item, def, active.canOpenBrowserTab),
         ms,
         key,
         `${item.manifest.name} didn't answer within ${ms / 1000} seconds.`,
@@ -939,6 +952,7 @@ export class ModManager {
     input: ModUiRenderInput,
     item: DiscoveredMod,
     def: ModPanelDef | ModRailPageDef,
+    canOpenBrowserTab: boolean,
   ): Promise<ModUiRenderResult> {
     const context: ModRenderContext = input.context ?? {};
 
@@ -956,7 +970,7 @@ export class ModManager {
             );
           }
 
-          const wrapped = wrapModSlotHtml(out.html, context);
+          const wrapped = wrapModSlotHtml(out.html, context, canOpenBrowserTab);
 
           return {
             kind: 'html',
@@ -996,7 +1010,7 @@ export class ModManager {
         );
       }
 
-      const wrapped = wrapModSlotHtml(raw, context);
+      const wrapped = wrapModSlotHtml(raw, context, canOpenBrowserTab);
 
       return {
         kind: 'html',
@@ -1013,7 +1027,7 @@ export class ModManager {
       }
 
       const raw = readFileSync(full, 'utf8');
-      const wrapped = wrapModSlotHtml(raw, context);
+      const wrapped = wrapModSlotHtml(raw, context, canOpenBrowserTab);
 
       return {
         kind: 'html',
@@ -1971,6 +1985,8 @@ export class ModManager {
       const def = await this.loadHostModule(item);
       loadedDef = def;
       const active: ActiveMod = {
+        canOpenBrowserTab:
+          item.manifest.permissions?.includes('browser.open') ?? false,
         def,
         fingerprint,
         threadEventHandlers: new Set(),

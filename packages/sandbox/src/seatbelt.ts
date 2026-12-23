@@ -11,17 +11,27 @@ export function seatbeltAvailable(): boolean {
 }
 
 /**
- * Arguments for `sandbox-exec` that run `shell -c command` under a write-limited profile. `hidden` paths can't be read or
- * written at all, even inside a mount.
+ * Arguments for `sandbox-exec` that run `shell -c command` under a write-limited profile. With `readOnlyMounts`
+ * the mounts and their git dirs are closed to writes too, leaving the temp and cache folders. `hidden` paths can't be
+ * read or written at all, even inside a mount.
  */
 export function seatbeltArgs(
   shell: string,
   command: string,
   mounts: readonly Mount[],
   network: NetworkMode,
-  hidden: readonly string[] = [],
+  {
+    readOnlyMounts = false,
+    hidden = [],
+  }: {readOnlyMounts?: boolean; hidden?: readonly string[]} = {},
 ): string[] {
-  return ['-p', seatbeltProfile(mounts, network, hidden), shell, '-c', command];
+  return [
+    '-p',
+    seatbeltProfile(mounts, network, readOnlyMounts, hidden),
+    shell,
+    '-c',
+    command,
+  ];
 }
 
 export type NetworkMode = 'off' | 'git' | 'full';
@@ -120,10 +130,12 @@ export function hiddenRules(hidden: readonly string[]): string[] {
 function seatbeltProfile(
   mounts: readonly Mount[],
   network: NetworkMode,
+  readOnlyMounts: boolean,
   hidden: readonly string[],
 ): string {
+  const checkouts = mounts.flatMap(m => [m.path, ...externalGitDirs(m.path)]);
   const writable = new Set<string>([
-    ...mounts.flatMap(m => [m.path, ...externalGitDirs(m.path)]),
+    ...(readOnlyMounts ? [] : checkouts),
     realpathSync(tmpdir()),
     '/private/tmp',
     '/private/var/folders',
@@ -155,11 +167,18 @@ function seatbeltProfile(
     for (const dir of dirs) writable.add(resolveRealPath(path.join(home, dir)));
   }
 
+  const subpaths = (paths: Iterable<string>) =>
+    [...paths].map(p => `(subpath ${quote(p)})`).join(' ');
+
   return [
     '(version 1)',
     '(allow default)',
     '(deny file-write*)',
-    `(allow file-write* ${[...writable].map(p => `(subpath ${quote(p)})`).join(' ')})`,
+    `(allow file-write* ${subpaths(writable)})`,
+    // The last matching rule wins, so a read-only checkout inside a temp or cache folder stays closed.
+    ...(readOnlyMounts && checkouts.length
+      ? [`(deny file-write* ${subpaths(new Set(checkouts))})`]
+      : []),
     '(allow file-write* (regex #"^/dev/"))',
     ...networkRules(network),
     // Last, so no writable mount or allowed folder above opens them again.

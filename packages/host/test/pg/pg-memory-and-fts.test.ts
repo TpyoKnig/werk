@@ -20,6 +20,68 @@ const repoScope: MemoryScope = {
   remote: 'github.com/acme/webhook-ingestor',
 };
 
+test("a named project's memory stays out of the SQL view and is deleted with the project", async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'werk-pg-group-'));
+
+  try {
+    const {storage} = await openStorage(dir, true);
+    const pgMem = storage.memories!(() => []) as PgMemoryStore;
+    const group: MemoryScope = {kind: 'group', projectId: 'p', groupId: 'a'};
+    const sibling: MemoryScope = {kind: 'group', projectId: 'p', groupId: 'ab'};
+    const add = (text: string) =>
+      ({kind: 'add', fields: {text, confidence: 'observed'}}) as const;
+
+    const entry = await pgMem.apply(
+      group,
+      add('Launch A ships in March'),
+      'user',
+    );
+
+    const kept = await pgMem.apply(
+      sibling,
+      add('Launch AB ships in June'),
+      'user',
+    );
+
+    await pgMem.apply(userScope, add('Prefers short launch notes'), 'user');
+    await pgMem.propose({
+      scope: group,
+      change: add('Pending'),
+      source: 'thread:t',
+      origin: 'agent',
+    });
+
+    assert.ok(entry && kept);
+    assert.equal(
+      (await pgMem.find({scopes: [group], text: 'launch'})).length,
+      1,
+    );
+
+    // The SQL tool can't tell which thread asks, so it sees no named project's entries at all.
+    const pg = storage as unknown as {sql: Sql; accountId: string};
+    const {rows} = await runMemorySql(
+      {sql: pg.sql, accountId: pg.accountId},
+      'select scope_key from memories',
+    );
+
+    assert.deepEqual(
+      rows.map(r => r.scope_key),
+      ['user'],
+    );
+
+    await assert.rejects(pgMem.deleteGroupMemory(userScope), /named project/);
+    assert.equal(await pgMem.deleteGroupMemory(group), 1);
+    assert.equal(await pgMem.get(entry.id), undefined);
+    assert.deepEqual(await pgMem.proposals(), []);
+    assert.deepEqual(await pgMem.history(entry.id), []);
+    assert.equal((await pgMem.get(kept.id))?.id, kept.id);
+    assert.equal((await pgMem.history(kept.id)).length, 1);
+    await storage.close();
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
 test('PgMemoryStore migrates existing memory.json idempotently, supports FTS + CRUD + undo, and leaves old doc intact', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'loop-pg-mem-'));
 
@@ -370,7 +432,7 @@ test('migrate() scrubs legacy \\u0000 escapes before building thread_events part
 
     // Re-running migrate() must scrub \u0000 before creating migrations 15 & 16 partial indexes.
     const ran = await migrate(pg.sql);
-    assert.deepEqual(ran, [15, 16, 17]);
+    assert.deepEqual(ran, [15, 16, 17, 18]);
 
     const events = await pg.sql.query<{
       idx: number;

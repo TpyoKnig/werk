@@ -425,13 +425,24 @@ const orchestrator = (started: string[]): ThreadStarterHost => ({
     return {
       ...(await threadHost.plan(input)),
       orchestratorGroupId: 'release',
-      places: [],
+      // With a branch, a new worktree and nowhere else; without, the workspace's main checkout.
+      places: input.branch
+        ? []
+        : [
+            {
+              projectId: 'p1',
+              projectName: 'App',
+              worktreeId: null,
+              placement: 'local',
+              name: 'main',
+            },
+          ],
     };
   },
   async planMessage(id, text) {
     return {
       ...(await threadHost.planMessage!(id, text)),
-      orchestratorGroupId: 'release',
+      ...(id === 'child' && {orchestratorGroupId: 'release'}),
     };
   },
   start(p) {
@@ -486,6 +497,11 @@ test('project starts and replies that ask keep their card with Full access', asy
 
   assert.equal(await needsUser(orchestrator([]), inWorktree), true);
   assert.equal(await needsUser(orchestrator([]), message), true);
+  assert.equal(
+    await needsUser(orchestrator([]), {...message, thread: 'existing'}),
+    false,
+  );
+
   assert.equal(await needsUser(threadHost, inWorktree), false);
   assert.equal(await needsUser(threadHost, message), false);
 });
@@ -503,6 +519,7 @@ test('a plan uses the multiple choice card and launches only explicit selections
   let skip = true;
   let decision: 'allow' | 'deny' = 'allow';
   const cards: string[] = [];
+  let sharedFolder = false;
   const signal = new AbortController().signal;
   const flow = new ApprovalFlow({
     opts: {
@@ -525,7 +542,14 @@ test('a plan uses the multiple choice card and launches only explicit selections
         const q = gate.action.questions[0]!;
         assert.equal(q.multiple, true);
         assert.equal(q.threadPlan, true);
-        assert.equal(q.options?.[1]?.description, 'fix/B: Fix B');
+        assert.equal(
+          q.options?.[1]?.description,
+          sharedFolder
+            ? 'Fix B'
+            : q.options?.[0]?.description?.includes('worktree on')
+              ? 'In a new worktree on fix/B: Fix B'
+              : 'In main (no worktree): Fix B',
+        );
 
         return {
           approved: true,
@@ -583,4 +607,158 @@ test('a plan uses the multiple choice card and launches only explicit selections
   assert.equal((await tool.run(input, run)).ok, false);
   assert.deepEqual(started, ['B', 'C']);
   assert.deepEqual(cards, ['app', 'app', 'question', 'question', 'question']);
+
+  sharedFolder = true;
+  decision = 'allow';
+  const plain = threadAppTool({
+    ...orchestrator(started),
+    orchestration: () => ({
+      groupId: 'release',
+      sharedFolder,
+      askBeforeStart: false,
+    }),
+  });
+
+  const branchless = {
+    action: 'plan',
+    items: items.map(({title, prompt}) => ({title, prompt})),
+  };
+
+  assert.ok(plain.spec.parse(branchless).ok);
+  assert.equal((await plain.run(branchless, run)).ok, true);
+  assert.deepEqual(started, ['B', 'C', 'B', 'C']);
+  assert.equal(await decide(plain, start), 'allow');
+  // A shared folder has no branches to start on.
+  assert.equal((await plain.run(input, run)).ok, false);
+
+  // In a Git workspace a plan without branches is fine too: each child starts in the main checkout.
+  sharedFolder = false;
+  assert.equal((await tool.run(branchless, run)).ok, true);
+  assert.deepEqual(started, ['B', 'C', 'B', 'C', 'B', 'C']);
+});
+
+test('a Git plan mixes children with and without a branch, and each card says where the child starts', async () => {
+  const started: {title: string; branch?: string}[] = [];
+  const questions: {
+    type: string;
+    prompt: string;
+    details?: string;
+    options?: {label: string; description?: string}[];
+  }[] = [];
+
+  let answer: object = {yes: true};
+  const host: ThreadStarterHost = {
+    ...orchestrator([]),
+    start(p) {
+      started.push({
+        title: p.title,
+        ...(p.newWorktree && {branch: p.newWorktree.branch}),
+      });
+
+      return p.title;
+    },
+  };
+
+  const tool = threadAppTool(host);
+  const signal = new AbortController().signal;
+  const run = {
+    signal,
+    authorizeTool: async (
+      def: {policy: {approval?: (i: unknown, c: unknown) => unknown}},
+      input: {questions?: typeof questions},
+      toolName: string,
+    ) => {
+      if (toolName === 'ask_user') {
+        questions.push(input.questions![0]!);
+
+        return {
+          approved: {
+            kind: 'question',
+            questions: input.questions,
+            answers: [answer],
+          },
+        };
+      }
+
+      const gate = (await def.policy.approval?.(input, ctx)) as {
+        action: unknown;
+      };
+
+      return {approved: gate.action};
+    },
+  } as unknown as RunContext;
+
+  const research = {title: 'Research', prompt: 'Read the docs.'};
+  const fix = {title: 'Fix', branch: 'fix/login', prompt: 'Fix the login.'};
+
+  // One child without a branch: the card says it runs in the default branch, with no worktree.
+  assert.equal(
+    (await tool.run({action: 'plan', items: [research]}, run)).ok,
+    true,
+  );
+
+  assert.equal(questions[0]?.type, 'confirm');
+  assert.equal(
+    questions[0]?.prompt,
+    'Start this thread in main (no worktree)?',
+  );
+
+  assert.equal(
+    questions[0]?.details,
+    '1. Research\n\nIn main (no worktree): Read the docs.',
+  );
+
+  assert.deepEqual(started, [{title: 'Research'}]);
+
+  // One child with a branch: a new worktree, named.
+  assert.equal((await tool.run({action: 'plan', items: [fix]}, run)).ok, true);
+  assert.equal(
+    questions[1]?.prompt,
+    'Start this thread in a new worktree on fix/login?',
+  );
+
+  assert.equal(
+    questions[1]?.details,
+    '1. Fix\n\nIn a new worktree on fix/login: Fix the login.',
+  );
+
+  // Mixed: every option says where it starts, and each starts there.
+  started.length = 0;
+  answer = {choices: ['1. Research', '2. Fix']};
+  const mixed = await tool.run({action: 'plan', items: [research, fix]}, run);
+  assert.equal(mixed.ok, true);
+  assert.equal(questions[2]?.type, 'choice');
+  assert.match(questions[2]!.prompt, /no worktree/);
+  assert.deepEqual(
+    questions[2]?.options?.map(o => o.description),
+    [
+      'In main (no worktree): Read the docs.',
+      'In a new worktree on fix/login: Fix the login.',
+    ],
+  );
+
+  assert.deepEqual(started, [
+    {title: 'Research'},
+    {title: 'Fix', branch: 'fix/login'},
+  ]);
+
+  // Two children without a branch are fine; two on the same branch are refused before any card.
+  const asked = questions.length;
+  const twice = await tool.run(
+    {action: 'plan', items: [fix, {...fix, title: 'Fix again'}, research]},
+    run,
+  );
+
+  assert.equal(twice.ok, false);
+  assert.match(String(twice.output), /same branch/);
+  assert.equal(questions.length, asked);
+
+  // The place line counts towards what the card can show.
+  const long = await tool.run(
+    {action: 'plan', items: [{...fix, prompt: 'x'.repeat(480)}]},
+    run,
+  );
+
+  assert.equal(long.ok, false);
+  assert.match(String(long.output), /470 characters/);
 });

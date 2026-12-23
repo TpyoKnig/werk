@@ -166,6 +166,13 @@ export class WorkspaceRecords {
         if (p === undefined) delete selection().draftPlacement;
         else selection().draftPlacement = p;
       },
+      get draftGroupId() {
+        return selection().draftGroupId;
+      },
+      set draftGroupId(id) {
+        if (id === undefined) delete selection().draftGroupId;
+        else selection().draftGroupId = id;
+      },
       get draftParentId() {
         return selection().draftParentId;
       },

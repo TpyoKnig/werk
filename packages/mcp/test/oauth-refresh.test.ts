@@ -152,6 +152,7 @@ test('explicit sign-in keeps the event account when the SDK refreshes without a 
   assert.deepEqual(oauth.refreshTokensSeen, ['refresh-1']);
   assert.equal(opened.length, 1);
   assert.equal(service.server('gated')?.state, 'connected');
+  assert.equal(service.server('gated')?.eventAccount, pin);
   assert.equal(service.eventAccount('gated'), pin);
 });
 
@@ -181,6 +182,10 @@ test('issuer enrichment keeps the event account until a new authorization code i
   assert.equal(oauth.tokenRequests[1]?.get('code'), 'code-2');
   assert.ok(service.eventAccount('gated'));
   assert.notEqual(service.eventAccount('gated'), pin);
+  assert.equal(
+    service.server('gated')?.eventAccount,
+    service.eventAccount('gated'),
+  );
 });
 
 test('concurrent tool calls on an expired token coalesce into one refresh without rotating-token reuse revocation', async () => {

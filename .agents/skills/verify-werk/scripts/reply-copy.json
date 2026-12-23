@@ -1,0 +1,15 @@
+{
+  "turns": [
+    {
+      "say": "## Notes\n\nKeep **bold** and `code` here.\n\nSee [release notes](https://example.com/v2) for details.\n\n- First item\n- Second item\n\n```js\nconst ok = true;\n```"
+    },
+    {
+      "say": "I'll check the comments.",
+      "tools": [{"name": "list_comments", "args": {}}]
+    },
+    {"say": "There are **no comments**."},
+    {
+      "say": "One **bold phrase** here.\n\nLine A  \nLine B\n\n- **Parent**\n  - Nested\n\n3. Third\n4. Fourth\n   1. Inner one\n   2. Inner two\n   3. Inner three\n5. Fifth"
+    }
+  ]
+}

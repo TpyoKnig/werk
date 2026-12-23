@@ -314,6 +314,18 @@ export const CURATED: readonly Curated[] = [
     ...oauth,
   },
   {
+    id: 'hibob',
+    server: 'hibob',
+    name: 'HiBob',
+    description:
+      'People directory, time off, attendance, tasks and HR reports.',
+    homepage: 'https://apidocs.hibob.com/docs/hibob-mcp-connector',
+    site: 'hibob.com',
+    tags: ['hr', 'people', 'bob', 'time off', 'pto'],
+    config: {url: 'https://mcp.hibob.com/mcp/public'},
+    ...oauth,
+  },
+  {
     id: 'supabase',
     server: 'supabase',
     name: 'Supabase',

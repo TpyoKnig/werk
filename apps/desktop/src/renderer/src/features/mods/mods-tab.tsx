@@ -22,6 +22,7 @@ import {
 } from '@/components/item-row';
 import {
   SettingsCard,
+  SettingsCount,
   SettingsHeader,
   SettingsRow,
   SettingsSection,
@@ -45,10 +46,21 @@ import {
 import {Input} from '@/components/ui/input';
 import {Label} from '@/components/ui/label';
 import {Switch} from '@/components/ui/switch';
+import {Tabs, TabsContent, TabsList, TabsTrigger} from '@/components/ui/tabs';
 import {Textarea} from '@/components/ui/textarea';
 import {cn} from '@/lib/utils';
 
-import {modIcon} from './use-mod-ui';
+import {
+  computeModSlotOccupancy,
+  MOD_SLOT_BY_ID,
+  MOD_SLOT_CATEGORIES,
+  MOD_SLOT_ENTRIES,
+  type ModMapSurfaceId,
+  type ModSlotEntry,
+  type ModSlotFilter,
+} from './mod-slot-catalog';
+import {ModSlotMap} from './mod-slot-map';
+import {modIcon, useModUiContext} from './use-mod-ui';
 import type {ModsState} from './use-mods';
 
 const STARTER_IDEAS = [
@@ -84,6 +96,138 @@ function rowDetail(mod: ModView): string {
   return mod.description;
 }
 
+function ModSlotsCatalogList({
+  slotCategory,
+  onSelectCategory,
+  groupedSlots,
+  selectedSlotId,
+  onHoverSlot,
+  onToggleSlot,
+  onAddMod,
+  onResetFilters,
+}: {
+  slotCategory: ModSlotFilter;
+  onSelectCategory: (cat: ModSlotFilter) => void;
+  groupedSlots: Array<{
+    id: string;
+    label: string;
+    items: readonly ModSlotEntry[];
+  }>;
+  selectedSlotId: string | null;
+  onHoverSlot: (id: string | null) => void;
+  onToggleSlot: (id: string) => void;
+  onAddMod: (slot: ModSlotEntry) => void;
+  onResetFilters: () => void;
+}) {
+  return (
+    <>
+      <div className="mt-3 flex flex-wrap items-center gap-1.5">
+        {[{id: 'all' as const, label: 'All'}, ...MOD_SLOT_CATEGORIES].map(
+          cat => {
+            const selected = slotCategory === cat.id;
+
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => onSelectCategory(cat.id)}
+                className={cn(
+                  'inline-flex cursor-pointer items-center rounded-full border px-2.5 py-0.5 type-caption transition-colors duration-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+                  selected
+                    ? 'border-hairline bg-surface font-medium text-ink'
+                    : 'border-transparent text-muted-ink hover:bg-floor-hover hover:text-ink',
+                )}
+              >
+                {cat.label}
+              </button>
+            );
+          },
+        )}
+      </div>
+
+      {groupedSlots.length === 0 ? (
+        <div className="mt-6 flex flex-col items-center justify-center gap-2.5 rounded-(--radius-card) border border-hairline bg-surface/30 px-6 py-10 text-center">
+          <p className="m-0 type-small text-muted-ink">
+            No mod capabilities match your current filter.
+          </p>
+          <Button variant="outline" size="sm" onClick={onResetFilters}>
+            Reset filters
+          </Button>
+        </div>
+      ) : (
+        groupedSlots.map((group, idx) => (
+          <SettingsSection
+            key={group.id}
+            className={idx === 0 ? 'border-t-0' : undefined}
+            title={
+              <>
+                {group.label}{' '}
+                <SettingsCount>{group.items.length}</SettingsCount>
+              </>
+            }
+          >
+            <SettingsCard>
+              {group.items.map(slot => {
+                const isSelected = selectedSlotId === slot.id;
+
+                return (
+                  <div
+                    key={slot.id}
+                    onMouseEnter={() => onHoverSlot(slot.id)}
+                    onMouseLeave={() => onHoverSlot(null)}
+                    className={cn(
+                      'group/row -mx-5 flex items-center justify-between gap-4 border-t border-hairline-soft px-5 py-3 transition-colors duration-100 first:border-t-0 first:rounded-t-(--radius-card) last:rounded-b-(--radius-card) max-md:-mx-3.5 max-md:px-3.5',
+                      isSelected ? 'bg-selected' : 'hover:bg-floor-hover',
+                    )}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onToggleSlot(slot.id)}
+                      className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                    >
+                      <span className="type-small font-medium text-ink">
+                        {slot.label}
+                      </span>
+                      <span className="type-caption text-muted-ink">
+                        {slot.description}
+                      </span>
+                    </button>
+
+                    <div className="grid shrink-0 items-center justify-items-end">
+                      <span
+                        className={cn(
+                          'col-start-1 row-start-1 whitespace-nowrap type-caption text-muted-soft transition-opacity duration-100 group-hover/row:pointer-events-none group-hover/row:opacity-0',
+                          isSelected && 'pointer-events-none opacity-0',
+                        )}
+                      >
+                        {slot.locationHint}
+                      </span>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => onAddMod(slot)}
+                        className={cn(
+                          'col-start-1 row-start-1 whitespace-nowrap transition-opacity duration-100 focus-visible:opacity-100',
+                          isSelected
+                            ? 'opacity-100'
+                            : 'pointer-events-none opacity-0 group-hover/row:pointer-events-auto group-hover/row:opacity-100',
+                        )}
+                      >
+                        <PlusIcon className="size-3.5" />
+                        Add mod
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+            </SettingsCard>
+          </SettingsSection>
+        ))
+      )}
+    </>
+  );
+}
+
 export function ModsTab({
   blurb,
   mods,
@@ -92,11 +236,24 @@ export function ModsTab({
   blurb: string;
   mods: ModsState;
   onAskLoop: (prompt: string) => void;
-}) {
+}): React.ReactElement {
+  const {snapshot} = useModUiContext();
+
+  const [section, setSection] = useState<'installed' | 'slots'>('installed');
   const [groupFilter, setGroupFilter] = useState<string>('all');
   const [query, setQuery] = useState('');
+
+  // Surface map & slots catalog state
+  const [surface, setSurface] = useState<ModMapSurfaceId>('window');
+  const [slotCategory, setSlotCategory] = useState<ModSlotFilter>('all');
+  const [slotQuery, setSlotQuery] = useState('');
+  const [hoveredSlotId, setHoveredSlotId] = useState<string | null>(null);
+  const [selectedSlotId, setSelectedSlotId] = useState<string | null>(null);
+
+  // Dialogs
   const [newModOpen, setNewModOpen] = useState(false);
   const [newModPrompt, setNewModPrompt] = useState('');
+  const [newModSlot, setNewModSlot] = useState<ModSlotEntry | null>(null);
   const [newGroupOpen, setNewGroupOpen] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
   const [newGroupError, setNewGroupError] = useState<string | null>(null);
@@ -105,13 +262,18 @@ export function ModsTab({
   );
 
   const searchRef = useRef<HTMLInputElement>(null);
-  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const groupTabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const rowButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
   const view = mods.view;
   const allMods = useMemo(() => view?.mods ?? [], [view]);
   const groups = useMemo(() => view?.groups ?? [], [view]);
   const paused = Boolean(view?.paused);
+
+  const occupancy = useMemo(
+    () => computeModSlotOccupancy(allMods, snapshot, paused),
+    [allMods, snapshot, paused],
+  );
 
   const attentionMods = useMemo(
     () =>
@@ -158,10 +320,21 @@ export function ModsTab({
     return 'all';
   }, [groupFilter, attentionMods.length, nonEmptyGroups]);
 
+  const selectedSlotModIds = useMemo(() => {
+    if (!selectedSlotId) return null;
+    const list = occupancy.bySlot.get(selectedSlotId) ?? [];
+
+    return new Set(list.map(m => m.id));
+  }, [selectedSlotId, occupancy]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
 
     return allMods.filter(m => {
+      if (selectedSlotModIds && !selectedSlotModIds.has(m.id)) {
+        return false;
+      }
+
       if (effectiveTab === '__attention__') {
         if (m.status !== 'needs-review' && m.status !== 'error') return false;
       } else if (effectiveTab !== 'all' && m.groupId !== effectiveTab) {
@@ -176,7 +349,7 @@ export function ModsTab({
         m.id.toLowerCase().includes(q)
       );
     });
-  }, [allMods, effectiveTab, query]);
+  }, [allMods, effectiveTab, query, selectedSlotModIds]);
 
   const grouped = useMemo(() => {
     const byGroup = new Map<string, ModView[]>();
@@ -204,6 +377,73 @@ export function ModsTab({
     [effectiveTab, filtered, grouped],
   );
 
+  // Slots catalog filtering
+  const categorySlots = useMemo(
+    () =>
+      slotCategory === 'all'
+        ? MOD_SLOT_ENTRIES
+        : MOD_SLOT_ENTRIES.filter(s => s.category === slotCategory),
+    [slotCategory],
+  );
+
+  const visibleSlotIds = useMemo(
+    () =>
+      section === 'slots'
+        ? new Set(categorySlots.map(s => s.id))
+        : new Set(MOD_SLOT_ENTRIES.map(s => s.id)),
+    [section, categorySlots],
+  );
+
+  const normalizedSlotQuery = slotQuery.trim().toLowerCase();
+
+  const filteredSlots = useMemo(() => {
+    const base = selectedSlotId
+      ? MOD_SLOT_ENTRIES.filter(s => s.id === selectedSlotId)
+      : categorySlots;
+
+    if (!normalizedSlotQuery) return base;
+
+    return base.filter(s =>
+      [s.label, s.description, s.locationHint, s.apiBadge, s.meta]
+        .join(' ')
+        .toLowerCase()
+        .includes(normalizedSlotQuery),
+    );
+  }, [categorySlots, normalizedSlotQuery, selectedSlotId]);
+
+  const groupedSlots = useMemo(
+    () =>
+      MOD_SLOT_CATEGORIES.map(cat => ({
+        ...cat,
+        items: filteredSlots.filter(s => s.category === cat.id),
+      })).filter(g => g.items.length > 0),
+    [filteredSlots],
+  );
+
+  const activeSlotId = hoveredSlotId ?? selectedSlotId;
+  const selectedSlot = selectedSlotId
+    ? (MOD_SLOT_BY_ID.get(selectedSlotId) ?? null)
+    : null;
+
+  const focusSlotSurface = (id: string) => {
+    const entry = MOD_SLOT_BY_ID.get(id);
+
+    if (entry && !entry.views.includes(surface)) {
+      setSurface(entry.primaryView);
+    }
+  };
+
+  const toggleSlot = (id: string) => {
+    focusSlotSurface(id);
+    setSelectedSlotId(prev => (prev === id ? null : id));
+  };
+
+  const openNewModForSlot = (slot: ModSlotEntry | null) => {
+    setNewModSlot(slot);
+    setNewModPrompt(slot ? slot.promptHint : '');
+    setNewModOpen(true);
+  };
+
   // Keyboard shortcuts: "/" focuses search, ArrowUp/ArrowDown steps through mod rows when focused in the list, Esc closes inspector.
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -227,11 +467,20 @@ export function ModsTab({
         return;
       }
 
-      if (e.key === 'Escape' && mods.inspectorOpen && !dialogOpen) {
-        mods.setInspectorOpen(false);
-        e.stopPropagation();
+      if (e.key === 'Escape' && !dialogOpen) {
+        if (mods.inspectorOpen) {
+          mods.setInspectorOpen(false);
+          e.stopPropagation();
 
-        return;
+          return;
+        }
+
+        if (selectedSlotId && !typing) {
+          setSelectedSlotId(null);
+          e.stopPropagation();
+
+          return;
+        }
       }
 
       if (typing || visibleOrder.length === 0 || dialogOpen) return;
@@ -268,16 +517,21 @@ export function ModsTab({
     window.addEventListener('keydown', onKeyDown, true);
 
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [visibleOrder, mods, newModOpen, newGroupOpen]);
+  }, [visibleOrder, mods, newModOpen, newGroupOpen, selectedSlotId]);
 
   function startNewMod(prompt: string) {
     const clean = prompt.trim();
     if (!clean) return;
     const dir = view?.userDir ?? '~/.n8n-werk/mods';
+    const slotContext = newModSlot
+      ? ` Use the "${newModSlot.label}" slot (${newModSlot.apiBadge}).`
+      : '';
+
     setNewModOpen(false);
     setNewModPrompt('');
+    setNewModSlot(null);
     onAskLoop(
-      `Create a new n8n Werk mod in ${dir}/<mod-id>/ with a mod.json manifest and host.ts entrypoint, then tell me to refresh Settings → Mods. What I want it to do: ${clean}`,
+      `Create a new n8n Werk mod in ${dir}/<mod-id>/ with a mod.json manifest and host.ts entrypoint, then tell me to refresh Settings → Mods.${slotContext} What I want it to do: ${clean}`,
     );
   }
 
@@ -305,6 +559,7 @@ export function ModsTab({
     const selected = mods.inspectorOpen && mods.selectedId === mod.id;
     const dimmed = paused || (!mod.enabled && mod.status !== 'error');
     const RowIcon = modIcon(mod.icon);
+    const modSlots = occupancy.byMod.get(mod.id) ?? [];
 
     return (
       <ItemRow
@@ -344,7 +599,12 @@ export function ModsTab({
               </ItemDetail>
             </ItemText>
           </button>
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-3">
+            {modSlots.length > 0 && (
+              <span className="hidden type-caption text-muted-soft tabular-nums sm:inline">
+                {modSlots.length} {modSlots.length === 1 ? 'slot' : 'slots'}
+              </span>
+            )}
             {mod.status === 'error' && (
               <Button
                 size="sm"
@@ -385,6 +645,8 @@ export function ModsTab({
     );
   };
 
+  const activeSearchValue = section === 'installed' ? query : slotQuery;
+
   return (
     <>
       <SettingsHeader title="Mods" description={blurb}>
@@ -418,7 +680,7 @@ export function ModsTab({
             </DropdownMenuContent>
           </DropdownMenu>
 
-          <Button size="sm" onClick={() => setNewModOpen(true)}>
+          <Button size="sm" onClick={() => openNewModForSlot(selectedSlot)}>
             <PlusIcon className="size-3.5" />
             New mod
           </Button>
@@ -467,87 +729,110 @@ export function ModsTab({
         </div>
       )}
 
-      {allMods.length > 0 && (
-        <div className="mt-2 flex flex-wrap items-end justify-between gap-x-6 gap-y-2 border-b border-hairline-soft @[700px]/settings:flex-nowrap">
-          <div
-            role="tablist"
-            aria-label="Mod groups"
-            className="flex min-w-0 flex-nowrap items-center gap-5 overflow-x-auto"
+      {/* Interactive surface map at the top, mirroring Settings → Keyboard shortcuts */}
+      <div className="border-t border-hairline-soft pt-5">
+        <ModSlotMap
+          surface={surface}
+          onSurfaceChange={setSurface}
+          activeSlotId={activeSlotId}
+          selectedSlotId={selectedSlotId}
+          visibleSlotIds={visibleSlotIds}
+          occupancy={occupancy}
+          hint={
+            section === 'installed'
+              ? 'Click any slot to filter installed mods below, or switch to All slots & APIs.'
+              : 'Click any slot on the map or below to focus its surface and filter.'
+          }
+          onHoverSlot={setHoveredSlotId}
+          onSelectSlot={toggleSlot}
+          onClearSlot={() => setSelectedSlotId(null)}
+        />
+      </div>
+
+      {/* Section switcher: Installed | All slots & APIs + search */}
+      <Tabs
+        value={section}
+        onValueChange={v => setSection(v as 'installed' | 'slots')}
+        className="mt-5 gap-0"
+      >
+        <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2 border-b border-hairline-soft @[700px]/settings:flex-nowrap">
+          <TabsList
+            variant="line"
+            aria-label="Mods view"
+            className="-mb-px flex h-auto min-w-0 flex-nowrap items-center gap-5 p-0"
           >
-            {filterTabs.map((tab, idx) => {
-              const selected = effectiveTab === tab.id;
+            <TabsTrigger
+              value="installed"
+              className={cn(
+                'relative h-auto flex-none shrink-0 cursor-pointer gap-1.5 rounded-none border-0 border-b-2 bg-transparent px-0.5 pt-1 pb-2.5 type-small font-normal transition-colors duration-100 after:hidden focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring',
+                section === 'installed'
+                  ? 'border-ink font-medium text-ink data-active:text-ink'
+                  : 'border-transparent text-muted-ink hover:text-ink',
+              )}
+            >
+              <span>Installed</span>
+              <span className="type-caption text-muted-ink tabular-nums">
+                {selectedSlotId ? filtered.length : allMods.length}
+              </span>
+            </TabsTrigger>
 
-              return (
-                <button
-                  key={tab.id}
-                  ref={el => {
-                    tabRefs.current[idx] = el;
-                  }}
-                  type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  tabIndex={selected ? 0 : -1}
-                  onClick={() => setGroupFilter(tab.id)}
-                  onKeyDown={e => {
-                    let nextIdx: number | null = null;
-                    if (e.key === 'ArrowRight')
-                      nextIdx = (idx + 1) % filterTabs.length;
-                    else if (e.key === 'ArrowLeft')
-                      nextIdx =
-                        (idx - 1 + filterTabs.length) % filterTabs.length;
-                    else if (e.key === 'Home') nextIdx = 0;
-                    else if (e.key === 'End') nextIdx = filterTabs.length - 1;
-
-                    if (nextIdx !== null) {
-                      e.preventDefault();
-                      setGroupFilter(filterTabs[nextIdx]!.id);
-                      tabRefs.current[nextIdx]?.focus();
-                    }
-                  }}
-                  className={cn(
-                    'relative inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-(--radius-xs) pb-2.5 pt-1 type-small transition-colors duration-100 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring',
-                    selected
-                      ? 'font-medium text-ink after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-ink'
-                      : 'text-muted-ink hover:text-ink',
-                  )}
-                >
-                  <span>{tab.label}</span>
-                  {tab.badge !== undefined && (
-                    <span className="type-caption text-warning-ink tabular-nums">
-                      {tab.badge}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
+            <TabsTrigger
+              value="slots"
+              className={cn(
+                'relative h-auto flex-none shrink-0 cursor-pointer gap-1.5 rounded-none border-0 border-b-2 bg-transparent px-0.5 pt-1 pb-2.5 type-small font-normal transition-colors duration-100 after:hidden focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring',
+                section === 'slots'
+                  ? 'border-ink font-medium text-ink data-active:text-ink'
+                  : 'border-transparent text-muted-ink hover:text-ink',
+              )}
+            >
+              <span>All slots &amp; APIs</span>
+              <span className="type-caption text-muted-ink tabular-nums">
+                {MOD_SLOT_ENTRIES.length}
+              </span>
+            </TabsTrigger>
+          </TabsList>
 
           <div className="relative mb-1.5 w-full max-w-[220px] shrink-0">
             <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-ink" />
             <Input
               ref={searchRef}
-              value={query}
-              onChange={e => setQuery(e.target.value)}
+              value={activeSearchValue}
+              onChange={e =>
+                section === 'installed'
+                  ? setQuery(e.target.value)
+                  : setSlotQuery(e.target.value)
+              }
               onKeyDown={e => {
                 if (e.key === 'Escape') {
                   e.preventDefault();
                   e.stopPropagation();
 
-                  if (query) {
-                    setQuery('');
+                  if (activeSearchValue) {
+                    if (section === 'installed') setQuery('');
+                    else setSlotQuery('');
                   } else {
                     searchRef.current?.blur();
                   }
                 }
               }}
-              placeholder="Filter mods..."
-              aria-label="Filter mods"
+              placeholder={
+                section === 'installed'
+                  ? 'Filter mods...'
+                  : 'Filter slots & APIs...'
+              }
+              aria-label={
+                section === 'installed'
+                  ? 'Filter mods'
+                  : 'Filter slots and APIs'
+              }
               className="h-8 pr-7 pl-8"
             />
-            {query && (
+            {activeSearchValue && (
               <button
                 type="button"
-                onClick={() => setQuery('')}
+                onClick={() =>
+                  section === 'installed' ? setQuery('') : setSlotQuery('')
+                }
                 className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer rounded-(--radius-xs) p-0.5 text-muted-ink hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                 aria-label="Clear filter"
               >
@@ -556,111 +841,221 @@ export function ModsTab({
             )}
           </div>
         </div>
-      )}
 
-      {allMods.length === 0 && !mods.loading ? (
-        <SettingsSection
-          title="Installed"
-          hint="Your personal and workspace mods appear here."
-          hintTitle={view?.userDir}
-        >
-          <SettingsCard>
-            <div className="flex flex-col items-center py-8 text-center">
-              <p className="type-small font-medium text-ink">No mods yet</p>
-              <p className="mt-1 max-w-sm type-small text-muted-ink">
-                Ask n8n Werk to build a mod — like a Telegram bridge or a custom
-                notification — or drop a folder into your mods directory.
+        <TabsContent value="installed">
+          {/* Group / attention filter pills when applicable */}
+          {allMods.length > 0 && filterTabs.length > 1 && (
+            <div
+              role="tablist"
+              aria-label="Filter by group"
+              className="mt-3 flex flex-wrap items-center gap-1.5"
+            >
+              {filterTabs.map((tab, idx) => {
+                const selected = effectiveTab === tab.id;
+
+                return (
+                  <button
+                    key={tab.id}
+                    ref={el => {
+                      groupTabRefs.current[idx] = el;
+                    }}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    tabIndex={selected ? 0 : -1}
+                    onClick={() => setGroupFilter(tab.id)}
+                    onKeyDown={e => {
+                      let nextIdx: number | null = null;
+                      if (e.key === 'ArrowRight')
+                        nextIdx = (idx + 1) % filterTabs.length;
+                      else if (e.key === 'ArrowLeft')
+                        nextIdx =
+                          (idx - 1 + filterTabs.length) % filterTabs.length;
+                      else if (e.key === 'Home') nextIdx = 0;
+                      else if (e.key === 'End') nextIdx = filterTabs.length - 1;
+
+                      if (nextIdx !== null) {
+                        e.preventDefault();
+                        setGroupFilter(filterTabs[nextIdx]!.id);
+                        groupTabRefs.current[nextIdx]?.focus();
+                      }
+                    }}
+                    className={cn(
+                      'inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 type-caption transition-colors duration-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+                      selected
+                        ? 'border-hairline bg-surface font-medium text-ink'
+                        : 'border-transparent text-muted-ink hover:bg-floor-hover hover:text-ink',
+                    )}
+                  >
+                    <span>{tab.label}</span>
+                    {tab.badge !== undefined && (
+                      <span className="text-warning-ink tabular-nums">
+                        {tab.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {allMods.length === 0 && !mods.loading ? (
+            <SettingsSection
+              className="border-t-0"
+              title="Installed"
+              hint="Your personal and workspace mods appear here."
+              hintTitle={view?.userDir}
+            >
+              <SettingsCard>
+                <div className="flex flex-col items-center py-8 text-center">
+                  <p className="type-small font-medium text-ink">No mods yet</p>
+                  <p className="mt-1 max-w-sm type-small text-muted-ink">
+                    {selectedSlot
+                      ? `Build a mod for ${selectedSlot.label}, or drop a folder into your mods directory.`
+                      : 'Ask n8n Werk to build a mod — like a Telegram bridge or a custom notification — or drop a folder into your mods directory.'}
+                  </p>
+                  <div className="mt-4 flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      data-mods-new-button=""
+                      onClick={() => openNewModForSlot(selectedSlot)}
+                    >
+                      <PlusIcon className="size-3.5" />
+                      {selectedSlot
+                        ? `Build a mod for ${selectedSlot.label}`
+                        : 'Ask n8n Werk to build a mod'}
+                    </Button>
+                  </div>
+                </div>
+              </SettingsCard>
+            </SettingsSection>
+          ) : effectiveTab === '__attention__' ? (
+            filtered.length === 0 ? (
+              <div className="py-10 text-center type-small text-muted-ink">
+                No mods match that filter.
+              </div>
+            ) : (
+              <SettingsSection className="border-t-0" title="Needs attention">
+                <SettingsCard>{filtered.map(renderModRow)}</SettingsCard>
+              </SettingsSection>
+            )
+          ) : grouped.length === 0 ? (
+            <div className="mt-4 flex flex-col items-center justify-center gap-2.5 rounded-(--radius-card) border border-hairline bg-surface/30 py-8 text-center">
+              <p className="m-0 type-small text-muted-ink">
+                {selectedSlot && selectedSlotModIds?.size === 0
+                  ? `No active mods use ${selectedSlot.label} yet.`
+                  : 'No mods match that filter.'}
               </p>
-              <div className="mt-4 flex items-center gap-2">
+              {selectedSlot && selectedSlotModIds?.size === 0 && (
                 <Button
                   size="sm"
-                  data-mods-new-button=""
-                  onClick={() => setNewModOpen(true)}
+                  variant="outline"
+                  onClick={() => openNewModForSlot(selectedSlot)}
                 >
                   <PlusIcon className="size-3.5" />
-                  Ask n8n Werk to build a mod
+                  Build a mod for {selectedSlot.label}
                 </Button>
-              </div>
+              )}
             </div>
-          </SettingsCard>
-        </SettingsSection>
-      ) : effectiveTab === '__attention__' ? (
-        filtered.length === 0 ? (
-          <div className="py-10 text-center type-small text-muted-ink">
-            No mods match that filter.
-          </div>
-        ) : (
-          <SettingsSection className="border-t-0" title="Needs attention">
-            <SettingsCard>{filtered.map(renderModRow)}</SettingsCard>
-          </SettingsSection>
-        )
-      ) : grouped.length === 0 ? (
-        <div className="py-10 text-center type-small text-muted-ink">
-          No mods match that filter.
-        </div>
-      ) : (
-        grouped.map(({group, items, allInGroup}, index) => {
-          const anyEnabled = allInGroup.some(m => m.enabled);
-          // One mod has its own switch; the group's is only worth showing for several.
-          const canToggle =
-            !paused && allInGroup.filter(m => m.approved).length > 1;
+          ) : (
+            grouped.map(({group, items, allInGroup}, index) => {
+              const anyEnabled = allInGroup.some(m => m.enabled);
+              // One mod has its own switch; the group's is only worth showing for several.
+              const canToggle =
+                !paused && allInGroup.filter(m => m.approved).length > 1;
 
-          return (
-            <SettingsSection
-              key={group.id}
-              className={index === 0 ? 'border-t-0' : undefined}
-              title={group.name}
-              hint={
-                canToggle && (
-                  <button
-                    type="button"
-                    aria-label={`${anyEnabled ? 'Turn off' : 'Turn on'} all mods in ${group.name}`}
-                    onClick={() =>
-                      void mods.setGroupEnabled(group.id, !anyEnabled)
-                    }
-                    className="cursor-pointer rounded-(--radius-xs) text-muted-ink underline-offset-2 transition-colors hover:text-ink hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-                  >
-                    {anyEnabled ? 'Turn all off' : 'Turn all on'}
-                  </button>
-                )
-              }
-            >
-              <SettingsCard>{items.map(renderModRow)}</SettingsCard>
+              return (
+                <SettingsSection
+                  key={group.id}
+                  className={index === 0 ? 'border-t-0' : undefined}
+                  title={group.name}
+                  hint={
+                    canToggle && (
+                      <button
+                        type="button"
+                        aria-label={`${anyEnabled ? 'Turn off' : 'Turn on'} all mods in ${group.name}`}
+                        onClick={() =>
+                          void mods.setGroupEnabled(group.id, !anyEnabled)
+                        }
+                        className="cursor-pointer rounded-(--radius-xs) text-muted-ink underline-offset-2 transition-colors hover:text-ink hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                      >
+                        {anyEnabled ? 'Turn all off' : 'Turn all on'}
+                      </button>
+                    )
+                  }
+                >
+                  <SettingsCard>{items.map(renderModRow)}</SettingsCard>
+                </SettingsSection>
+              );
+            })
+          )}
+
+          {allMods.length > 0 && (
+            <SettingsSection title="Safety">
+              <SettingsCard>
+                <SettingsRow
+                  title="Pause all mods"
+                  description="Your individual switches stay as they are."
+                >
+                  <Switch
+                    checked={paused}
+                    onCheckedChange={(v: boolean) => void mods.setPaused(v)}
+                    aria-label="Pause all mods"
+                  />
+                </SettingsRow>
+              </SettingsCard>
             </SettingsSection>
-          );
-        })
-      )}
-
-      {allMods.length > 0 && (
-        <SettingsSection title="Safety">
-          <SettingsCard>
-            <SettingsRow
-              title="Pause all mods"
-              description="Your individual switches stay as they are."
-            >
-              <Switch
-                checked={paused}
-                onCheckedChange={(v: boolean) => void mods.setPaused(v)}
-                aria-label="Pause all mods"
-              />
-            </SettingsRow>
-          </SettingsCard>
-        </SettingsSection>
-      )}
+          )}
+        </TabsContent>
+        <TabsContent value="slots">
+          <ModSlotsCatalogList
+            slotCategory={slotCategory}
+            onSelectCategory={cat => {
+              setSlotCategory(cat);
+              setSelectedSlotId(null);
+              if (cat === 'runtime') setSurface('runtime');
+            }}
+            groupedSlots={groupedSlots}
+            selectedSlotId={selectedSlotId}
+            onHoverSlot={setHoveredSlotId}
+            onToggleSlot={toggleSlot}
+            onAddMod={openNewModForSlot}
+            onResetFilters={() => {
+              setSlotCategory('all');
+              setSlotQuery('');
+              setSelectedSlotId(null);
+            }}
+          />
+        </TabsContent>
+      </Tabs>
 
       <Dialog
         open={newModOpen}
         onOpenChange={open => {
           setNewModOpen(open);
-          if (!open) setNewModPrompt('');
+
+          if (!open) {
+            setNewModPrompt('');
+            setNewModSlot(null);
+          }
         }}
       >
-        <DialogContent className="sm:max-w-[500px] gap-4">
+        <DialogContent className="gap-4 sm:max-w-[500px]">
           <DialogHeader>
-            <DialogTitle>Ask n8n Werk to build a mod</DialogTitle>
+            <DialogTitle>
+              {newModSlot
+                ? `Build a mod for ${newModSlot.label}`
+                : 'Ask n8n Werk to build a mod'}
+            </DialogTitle>
             <DialogDescription>
-              Describe what you want n8n Werk to automate or connect. n8n Werk
-              will create the mod folder for you.
+              {newModSlot ? (
+                <>
+                  Describe what you want this mod to do. n8n Werk will scaffold
+                  it and wire up <code>{newModSlot.apiBadge}</code>.
+                </>
+              ) : (
+                'Describe what you want n8n Werk to automate or connect. n8n Werk will create the mod folder for you.'
+              )}
             </DialogDescription>
           </DialogHeader>
 
@@ -687,18 +1082,20 @@ export function ModsTab({
                 className="resize-none rounded-(--radius-control) bg-surface type-small"
               />
             </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {STARTER_IDEAS.map(idea => (
-                <button
-                  key={idea.title}
-                  type="button"
-                  onClick={() => setNewModPrompt(idea.prompt)}
-                  className="cursor-pointer rounded-full border border-hairline-soft bg-surface-soft px-2.5 py-0.5 type-caption text-muted-ink transition-colors hover:border-hairline hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-                >
-                  {idea.title}
-                </button>
-              ))}
-            </div>
+            {!newModSlot && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {STARTER_IDEAS.map(idea => (
+                  <button
+                    key={idea.title}
+                    type="button"
+                    onClick={() => setNewModPrompt(idea.prompt)}
+                    className="cursor-pointer rounded-full border border-hairline-soft bg-surface-soft px-2.5 py-0.5 type-caption text-muted-ink transition-colors hover:border-hairline hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                  >
+                    {idea.title}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           <DialogFooter>
@@ -707,6 +1104,7 @@ export function ModsTab({
               size="sm"
               onClick={() => {
                 setNewModPrompt('');
+                setNewModSlot(null);
                 setNewModOpen(false);
               }}
             >
@@ -735,7 +1133,7 @@ export function ModsTab({
           }
         }}
       >
-        <DialogContent className="sm:max-w-[420px] gap-4">
+        <DialogContent className="gap-4 sm:max-w-[420px]">
           <DialogHeader>
             <DialogTitle>New mod group</DialogTitle>
             <DialogDescription>

@@ -78,6 +78,7 @@ export class WorkspaceFile implements DataBackend {
         draftWorktreeId: s.draftWorktreeId,
       }),
       ...(s.draftPlacement !== undefined && {draftPlacement: s.draftPlacement}),
+      ...(s.draftGroupId && {draftGroupId: s.draftGroupId}),
       ...(s.draftParentId !== undefined && {draftParentId: s.draftParentId}),
       ...(s.overview !== undefined && {overview: s.overview}),
       ...(s.board !== undefined && {board: s.board}),
@@ -104,6 +105,7 @@ export class WorkspaceFile implements DataBackend {
       delete s.draftWorktreeId;
       delete s.draftPlacement;
       delete s.draftParentId;
+      delete s.draftGroupId;
       delete s.overview;
       delete s.board;
       Object.assign(s, rest);

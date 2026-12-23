@@ -9,6 +9,7 @@ import type {
 } from '@n8n-werk/protocol/host-api/types';
 import {
   ArrowLeft,
+  Copy,
   GitBranch,
   MessageSquare,
   Network,
@@ -19,7 +20,7 @@ import {
   Pencil,
   Trash2,
 } from 'lucide-react';
-import {useState} from 'react';
+import {useCallback, useLayoutEffect, useMemo, useRef, useState} from 'react';
 
 import {Page, PageHeader, PageTitle, PageDescription} from '@/components/page';
 import {Button} from '@/components/ui/button';
@@ -42,7 +43,13 @@ import {Input} from '@/components/ui/input';
 import {Tabs, TabsList, TabsTrigger, TabsContent} from '@/components/ui/tabs';
 import {Textarea} from '@/components/ui/textarea';
 import {requestNewWorktree} from '@/features/sidebar/new-worktree-request';
-import {groupPlaces, sidebarThreads} from '@/features/sidebar/project-places';
+import {
+  groupPlaces,
+  homePlacement,
+  isPlainProject,
+  placesSignature,
+  sidebarThreads,
+} from '@/features/sidebar/project-places';
 import type {TodosState} from '@/features/todos';
 import {host} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
@@ -51,8 +58,10 @@ import {cn} from '@/lib/utils';
 
 import {CatchUp} from './catch-up';
 import {DeleteProject} from './delete-project';
+import {ProjectMemory} from './discover-memory';
 import {ProjectPRs} from './project-prs';
 import {ProjectTasks} from './project-tasks';
+import {startPlainTask} from './start-plain-task';
 import {
   assignWorktree,
   defaultGroup,
@@ -75,7 +84,11 @@ export function GroupPage(props: Props): React.ReactNode {
   const group = useWorkspaceGroup(props.project);
 
   return (
-    <Details key={props.project.id + ':' + group.id} {...props} group={group} />
+    <Details
+      key={JSON.stringify([props.project.id, group.id])}
+      {...props}
+      group={group}
+    />
   );
 }
 
@@ -87,6 +100,72 @@ const section =
 
 function failed(err: unknown) {
   showNotice({tone: 'error', title: ipcErrorMessage(err)});
+}
+
+// A saved folder (or cached sidebar status) can predate git init. Only a live
+// answer for this checkout can enable a direct start.
+function useProjectMode(
+  project: Project,
+  workspace: Workspace,
+  signature: string,
+) {
+  const candidate = isPlainProject(null, project);
+  const home = homePlacement(workspace);
+  const sources = JSON.stringify(project.sources);
+
+  // A new checkout needs a fresh answer, even when switching back to one
+  // we saw before. Keep the rest of the page (including drafts) mounted.
+  const checkout = useMemo(
+    () => ({candidate, home, sources}),
+    [candidate, home, sources],
+  );
+
+  const [result, setResult] = useState<{
+    checkout: typeof checkout;
+    plain: boolean | null;
+  }>();
+
+  const latest = useRef({seq: 0});
+  const read = useCallback(async () => {
+    if (!checkout.candidate) return false;
+    const seq = ++latest.current.seq;
+
+    const status = await host
+      .getWorktreeStatus(project.id, checkout.home)
+      .catch(error => {
+        if (seq === latest.current.seq) failed(error);
+
+        return null;
+      });
+
+    if (seq !== latest.current.seq) return null;
+    const direct = status ? !status.git : null;
+    setResult({checkout, plain: direct});
+
+    return direct;
+  }, [checkout, project.id]);
+
+  useLayoutEffect(() => {
+    if (!candidate) return;
+    const requests = latest.current;
+
+    const refresh = () => {
+      setResult(prev => (prev?.plain ? undefined : prev));
+      void read();
+    };
+
+    void read();
+    window.addEventListener('focus', refresh);
+
+    return () => {
+      requests.seq++;
+      window.removeEventListener('focus', refresh);
+    };
+  }, [candidate, read, signature]);
+
+  const plain = result?.checkout === checkout ? result.plain : null;
+
+  return {plain: candidate ? plain : false, read};
 }
 
 function Details({
@@ -120,17 +199,15 @@ function Details({
     allFor.seq === groupPage?.seq &&
     allFor.groupId === group.id;
 
+  const ownThreads = sidebarThreads(workspace.threads, project.id);
   const {visibleWorktrees: trees, visibleThreads: threads} = groupPlaces(
     project,
-    sidebarThreads(workspace.threads, project.id),
+    ownThreads,
     group,
   );
 
   const close = () => openGroupPage(project.id);
-  const groups = [
-    project.groups?.find(g => g.id === 'default') ?? defaultGroup,
-    ...(project.groups ?? []).filter(g => g.id !== 'default'),
-  ];
+  const groups = (project.groups ?? []).filter(g => g.id !== 'default');
 
   function go(id: string) {
     setAllFor(null);
@@ -191,6 +268,41 @@ function Details({
   );
 
   const linearView = useProjectLinear(project, group, workspace.threads);
+  const {plain, read} = useProjectMode(
+    project,
+    workspace,
+    placesSignature(project, ownThreads),
+  );
+
+  const git = plain === false;
+  // "No project" has no memory of its own, and a workspace with memory off keeps none.
+  const hasMemory = group.id !== 'default' && !project.memoryOff;
+  // The section shown; what opened the page may ask for one, e.g. a thread's line about what it remembered.
+  const [tab, setTab] = useState(
+    groupPage?.tab ?? (group.id === 'default' ? 'Resources' : 'Overview'),
+  );
+
+  const [tabSeq, setTabSeq] = useState(groupPage?.seq);
+
+  if (groupPage?.seq !== tabSeq) {
+    setTabSeq(groupPage?.seq);
+    if (groupPage?.tab) setTab(groupPage.tab);
+  }
+
+  const activeTab =
+    (tab === 'Memory' && !hasMemory) || (tab === 'Worktrees' && !git)
+      ? group.id === 'default'
+        ? 'Resources'
+        : 'Overview'
+      : tab;
+
+  async function startWork(task: LinearIssue | TodoItem) {
+    const direct = await read();
+    if (direct === null) return;
+    if (direct) void startPlainTask(project.id, group.id, task).catch(failed);
+    else setIssue(task);
+  }
+
   const tasks = (compact: boolean) => (
     <ProjectTasks
       todos={todos}
@@ -205,7 +317,7 @@ function Details({
           ),
         )
       }
-      onStart={setIssue}
+      onStart={plain === null ? undefined : startWork}
     />
   );
 
@@ -215,7 +327,7 @@ function Details({
         {all ? (
           <Button size="sm" variant="ghost" onClick={() => setAllFor(null)}>
             <ArrowLeft />
-            Back to {group.name}
+            Back to {group.id === 'default' ? defaultGroup.name : group.name}
           </Button>
         ) : (
           <Button
@@ -263,6 +375,13 @@ function Details({
                   <Pencil size={14} />
                   Edit project
                 </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() =>
+                    void navigator.clipboard.writeText(group.id).catch(failed)
+                  }
+                >
+                  <Copy size={14} /> Copy project ID
+                </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   variant="destructive"
@@ -303,7 +422,7 @@ function Details({
         <>
           <PageHeader>
             <PageTitle className="min-w-0 wrap-anywhere">
-              {group.name}
+              {group.id === 'default' ? defaultGroup.name : group.name}
             </PageTitle>
             {group.description && (
               <PageDescription className="whitespace-pre-wrap break-words text-muted-ink">
@@ -311,19 +430,28 @@ function Details({
               </PageDescription>
             )}
           </PageHeader>
-          <Tabs defaultValue="Overview" className="gap-6">
+          <Tabs
+            value={activeTab}
+            onValueChange={value => setTab(String(value))}
+            className="gap-6"
+          >
             <TabsList
               variant="line"
               className="h-auto max-w-full overflow-x-auto pb-1.5"
               aria-label="Project sections"
             >
-              {['Overview', 'Tasks', 'Worktrees', 'Threads', 'Resources'].map(
-                tab => (
-                  <TabsTrigger value={tab} key={tab}>
-                    {tab}
-                  </TabsTrigger>
-                ),
-              )}
+              {[
+                'Overview',
+                'Tasks',
+                ...(git ? ['Worktrees'] : []),
+                'Threads',
+                ...(hasMemory ? ['Memory'] : []),
+                'Resources',
+              ].map(tab => (
+                <TabsTrigger value={tab} key={tab}>
+                  {tab}
+                </TabsTrigger>
+              ))}
             </TabsList>
             <TabsContent value="Overview" keepMounted className="space-y-5">
               <CatchUp
@@ -332,9 +460,10 @@ function Details({
                 threads={threads}
                 trees={trees}
               />
-              <ProjectPRs project={project} workspace={workspace} />
+              {git && <ProjectPRs project={project} workspace={workspace} />}
               <ProjectTickets
-                onStart={setIssue}
+                plain={!git}
+                onStart={plain === null ? undefined : startWork}
                 view={linearView}
                 key={JSON.stringify([
                   group.issueIds,
@@ -349,10 +478,30 @@ function Details({
               {tasks(true)}
             </TabsContent>
             <TabsContent value="Tasks">{tasks(false)}</TabsContent>
-            <TabsContent value="Worktrees">{worktrees}</TabsContent>
+            {git && <TabsContent value="Worktrees">{worktrees}</TabsContent>}
             <TabsContent value="Threads">
               <ThreadRows threads={threads} />
             </TabsContent>
+            {hasMemory && (
+              <TabsContent value="Memory" className="flex flex-col gap-4">
+                <ProjectMemory
+                  project={project}
+                  group={group}
+                  projects={workspace.projects}
+                  threads={workspace.threads}
+                  // Discovery reads the Orchestrator conversation too, which the thread list leaves out.
+                  threadCount={
+                    threads.length +
+                    workspace.threads.filter(
+                      t =>
+                        t.projectId === project.id &&
+                        t.orchestratorGroupId === group.id &&
+                        !t.archivedAt,
+                    ).length
+                  }
+                />
+              </TabsContent>
+            )}
             <TabsContent value="Resources" className="space-y-3">
               <label htmlFor="group-notes">Project notes</label>
               <Textarea
@@ -397,7 +546,7 @@ function Details({
         <ProjectForm
           editing={action === 'edit' ? group : undefined}
           project={project}
-          groups={groups}
+          groups={[defaultGroup, ...groups]}
           onClose={() => {
             if (create) close();
             else setAction(undefined);
@@ -433,7 +582,7 @@ function Details({
                       .catch(failed)
                   }
                 >
-                  Move to Default project
+                  Remove from project
                 </Button>
               )}
               <Button
@@ -447,7 +596,7 @@ function Details({
           </DialogContent>
         </Dialog>
       )}
-      {issue && (
+      {git && issue && (
         <StartWork
           project={project}
           group={group}
@@ -542,7 +691,7 @@ function ProjectForm({
             void save();
           }}
         >
-          <label htmlFor="group-name" className="space-y-2">
+          <label htmlFor="group-name" className="flex flex-col gap-2">
             Project name
             <Input
               id="group-name"
@@ -557,7 +706,7 @@ function ProjectForm({
           {duplicate && (
             <p className="text-danger">This project name is already in use.</p>
           )}
-          <label htmlFor="group-description" className="space-y-2">
+          <label htmlFor="group-description" className="flex flex-col gap-2">
             Description (optional)
             <Textarea
               id="group-description"

@@ -1,17 +1,32 @@
 import assert from 'node:assert/strict';
-import {mkdtemp, mkdir, rm, symlink, writeFile, unlink} from 'node:fs/promises';
+import {
+  mkdtemp,
+  mkdir,
+  readdir,
+  rm,
+  symlink,
+  writeFile,
+  unlink,
+} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test, type TestContext} from 'node:test';
 
 import {
   CodeGuideInput,
+  GuideDiagram,
   MAX_GUIDE_FILE_BYTES,
   SHOW_CODE_GUIDE,
 } from '@n8n-werk/protocol/host-api/code-guide';
+import {previewKey} from '@n8n-werk/protocol/host-api/preview';
 import {LocalSandbox} from '@n8n-werk/sandbox';
 
-import {codeGuideTools, readCodeGuide} from '../src/canvas/code-guide.ts';
+import {
+  codeGuideTools,
+  diagramPage,
+  readCodeGuide,
+} from '../src/canvas/code-guide.ts';
+import {readPreviewFileBytes} from '../src/canvas/preview-cas.ts';
 import {connectInMemory, createHost} from '../src/index.ts';
 import {artifactsIn} from '../src/threads/artifacts.ts';
 import {testEnv} from './host-env.ts';
@@ -99,6 +114,146 @@ test('a guide saves full files once and keeps the original evidence after edits 
   assert.equal(guide.question, input.question);
   await unlink(join(root, 'entry.ts'));
   assert.deepEqual(await readCodeGuide(threadDir, 'call_1'), guide);
+});
+
+const boxes = {
+  type: 'diagram' as const,
+  direction: 'lr' as const,
+  groups: [{label: 'Host', nodes: ['tool']}],
+  nodes: [
+    {id: 'agent', label: 'Agent', kind: 'start' as const},
+    {
+      id: 'tool',
+      label: 'Tool',
+      path: 'entry.ts',
+      note: 'Saves </script> safely',
+    },
+  ],
+  edges: [{from: 'agent', to: 'tool', label: 'calls'}],
+  steps: [{text: 'The agent calls the tool.', edges: [['agent', 'tool']]}],
+};
+
+test('a step diagram must only use the nodes or actors it declares', () => {
+  assert.equal(GuideDiagram.safeParse(boxes).success, true);
+  assert.equal(
+    GuideDiagram.safeParse({
+      type: 'sequence',
+      actors: ['UI', 'Host'],
+      messages: [{from: 'UI', to: 'Host', label: 'show_code_guide'}],
+    }).success,
+    true,
+  );
+
+  for (const bad of [
+    {...boxes, edges: [{from: 'agent', to: 'missing'}]},
+    {...boxes, groups: [{label: 'Host', nodes: ['missing']}]},
+    {...boxes, steps: [{text: 'x', nodes: ['missing']}]},
+    {...boxes, nodes: [...boxes.nodes, {id: 'tool', label: 'Again'}]},
+    {...boxes, nodes: []},
+    {
+      type: 'sequence',
+      actors: ['UI', 'Host'],
+      messages: [{from: 'UI', to: 'DB', label: 'x'}],
+    },
+    {
+      type: 'sequence',
+      actors: ['UI', 'UI'],
+      messages: [{from: 'UI', to: 'UI', label: 'x'}],
+    },
+    {type: 'mermaid', code: 'graph TD'},
+  ]) {
+    const parsed = GuideDiagram.safeParse(bad);
+    assert.equal(parsed.success, false, JSON.stringify(bad));
+  }
+
+  const unknown = GuideDiagram.safeParse({
+    ...boxes,
+    edges: [{from: 'agent', to: 'missing'}],
+  });
+
+  assert.match(unknown.error?.issues[0]?.message ?? '', /node "missing"/);
+});
+
+test('a step diagram is saved in the snapshot and as a kit page for that step only', async t => {
+  const {threadDir, run} = await setup(t);
+  const result = await run({
+    ...input,
+    references: [
+      reference(),
+      {...reference('entry.ts', 2, 2), title: 'Run it', diagram: boxes},
+    ],
+  });
+
+  assert.equal(result.ok, true, result.output);
+  const guide = await readCodeGuide(threadDir, 'call_1');
+  assert.equal(guide.references[0]!.diagram, undefined);
+  assert.deepEqual(guide.references[1]!.diagram, boxes);
+
+  const dir = join(threadDir, 'previews', previewKey('call_1'));
+  assert.equal(await readPreviewFileBytes(dir, 'step-1.html'), null);
+  const page = (await readPreviewFileBytes(dir, 'step-2.html'))!.toString();
+  assert.match(page, /window\.canvas|canvas = /);
+  assert.match(page, /canvas\.diagram\('#step-diagram', \{"direction":"lr"/);
+  // The note's text can't end the page's script early.
+  assert.doesNotMatch(page, /Saves <\/script>/);
+  assert.match(page, /Saves \\u003c\/script>/);
+});
+
+test('diagramPage escapes HTML tags in step captions', () => {
+  const page = diagramPage('Caption escaping', {
+    type: 'diagram',
+    nodes: [{id: 'a', label: 'A'}],
+    steps: [{text: 'Renders <UserCard> & <Badge>', nodes: ['a']}],
+  });
+
+  assert.match(page, /Renders &lt;UserCard&gt; &amp; &lt;Badge&gt;/);
+  assert.doesNotMatch(page, /<UserCard>/);
+});
+
+test('a duplicate call with different diagrams leaves existing previews intact', async t => {
+  const {threadDir, run} = await setup(t);
+  const firstDiagram: GuideDiagram = {
+    type: 'diagram',
+    nodes: [{id: 'a', label: 'Original Node'}],
+  };
+
+  const secondDiagram: GuideDiagram = {
+    type: 'diagram',
+    nodes: [{id: 'b', label: 'Replacement Node'}],
+  };
+
+  assert.equal(
+    (
+      await run({
+        ...input,
+        references: [{...reference(), diagram: firstDiagram}],
+      })
+    ).ok,
+    true,
+  );
+
+  assert.equal(
+    (
+      await run({
+        ...input,
+        references: [{...reference(), diagram: secondDiagram}],
+      })
+    ).ok,
+    false,
+  );
+
+  const dir = join(threadDir, 'previews', previewKey('call_1'));
+  const previewBytes = await readPreviewFileBytes(dir, 'step-1.html');
+  assert.ok(previewBytes);
+  const previewHtml = previewBytes.toString();
+  assert.match(previewHtml, /Original Node/);
+  assert.doesNotMatch(previewHtml, /Replacement Node/);
+});
+
+test('a guide without diagrams writes no preview folder', async t => {
+  const {threadDir, run} = await setup(t);
+  assert.equal((await run()).ok, true);
+  await assert.rejects(readdir(join(threadDir, 'previews')), /ENOENT/);
 });
 
 test('new versions capture new contents without overwriting an earlier call', async t => {

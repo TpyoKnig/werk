@@ -1205,6 +1205,7 @@ export function threadProjectHost(
           });
 
           if (sourcesChanged) {
+            void ctx.mcp?.closeProject?.(target.id);
             ctx.threads.invalidateAll?.(target.id);
             void refreshRepoIdentities(store, target.id).catch(err =>
               console.error('Repo identity refresh failed:', err),

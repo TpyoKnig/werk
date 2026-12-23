@@ -1,5 +1,5 @@
-import type {TelemetrySuperProperties} from './events.ts';
-import {scrubProperties} from './scrub.ts';
+import {isUnlinkedEvent, type TelemetrySuperProperties} from './events.ts';
+import {scrubProperties, unlinkProperties} from './scrub.ts';
 import type {TelemetryAdapter} from './types.ts';
 
 export type BrowserClient = Pick<
@@ -36,9 +36,12 @@ const POSTHOG_REQUIRED_PROPERTIES = [
 
 /** Scrubs a posthog-js event's properties, keeping the ones posthog-js needs for ingestion. */
 function scrubBrowserEventProperties(
+  event: string,
   properties: Record<string, unknown>,
 ): Record<string, unknown> {
-  const clean = scrubProperties(properties);
+  const scrubbed = scrubProperties(properties);
+  // posthog-js adds the registered install ID, its device and session IDs and the URL to every event.
+  const clean = isUnlinkedEvent(event) ? unlinkProperties(scrubbed) : scrubbed;
 
   for (const key of POSTHOG_REQUIRED_PROPERTIES) {
     if (properties[key] !== undefined) clean[key] = properties[key];
@@ -90,7 +93,7 @@ export function createPostHogBrowserAdapter(
         if (!enabled || !event) return null;
 
         const cleanProps = event.properties
-          ? scrubBrowserEventProperties(event.properties)
+          ? scrubBrowserEventProperties(event.event, event.properties)
           : {};
 
         const ingestionToken =

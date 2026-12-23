@@ -9,7 +9,7 @@ import {
   writeQuickReply,
 } from '@n8n-werk/core';
 import type {ApprovalPolicy} from '@n8n-werk/protocol';
-import {stripHandoff} from '@n8n-werk/protocol/host-api/bots';
+import {type BotInput, stripHandoff} from '@n8n-werk/protocol/host-api/bots';
 
 import type {AppContext} from '../app-context';
 import {smallModel} from '../bots/bot-gate';
@@ -33,6 +33,40 @@ function placeSources(own: string, folders: readonly string[] = []) {
   }));
 }
 
+/** The settings editor and an approved chat proposal go through the same live schema check. */
+export async function saveBot(
+  ctx: Pick<AppContext, 'bots' | 'botEvents'>,
+  id: string | null,
+  input: BotInput,
+) {
+  const old = id ? ctx.bots.all().find(b => b.id === id) : undefined;
+
+  for (const t of input.triggers ?? []) {
+    if (!t.enabled || t.when.source !== 'mcp') continue;
+    const had = old?.triggers?.find(x => x.id === t.id);
+    if (
+      had?.enabled &&
+      isDeepStrictEqual(had.when, t.when) &&
+      had.prompt === t.prompt &&
+      had.gather === t.gather
+    )
+      continue;
+    if (!ctx.botEvents || !input.mcpServers.includes(t.when.name))
+      throw new Error('Give the bot access to the connected app first.');
+    await ctx.botEvents.validate(t.when);
+    if (
+      id &&
+      !isDeepStrictEqual(
+        old,
+        ctx.bots.all().find(b => b.id === id),
+      )
+    )
+      throw new Error('Bot settings changed. Try again.');
+  }
+
+  return ctx.bots.save(id, input);
+}
+
 /** Reconciles a bot's project sources with its folders and own scratch dir, preserving existing source ids. */
 function syncBotProjectSources(
   store: AppContext['store'],
@@ -40,7 +74,7 @@ function syncBotProjectSources(
   bot: Pick<StoredBot, 'id' | 'name' | 'projectId' | 'folders' | 'icon'>,
 ) {
   const project = store.project(bot.projectId);
-  if (!project) return;
+  if (!project) return false;
 
   const own = botFolder(env.dataDir, bot.id);
   mkdirSync(own, {recursive: true});
@@ -57,7 +91,7 @@ function syncBotProjectSources(
     folderSources.find(s => s.name === bot.id && s.path)?.id ??
     folderSources.find(s => s.name === bot.id)?.id;
 
-  store.updateProject(bot.projectId, {
+  return store.updateProject(bot.projectId, {
     name: bot.name,
     // The folders it works in, then its own; a folder it already had keeps its id.
     sources: placeSources(own, env.cloudOnly ? [] : bot.folders).map(s => {
@@ -102,11 +136,14 @@ export async function composeBots(ctx: AppContext): Promise<Bots> {
       mkdirSync(folder, {recursive: true});
       // On cloud-only hosts a bot never mounts arbitrary server folders, only its own scratch folder.
       const folders = env.cloudOnly ? [] : input.folders;
-      const project = store.createProject({
-        name,
-        sources: placeSources(folder, folders),
-        ...(input.icon && {icon: input.icon}),
-      });
+      const project = store.createProject(
+        {
+          name,
+          sources: placeSources(folder, folders),
+          ...(input.icon && {icon: input.icon}),
+        },
+        {botId: id},
+      );
 
       // Bots answer quick questions, so they start on the subagent model when there is one, not the big default.
       const model =
@@ -124,6 +161,7 @@ export async function composeBots(ctx: AppContext): Promise<Bots> {
           ...threadOwnSettings(settings, model?.id),
           policy: input.policy,
           mcpServers: input.mcpServers,
+          source: 'bot',
         },
       );
 
@@ -138,7 +176,8 @@ export async function composeBots(ctx: AppContext): Promise<Bots> {
       };
     },
     syncPlace: (bot, previous) => {
-      syncBotProjectSources(store, env, bot);
+      const sourcesChanged = syncBotProjectSources(store, env, bot);
+      if (sourcesChanged) void ctx.mcp?.closeProject?.(bot.projectId);
 
       const thread = store.thread(bot.threadId);
       const policyChanged = Boolean(
@@ -204,6 +243,7 @@ export async function composeBots(ctx: AppContext): Promise<Bots> {
         ctx.threads.liveSession(bot.threadId)?.cancel();
 
       if (store.project(bot.projectId)) {
+        void ctx.mcp?.closeProject?.(bot.projectId);
         for (const threadId of store.deleteProject(bot.projectId))
           ctx.threads.discard(threadId);
       }
@@ -289,6 +329,7 @@ export async function composeBots(ctx: AppContext): Promise<Bots> {
       for (const threadId of threadIds) ctx.threads.invalidate(threadId);
     },
     changed: () => {
+      ctx.botEvents?.sync();
       ctx.events.push('botsChanged', null);
       void ctx.commitWatch?.refresh();
     },
@@ -307,6 +348,17 @@ export async function composeBots(ctx: AppContext): Promise<Bots> {
         : null;
     },
   });
+
+  // Backfill botId on existing bot projects so clients never mistake them for user workspaces before bots load.
+  const allBots = bots.all();
+
+  if (allBots.some(b => store.project(b.projectId)?.botId !== b.id)) {
+    store.file.batch(() => {
+      for (const bot of allBots) {
+        store.setProjectBotId(bot.projectId, bot.id);
+      }
+    });
+  }
 
   // Self-heal any bot project that accumulated duplicate folder sources or lacks a local binding for its own folder.
   if (!env.cloudOnly) {

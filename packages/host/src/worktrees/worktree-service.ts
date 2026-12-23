@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {existsSync} from 'node:fs';
 import {basename} from 'node:path';
 
+import {cleanBranchSlug} from '@n8n-werk/core';
 import type {
   BranchChoice,
   BranchPr,
@@ -403,7 +404,6 @@ function synced(
   );
 }
 
-/** A branch name from the first words of a message, e.g. `fix-the-login-redirect`; null when nothing usable is left. */
 /** Each worktree's pull request by id, leaving out those whose lookup couldn't tell, so readers keep what they had. */
 function told(
   worktrees: readonly StoredWorktree[],
@@ -416,22 +416,35 @@ function told(
   );
 }
 
-function branchFromMessage(text: string): string | null {
-  const words = text
-    .toLowerCase()
-    .replace(/[^a-z0-9\s-]/g, ' ')
-    .split(/[\s-]+/)
-    .filter(Boolean);
+/** Picks `werk/<slug>` when free locally and on `origin`, else appends `-2`…`-9` or a short id suffix; falls back to `werk/<id>`. */
+async function pickBranch(
+  roots: readonly string[],
+  g: Git,
+  slug: string | null,
+  id: string,
+): Promise<string> {
+  if (!slug) return `werk/${id.slice(0, 8)}`;
 
-  let name = '';
+  const taken = async (branch: string) =>
+    (
+      await Promise.all(
+        roots.map(
+          async r =>
+            (await g.branchExists(r, branch)) ||
+            (await g.remoteBranchExists(r, `origin/${branch}`)),
+        ),
+      )
+    ).some(Boolean);
 
-  for (const w of words) {
-    const next = name ? `${name}-${w}` : w;
-    if (next.length > 40) break;
-    name = next;
+  const base = `werk/${slug}`;
+  if (!(await taken(base))) return base;
+
+  for (let n = 2; n <= 9; n++) {
+    const numbered = `${base}-${n}`;
+    if (!(await taken(numbered))) return numbered;
   }
 
-  return name || null;
+  return `${base}-${id.slice(0, 4)}`;
 }
 
 /**
@@ -530,6 +543,7 @@ export function worktreeService(ctx: AppContext) {
       }
     }
 
+    await ctx.mcp?.closeWorktree?.(projectId, worktreeId);
     store.removeWorktree(projectId, worktreeId);
 
     if (
@@ -1070,14 +1084,18 @@ export function worktreeService(ctx: AppContext) {
 
         const on = repos[0]?.branch ?? branch;
         const name = input.name && input.name !== on ? input.name : undefined;
-        store.addWorktree(projectId, {
-          id,
-          ...(name && {name}),
-          createdAt: Date.now(),
-          repos,
-          ...(placement === 'cloud' && {placement: 'cloud' as const}),
-          ...(input.adopt && {adopted: true}),
-        });
+        store.addWorktree(
+          projectId,
+          {
+            id,
+            ...(name && {name}),
+            createdAt: Date.now(),
+            repos,
+            ...(placement === 'cloud' && {placement: 'cloud' as const}),
+            ...(input.adopt && {adopted: true}),
+          },
+          input.adopt ? 'import' : 'user',
+        );
 
         if (activate) ctx.activate(projectId, null, id, placement);
 
@@ -1146,12 +1164,16 @@ export function worktreeService(ctx: AppContext) {
         for (const path of paths) {
           try {
             const repos = await adoptCheckout(projectId, roots, path, m);
-            store.addWorktree(projectId, {
-              id: randomUUID(),
-              createdAt: Date.now(),
-              repos,
-              adopted: true,
-            });
+            store.addWorktree(
+              projectId,
+              {
+                id: randomUUID(),
+                createdAt: Date.now(),
+                repos,
+                adopted: true,
+              },
+              'import',
+            );
 
             added++;
           } catch (err) {
@@ -1241,17 +1263,27 @@ export function worktreeService(ctx: AppContext) {
    * Makes a new worktree for a thread that is about to start from a blank main-checkout draft, without changing what's
    * open on the host. Returns the new worktree's id, or null when the workspace has no git repositories.
    */
-  const createForNewThread = (
+  const createForNewThread = async (
     projectId: string,
     placement: Placement,
     text: string,
-  ): Promise<string | null> =>
-    withGitPriority('high', () =>
+    /** A name for the branch a model wrote (or a callback that fetches it once repos are confirmed); falls back to the first words of `text`. */
+    suggestedSlug?: string | null | (() => Promise<string | null>),
+  ): Promise<string | null> => {
+    const m = machineFor(projectId, placement);
+    if ((await m.roots()).length === 0) return null;
+
+    // Fetch the model-written name outside the git lock so other git work isn't held up.
+    const suggested =
+      typeof suggestedSlug === 'function'
+        ? await suggestedSlug()
+        : suggestedSlug;
+
+    return withGitPriority('high', () =>
       exclusive(
         projectId,
         placement,
         async () => {
-          const m = machineFor(projectId, placement);
           const roots = await m.roots();
           const first = roots[0];
           if (!first) return null;
@@ -1263,16 +1295,11 @@ export function worktreeService(ctx: AppContext) {
             wt.fetchDefaultBranches(roots, m.g),
           ).catch(() => {});
 
-          const slug = branchFromMessage(text);
-          let branch = slug ? `werk/${slug}` : `werk/${id.slice(0, 8)}`;
+          const slug =
+            (suggested ? cleanBranchSlug(suggested) : null) ??
+            cleanBranchSlug(text);
 
-          if (slug) {
-            const taken = (
-              await Promise.all(roots.map(r => m.g.branchExists(r, branch)))
-            ).some(Boolean);
-
-            if (taken) branch = `werk/${id.slice(0, 8)}`;
-          }
+          const branch = await pickBranch(roots, m.g, slug, id);
 
           let repos: WorktreeRepo[];
 
@@ -1309,6 +1336,7 @@ export function worktreeService(ctx: AppContext) {
         true,
       ),
     );
+  };
 
   const fetch: Handlers['fetchBranches'] = async (projectId, placement) => {
     const effective = placement ?? (ctx.env.cloudOnly ? 'cloud' : 'local');
@@ -1317,8 +1345,11 @@ export function worktreeService(ctx: AppContext) {
     if (!root) return false;
 
     // No prompt for a sign-in: nobody can answer it, and it would hold the fetch up.
+    // Pruned, so a branch deleted on the remote is no longer listed or picked as a base.
     return m.g
-      .git(root, ['fetch', '-q', '--all'], {GIT_TERMINAL_PROMPT: '0'})
+      .git(root, ['fetch', '-q', '--all', '--prune'], {
+        GIT_TERMINAL_PROMPT: '0',
+      })
       .then(
         () => true,
         () => false,

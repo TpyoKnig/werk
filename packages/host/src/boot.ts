@@ -22,8 +22,8 @@ import {hostId} from './host-id';
 import {adoptLoginShellPath, appendBundledBinToPath} from './platform';
 
 /**
- * What a host starts with, released and dev builds alike, until the user changes a flag in Settings: Script mode on,
- * the rest off. A shell's `env.featureFlags` overrides them.
+ * What a host starts with, released and dev builds alike, until the user changes a flag in Settings: Script mode and
+ * Mods on, the rest off. A shell's `env.featureFlags` overrides them.
  */
 export const HOST_FLAG_DEFAULTS: Record<FeatureFlagId, boolean> = {
   cloud: false,
@@ -31,7 +31,7 @@ export const HOST_FLAG_DEFAULTS: Record<FeatureFlagId, boolean> = {
   scriptMode: true,
   todos: false,
   voiceControl: false,
-  mods: false,
+  mods: true,
   projects: false,
 };
 

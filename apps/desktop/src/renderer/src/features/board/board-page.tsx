@@ -66,7 +66,12 @@ function botsForStage(
 ): Bot[] {
   return bots.filter(bot =>
     (bot.triggers ?? []).some(t => {
-      if (!t.enabled || !BOARD_EVENTS.has(t.when.event)) return false;
+      if (
+        !t.enabled ||
+        t.when.source !== 'loop' ||
+        !BOARD_EVENTS.has(t.when.event)
+      )
+        return false;
       const projects = t.when.match?.project;
       if (projects?.length && !projects.includes(projectId)) return false;
       const stages = t.when.match?.stage;
@@ -204,6 +209,7 @@ export function BoardPage({
           triggers.length > 0 &&
           triggers.every(
             t =>
+              t.when.source === 'loop' &&
               t.when.event.startsWith('board.') &&
               t.when.match?.project?.length === 1 &&
               t.when.match.project[0] === project.id,

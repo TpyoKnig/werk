@@ -15,17 +15,36 @@ export function errorSource(err: unknown): 'sandbox' | 'safety' | undefined {
 }
 
 /**
- * Whether the provider refused the request over thinking sent back to it: Anthropic's 400 for a block whose signature
- * no longer matches what comes before it.
+ * Whether the provider refused the request over signed thinking sent back to it: Anthropic's 400 for a thinking block
+ * whose signature no longer matches what comes before it, or Gemini's / OpenRouter's invalid or corrupted thought
+ * signature errors (which may arrive as HTTP 400 or as a streamed error).
  */
 export function staleThinking(err: unknown): boolean {
+  if (err instanceof ModelCallError) err = err.cause;
   if (RetryError.isInstance(err)) err = err.lastError;
 
-  return (
+  if (
     APICallError.isInstance(err) &&
-    err.statusCode === 400 &&
-    /thinking/i.test(err.message) &&
-    /signature|bound to a different conversation/i.test(err.message)
+    err.statusCode !== undefined &&
+    err.statusCode >= 500
+  ) {
+    return false;
+  }
+
+  const text = APICallError.isInstance(err)
+    ? `${providerMessage(err)} ${err.responseBody ?? ''}`
+    : errorMessage(err);
+
+  if (
+    /thinking/i.test(text) &&
+    /signature|bound to a different conversation/i.test(text)
+  ) {
+    return true;
+  }
+
+  return (
+    /thought[_ ]?signature/i.test(text) ||
+    /reasoning[_ ]?details.*preserved/i.test(text)
   );
 }
 

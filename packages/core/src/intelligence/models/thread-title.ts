@@ -61,7 +61,7 @@ Find what the developer actually wants done. Messages often open with context, a
 the real request last ("I couldn't open the link earlier… Explain the sandbox init step in this PR" is about the \
 sandbox init step, not the link). Ignore pasted URLs, logs, code and stack traces except for what they name.
 
-Give only the title: 3 to 6 words, sentence case, no quotes, no trailing punctuation. Make it specific: \
+For the title: 3 to 6 words, sentence case, no quotes, no trailing punctuation. Make it specific: \
 name the concrete thing (the feature, file, PR, error, component), not a generic verb ("Explain sandbox init in \
 n8n PR", not "Code explanation"). Name the task, not the user ("Add dark mode toggle", not "User wants dark \
 mode"). Reply in the language of the message.`;
@@ -74,30 +74,56 @@ function excerpt(message: string, max = 4000): string {
   return `${message.slice(0, half)}\n[…]\n${message.slice(-half)}`;
 }
 
-/** A short title for a thread from its first message, or null when the model gave nothing usable. */
-export async function generateThreadTitle(opts: {
+const BRANCH_RULES = `
+
+Also give a git branch slug for the same task: 3 to 6 lowercase English words in kebab-case, using only a-z, 0-9 \
+and hyphens, naming the concrete thing ("fix-login-redirect-loop", "add-dark-mode-toggle"). No prefix, no slashes, \
+no dates. The slug is always English, whatever the language of the message.`;
+
+/** A thread's title, and with `branch` the git branch slug for its worktree, each null when the model gave nothing usable. */
+export interface ThreadNames {
+  title: string | null;
+  slug: string | null;
+}
+
+/**
+ * A short title for a thread from its first message and, with `branch`, a branch slug from the same call.
+ * Both are null when the model gave nothing usable.
+ */
+export async function generateThreadNames(opts: {
   model: LanguageModel;
   providerOptions?: ProviderOptions;
   message: string;
+  branch?: boolean;
   abortSignal?: AbortSignal;
-}): Promise<string | null> {
-  // A structured reply with only a title field: as free text, a small model given a message that asks for something
+}): Promise<ThreadNames> {
+  const trimmed = opts.message.trim();
+  if (!trimmed) return {title: null, slug: null};
+
+  const title = z
+    .string()
+    .describe(
+      'A 3 to 6 word title naming what the developer wants done; never a reply to the message.',
+    );
+
+  // Required for OpenAI's strict mode, but providers that don't enforce the schema may leave it out.
+  const slug = z
+    .preprocess(s => s ?? '', z.string())
+    .describe(
+      'A 3 to 6 word kebab-case git branch slug naming the task; never a reply to the message.',
+    );
+
+  // A structured reply with only name fields: as free text, a small model given a message that asks for something
   // ("open this link") tends to answer it ("I can't access external links…") instead of naming it.
   const {output} = await withUsage({feature: 'title'}, () =>
     generateText({
       model: opts.model,
       providerOptions: opts.providerOptions,
-      system: SYSTEM,
-      prompt: `<message>\n${excerpt(opts.message.trim())}\n</message>`,
+      system: opts.branch ? SYSTEM + BRANCH_RULES : SYSTEM,
+      prompt: `<message>\n${excerpt(trimmed)}\n</message>`,
       output: Output.object({
-        name: 'thread_title',
-        schema: z.object({
-          title: z
-            .string()
-            .describe(
-              'A 3 to 6 word title naming what the developer wants done; never a reply to the message.',
-            ),
-        }),
+        name: opts.branch ? 'thread_names' : 'thread_title',
+        schema: opts.branch ? z.object({title, slug}) : z.object({title}),
       }),
       // Room for a little reasoning on models that can't turn it off.
       maxOutputTokens: 1000,
@@ -105,7 +131,43 @@ export async function generateThreadTitle(opts: {
     }),
   );
 
-  return cleanTitle(output.title);
+  const names: {title: string; slug?: string} = output;
+
+  return {
+    title: cleanTitle(names.title),
+    slug: names.slug ? cleanBranchSlug(names.slug) : null,
+  };
+}
+
+/** A short title for a thread from its first message, or null when the model gave nothing usable. */
+export async function generateThreadTitle(opts: {
+  model: LanguageModel;
+  providerOptions?: ProviderOptions;
+  message: string;
+  abortSignal?: AbortSignal;
+}): Promise<string | null> {
+  return (await generateThreadNames(opts)).title;
+}
+
+/** A model's slug reduced to lowercase a-z, 0-9 and single hyphens, at most 40 characters on a word boundary; null when empty. */
+export function cleanBranchSlug(text: string): string | null {
+  const words = text
+    .trim()
+    .replace(/^(refs\/heads\/|werk\/)+/i, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, ' ')
+    .split(/[\s-]+/)
+    .filter(Boolean);
+
+  let name = '';
+
+  for (const w of words) {
+    const next = name ? `${name}-${w}` : w;
+    if (next.length > 40) break;
+    name = next;
+  }
+
+  return name || null;
 }
 
 /** The first line of a model's reply, without quotes, a "Title:" label or trailing punctuation, capped in length. */

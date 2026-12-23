@@ -195,7 +195,7 @@ test("on OpenRouter a workspace's threads share a session and get cache points o
     ),
   ];
 
-  const point = {openaiCompatible: {cache_control: {type: 'ephemeral'}}};
+  const point = {openrouter: {cache_control: {type: 'ephemeral'}}};
 
   for (const modelId of [
     'openai/gpt-6.3-astra',
@@ -205,7 +205,7 @@ test("on OpenRouter a workspace's threads share a session and get cache points o
     'google/gemini-3.8-flash',
   ]) {
     const harness = modelHarnessFor({...openrouter, modelId});
-    assert.deepEqual(harness.request({}, project).openaiCompatible, {
+    assert.deepEqual(harness.request({}, project).openrouter, {
       session_id: 'project',
     });
 
@@ -214,7 +214,7 @@ test("on OpenRouter a workspace's threads share a session and get cache points o
       {type: 'text', text: rest},
     ]);
 
-    assert.deepEqual(harness.request({}, call).openaiCompatible, {user: 'k'});
+    assert.deepEqual(harness.request({}, call).openrouter, {user: 'k'});
     assert.equal(harness.messages(history, call), history);
     assert.equal(
       harness.messages(history, {...project, oneShot: true}),
@@ -222,8 +222,7 @@ test("on OpenRouter a workspace's threads share a session and get cache points o
     );
 
     assert.deepEqual(
-      harness.request({openaiCompatible: {user: 'custom'}}, project)
-        .openaiCompatible,
+      harness.request({openrouter: {user: 'custom'}}, project).openrouter,
       {user: 'custom'},
     );
   }
@@ -235,7 +234,7 @@ test("on OpenRouter a workspace's threads share a session and get cache points o
     'google/gemma-4-27b-it',
   ]) {
     const harness = modelHarnessFor({...openrouter, modelId});
-    assert.deepEqual(harness.request({}, project).openaiCompatible, {
+    assert.deepEqual(harness.request({}, project).openrouter, {
       user: 'k',
     });
 
@@ -473,7 +472,7 @@ test('openrouter-gemini wraps tool results that had media moved out by openai-co
   });
 });
 
-test('openrouter layer sets sticky user routing and caps inline image payloads', () => {
+test('openrouter layer sets sticky user routing, reasoning options, and caps inline image payloads', () => {
   const harness = modelHarnessFor({
     adapter: 'openai-compatible',
     providerId: 'openrouter',
@@ -482,16 +481,34 @@ test('openrouter layer sets sticky user routing and caps inline image payloads',
 
   assert.deepEqual(harness.request({}, call), {
     openai: {promptCacheKey: 'k'},
-    openaiCompatible: {user: 'k'},
+    openrouter: {user: 'k'},
   });
 
   // Does not override an explicit user already set.
+  assert.deepEqual(harness.request({openrouter: {user: 'custom'}}, call), {
+    openai: {promptCacheKey: 'k'},
+    openrouter: {user: 'custom'},
+  });
+
+  // Maps reasoning effort into OpenRouter's `reasoning` object.
   assert.deepEqual(
-    harness.request({openaiCompatible: {user: 'custom'}}, call),
-    {
-      openai: {promptCacheKey: 'k'},
-      openaiCompatible: {user: 'custom'},
-    },
+    harness.providerOptions(
+      {
+        id: 'openrouter/google/gemini-4-neon',
+        source: 'catalog',
+        providerId: 'openrouter',
+        providerName: 'OpenRouter',
+        modelId: 'google/gemini-4-neon',
+        name: 'Gemini 4 Neon',
+        adapter: 'openai-compatible',
+        contextWindow: 1_000_000,
+        maxOutput: 65_536,
+        reasoning: {via: 'effort', levels: ['low', 'medium', 'high', 'max']},
+        effort: 'high',
+      },
+      {},
+    ).openrouter,
+    {reasoning: {effort: 'high'}},
   );
 
   // Caps image limits below OpenRouter's 30 MB base64 refusal threshold.

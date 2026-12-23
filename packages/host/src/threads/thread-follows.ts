@@ -14,17 +14,22 @@ import {z} from 'zod';
 import type {AppContext} from '../app-context';
 import {JsonDoc} from '../data/json-doc';
 import {
+  PushSubscription,
+  SubscriptionStore,
+  checkpoint,
+  INBOX_LIMIT,
+  type Connection,
+} from '../mcp-subscription';
+import {
   checkLookups,
   currentItem,
   currentNotices,
   fillDetail,
   Notice,
   notice,
-  type ReadPage,
   Reference,
 } from './follow-updates';
 
-const MAX_SEEN = 500;
 const MAX_DELIVERED = 200;
 
 const Follow = McpFollow.extend({
@@ -38,19 +43,9 @@ const Follow = McpFollow.extend({
 });
 
 type Follow = z.infer<typeof Follow>;
-type Connection = NonNullable<ReturnType<McpService['eventConnection']>>;
-type Subscription = Awaited<
-  ReturnType<NonNullable<Connection['events']>['subscribe']>
->;
 type Controls = NonNullable<McpAppToolOptions['follows']>;
 
-interface Live {
-  client: Connection['client'];
-  abort: AbortController;
-  stream?: Subscription;
-  queue: Promise<void>;
-  retry?: NodeJS.Timeout;
-}
+type Live = PushSubscription;
 
 function matches(f: Follow, threadId: string, input: McpFollow) {
   return (
@@ -78,9 +73,7 @@ function itemHandle(f: Follow, id: string) {
 /** Only commit the cursor with the durable queue. The transcript key closes the crash
  * window between saving the notice and removing it from the queue. */
 export class ThreadFollows {
-  private readonly doc: JsonDoc<Follow[]>;
-  private saved: Follow[] = [];
-  private writes = Promise.resolve();
+  private readonly inbox: SubscriptionStore<Follow[]>;
   private readonly live = new Map<Follow, Live>();
   private readonly removing = new Set<Follow>();
   private readonly failures = new WeakMap<Follow, number>();
@@ -90,9 +83,11 @@ export class ThreadFollows {
     private readonly ctx: AppContext,
     private readonly service: McpService,
   ) {
-    this.doc = new JsonDoc(ctx.storage.documents, 'mcp/follows.json', [], {
-      parse: value => Follow.array().parse(value),
-    });
+    this.inbox = new SubscriptionStore(
+      new JsonDoc<Follow[]>(ctx.storage.documents, 'mcp/follows.json', [], {
+        parse: value => Follow.array().parse(value),
+      }),
+    );
   }
 
   static async open(
@@ -100,29 +95,14 @@ export class ThreadFollows {
     service: McpService,
   ): Promise<ThreadFollows> {
     const self = new ThreadFollows(ctx, service);
-    self.saved = await self.doc.read();
+    await self.inbox.load();
     self.sync();
 
     return self;
   }
 
-  private write(change: (rows: Follow[]) => Follow[], commit?: () => void) {
-    const task = this.writes.then(async () => {
-      const next = change(this.saved);
-      await this.doc.write(next);
-      if (commit) commit();
-      else this.saved = next;
-    });
-
-    this.writes = task.catch(() =>
-      console.warn('[mcp] Could not save follows.'),
-    );
-
-    return task;
-  }
-
   private async update(f: Follow, live: Live, patch: Partial<Follow>) {
-    await this.write(
+    await this.inbox.write(
       rows => {
         if (!this.current(f, live)) throw new Error('Follow stopped.');
 
@@ -190,22 +170,6 @@ export class ThreadFollows {
     );
   }
 
-  private reader(f: Follow, live: Live): ReadPage {
-    return async (tool, args) => {
-      if (!this.current(f, live) || !live.client)
-        throw new Error('Follow unavailable.');
-      const result = await live.client.callTool(
-        {name: tool, arguments: args},
-        {signal: live.abort.signal},
-      );
-
-      if (result.isError || !this.current(f, live))
-        throw new Error('Could not check current state.');
-
-      return result.structuredContent;
-    };
-  }
-
   private replyTarget(
     threadId: string,
     server: string,
@@ -217,7 +181,7 @@ export class ThreadFollows {
         typeof value === 'string' && /^loop-follow:[a-f0-9]{64}$/.test(value),
     );
 
-    const targets = this.saved.flatMap(f => {
+    const targets = this.inbox.saved.flatMap(f => {
       if (f.threadId !== threadId || f.name !== server) return [];
 
       return f.delivered.flatMap(ref => {
@@ -290,8 +254,7 @@ export class ThreadFollows {
         if (call.sessionId !== threadId)
           throw new Error('Reply in the original thread.');
         const {f, ref, live, label, response} = target;
-        const prompt = (await currentItem(f, ref, this.reader(f, live)))
-          ?.prompt;
+        const prompt = (await currentItem(f, ref, live.read))?.prompt;
 
         if (!prompt) throw new Error('Item no longer open.');
 
@@ -332,7 +295,7 @@ export class ThreadFollows {
       return id;
     };
 
-    const mine = () => this.saved.filter(f => f.threadId === threadId);
+    const mine = () => this.inbox.saved.filter(f => f.threadId === threadId);
 
     return {
       account,
@@ -464,7 +427,7 @@ export class ThreadFollows {
         const {f, ref, live} = target;
         const {prompt} = approved.followReply;
 
-        return currentItem(f, ref, this.reader(f, live)).then(current => {
+        return currentItem(f, ref, live.read).then(current => {
           if (!current) throw new Error('Item no longer open.');
           if (current.prompt !== prompt)
             throw new Error('The item changed. Review it before replying.');
@@ -479,9 +442,7 @@ export class ThreadFollows {
     const live = this.live.get(f);
     if (!live) return;
     this.live.delete(f);
-    clearTimeout(live.retry);
-    live.abort.abort();
-    void live.stream?.cancel().catch(() => {});
+    live.stop();
   }
 
   private async remove(f: Follow) {
@@ -489,21 +450,21 @@ export class ThreadFollows {
     this.stop(f);
 
     try {
-      await this.write(rows => rows.filter(r => r !== f));
+      await this.inbox.write(rows => rows.filter(r => r !== f));
     } finally {
       this.removing.delete(f);
     }
   }
 
   removeThread(threadId: string): void {
-    for (const f of this.saved)
+    for (const f of this.inbox.saved)
       if (f.threadId === threadId) void this.remove(f).catch(() => {});
   }
 
   sync(): void {
     if (this.closed) return;
 
-    for (const f of this.saved) {
+    for (const f of this.inbox.saved) {
       const conn = this.service.eventConnection(f.name);
       const live = this.live.get(f);
 
@@ -531,74 +492,62 @@ export class ThreadFollows {
   }
 
   resume(): void {
-    for (const f of this.saved) this.stop(f);
+    for (const f of this.inbox.saved) this.stop(f);
     this.sync();
   }
 
   idle(threadId: string): void {
     for (const [f, live] of this.live) {
       if (f.threadId === threadId && live.stream)
-        this.queue(f, live, () => this.drain(f, live));
+        live.queue(() => this.drain(f, live));
     }
   }
 
   async close(): Promise<void> {
     this.closed = true;
     for (const f of this.live.keys()) this.stop(f);
-    await this.writes;
+    await this.inbox.writes;
   }
 
   private retry(f: Follow, live: Live) {
     if (this.live.get(f) !== live || live.retry) return;
-    live.abort.abort();
-    void live.stream?.cancel().catch(() => {});
-    live.stream = undefined;
     const delay = Math.min(60_000, (this.failures.get(f) ?? 1000) * 2);
     this.failures.set(f, delay);
-    live.retry = setTimeout(() => {
+    live.reconnect(delay, () => {
       this.stop(f);
       this.sync();
-    }, delay).unref();
-  }
-
-  private queue(f: Follow, live: Live, work: () => Promise<void>) {
-    live.queue = live.queue
-      .then(async () => {
-        if (this.current(f, live)) await work();
-      })
-      .catch(() => this.retry(f, live));
-
-    return live.queue;
+    });
   }
 
   private async pause(f: Follow, live: Live) {
     if (!this.current(f, live)) return;
+    // Mark paused before awaiting disk persistence so a concurrent resume()/sync()
+    // cannot restart the follow between rename completion and the commit callback.
+    f.paused = true;
 
     try {
       await this.update(f, live, {paused: true});
     } catch {
       // Still stop this subscription if the document store is unavailable.
-      f.paused = true;
     } finally {
       if (this.live.get(f) === live) this.stop(f);
     }
   }
 
   private async start(f: Follow, fresh: boolean) {
-    const live: Live = {
-      client: undefined,
-      abort: new AbortController(),
-      queue: Promise.resolve(),
-    };
+    const live: Live = new PushSubscription(
+      (): boolean => this.current(f, live),
+      () => this.retry(f, live),
+    );
 
     this.live.set(f, live);
 
     try {
-      await this.writes;
+      await this.inbox.writes;
       if (live.abort.signal.aborted) return;
 
       // An unfollow can finish its write while this restart is waiting.
-      if (!fresh && !this.saved.includes(f)) {
+      if (!fresh && !this.inbox.saved.includes(f)) {
         this.stop(f);
         throw new Error('Follow stopped.');
       }
@@ -610,52 +559,20 @@ export class ThreadFollows {
       live.client = conn.client;
       if (!this.current(f, live))
         throw new Error('Account, grants or read permissions changed.');
-      const events = conn.events;
-      if (
-        !events?.supported ||
-        !(await events.list()).events.some(
-          e => e.name === f.event && e.delivery.includes('push'),
-        )
-      )
+      const offered = await this.service.pushEvents(f.name);
+      if (!offered.some(e => e.account === f.account && e.event === f.event))
         throw new Error('Push delivery is not supported for this event.');
       checkLookups(f);
 
       if (!this.current(f, live)) throw new Error('Follow stopped.');
 
-      const refresh = () => {
-        if (live.stream) void this.queue(f, live, () => this.refresh(f, live));
-      };
-
-      const stream = await events.subscribe({
-        name: f.event,
-        arguments: f.arguments,
-        delivery: 'push',
-        cursor: f.cursor,
-        onGap: refresh,
-      });
-
-      live.stream = stream;
-
-      if (!this.current(f, live)) {
-        await stream.cancel();
-        throw new Error('Follow stopped.');
-      }
-
-      const active = (name: string, args: unknown) => {
-        if (f.event === name && isDeepStrictEqual(f.arguments, args)) refresh();
-      };
-
-      conn.active?.add(active);
-      live.abort.signal.addEventListener(
-        'abort',
-        () => conn.active?.delete(active),
-        {once: true},
-      );
+      const refresh = (at: string | null) => this.refresh(f, live, at);
+      const {cursor} = await live.open(conn, f, f.cursor, refresh, true);
 
       if (fresh) {
         // Save the SDK's safe starting position even if the first lookup fails.
-        f.cursor = stream.cursor;
-        await this.write(rows => {
+        f.cursor = cursor;
+        await this.inbox.write(rows => {
           if (
             !this.current(f, live) ||
             rows.some(r => matches(r, f.threadId, f))
@@ -667,9 +584,8 @@ export class ThreadFollows {
       }
 
       if (f.paused) await this.update(f, live, {paused: false});
-      refresh();
-      void this.consume(f, live, stream);
-      await live.queue;
+      await live.queue(() => refresh(cursor));
+      void this.consume(f, live);
     } catch (err) {
       if (this.live.get(f) !== live) throw err;
       if (
@@ -690,26 +606,23 @@ export class ThreadFollows {
     }
   }
 
-  private async consume(f: Follow, live: Live, stream: Subscription) {
+  private async consume(f: Follow, live: Live) {
     try {
-      for await (const event of stream) {
-        if (!this.current(f, live)) break;
-        await this.queue(f, live, async () => {
-          const duplicate = f.seen.includes(event.eventId);
-          const item =
-            !duplicate &&
-            event.name === f.event &&
-            notice(f, event.data, event.eventId, event.timestamp);
+      await live.consume(async event => {
+        const duplicate = f.seen.includes(event.eventId);
+        const item =
+          !duplicate &&
+          event.name === f.event &&
+          notice(f, event.data, event.eventId, event.timestamp);
 
-          await this.enqueue(
-            f,
-            live,
-            item ? [item] : [],
-            event.cursor ?? null,
-            duplicate ? undefined : event.eventId,
-          );
-        });
-      }
+        await this.enqueue(
+          f,
+          live,
+          item ? [item] : [],
+          event.cursor ?? null,
+          duplicate ? undefined : event.eventId,
+        );
+      });
     } catch (err) {
       if (this.live.get(f) !== live) return;
 
@@ -723,11 +636,12 @@ export class ThreadFollows {
     }
   }
 
-  private async refresh(f: Follow, live: Live) {
-    const items = await currentNotices(f, this.reader(f, live));
+  private async refresh(f: Follow, live: Live, cursor: string | null) {
+    await this.drain(f, live);
+    const items = await currentNotices(f, live.read);
 
     if (live.stream) {
-      await this.enqueue(f, live, items, live.stream.cursor);
+      await this.enqueue(f, live, items, cursor);
       this.failures.delete(f);
     }
   }
@@ -742,6 +656,7 @@ export class ThreadFollows {
     const pending = [...f.pending];
 
     for (const item of items) {
+      if (eventId === undefined && pending.length >= INBOX_LIMIT) break;
       if (
         f.delivered.some(ref => ref.id === item.id) ||
         pending.some(p => p.id === item.id)
@@ -751,7 +666,7 @@ export class ThreadFollows {
       if (eventId !== undefined && item.rule !== undefined) {
         const rule = f.notices?.[item.rule];
         if (rule?.snapshot?.onMissingDetail && !rule.response)
-          await fillDetail(rule, item, this.reader(f, live));
+          await fillDetail(rule, item, live.read);
       }
 
       pending.push(item);
@@ -764,14 +679,15 @@ export class ThreadFollows {
       eventId !== undefined;
 
     if (changed) {
-      await this.update(f, live, {
-        cursor: nextCursor,
-        pending,
-        seen:
-          eventId === undefined
-            ? f.seen
-            : [...f.seen, eventId].slice(-MAX_SEEN),
-      });
+      await this.update(
+        f,
+        live,
+        checkpoint({
+          cursor: nextCursor,
+          pending,
+          seen: eventId === undefined ? f.seen : [...f.seen, eventId],
+        }),
+      );
     }
 
     await this.drain(f, live);
@@ -789,7 +705,7 @@ export class ThreadFollows {
       if (!item) return;
       const rule = item.rule === undefined ? undefined : f.notices?.[item.rule];
       const fields = rule?.response
-        ? await currentItem(f, item, this.reader(f, live))
+        ? await currentItem(f, item, live.read)
         : item.display;
 
       // Raw pushes and notices queued by older versions have only the fallback message.

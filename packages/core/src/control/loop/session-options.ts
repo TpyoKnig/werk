@@ -80,6 +80,8 @@ export interface SessionOptions {
   id?: string;
   /** Conversation to resume, as previously read from `history`. */
   history?: ModelMessage[];
+  /** Provider-measured context size covering `history` from the last saved call, when still valid. */
+  initialContextTokens?: number | {tokens: number; messages: number};
   /** `seq` of the first event, so a resumed session continues its numbering. */
   firstSeq?: number;
   /** The built-in tools to offer; all of them by default. */

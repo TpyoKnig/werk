@@ -1,3 +1,4 @@
+import {usesProjectThreads} from '@n8n-werk/protocol/host-api/types';
 import type {
   Placement,
   Project,
@@ -31,7 +32,7 @@ export function groupPlaces(
   project: Project,
   threads: ThreadSummary[],
   group: WorkspaceGroup,
-) {
+): {visibleWorktrees: Worktree[]; visibleThreads: ThreadSummary[]} {
   const isDefault = group.id === 'default';
   const ids = new Set(
     isDefault
@@ -39,15 +40,25 @@ export function groupPlaces(
       : group.worktreeIds,
   );
 
-  // The default project owns the main checkout and every worktree not assigned elsewhere.
+  // Worktrees carry all their threads. Plain threads carry their own assignment.
   const visible = (id: string) => (isDefault ? !ids.has(id) : ids.has(id));
 
   return {
     visibleWorktrees: project.worktrees.filter(w => visible(w.id)),
     visibleThreads: threads.filter(t =>
-      t.worktreeId === null ? isDefault : visible(t.worktreeId),
+      t.worktreeId === null
+        ? (t.workspaceGroupId ?? 'default') === group.id
+        : visible(t.worktreeId),
     ),
   };
+}
+
+/** The items with the empty ones moved to the end; both parts keep their order. */
+export function emptyLast<T>(
+  items: readonly T[],
+  isEmpty: (item: T) => boolean,
+): T[] {
+  return [...items.filter(i => !isEmpty(i)), ...items.filter(i => isEmpty(i))];
 }
 
 /**
@@ -105,15 +116,14 @@ export const hasProjectCloudGit = (project: Project): boolean =>
   project.cloud?.state === 'ready' ||
   project.sources.some(s => s.kind === 'repo' || Boolean(s.repo?.remote));
 
-/** A project with no git (and no worktrees or remote repo/cloud machine) is one row: it has no branches or places to list under it. */
+/** Plain projects group threads directly, without branches or worktrees. */
 export const isPlainProject = (
   status: WorktreeStatus | null,
   project: Project,
 ): boolean =>
   status?.git !== true &&
-  project.worktrees.length === 0 &&
-  !project.groups?.some(g => g.id !== 'default') &&
-  !hasProjectCloudGit(project);
+  usesProjectThreads(project) &&
+  project.cloud?.state !== 'ready';
 
 /** Whether a place tree's main checkout needs its own collapsible header row. Without git or worktrees, the top machine switch already names Local vs Cloud. */
 export const showMainPlaceHeader = (

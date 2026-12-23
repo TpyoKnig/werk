@@ -55,7 +55,7 @@ function RouteTag({model}: {model: ModelSummary | undefined}) {
   const route = model && bifrostRoute(model);
 
   return route ? (
-    <span className="shrink-0 text-muted-soft">{route}</span>
+    <span className="shrink-0 type-caption text-muted-soft">{route}</span>
   ) : null;
 }
 

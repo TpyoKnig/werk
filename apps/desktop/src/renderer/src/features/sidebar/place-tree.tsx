@@ -14,16 +14,27 @@ import {
   CloudIcon,
   FolderGit2Icon,
   GitBranchIcon,
+  InfoIcon,
 } from 'lucide-react';
 import {type ReactNode, useContext, useState} from 'react';
 
 import {MoreIcon, SpinnerIcon, TrashIcon} from '@/components/icons';
+import {Button} from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import {Tooltip, TooltipContent, TooltipTrigger} from '@/components/ui/tooltip';
 import {useFeatureFlag} from '@/features/feature-flags';
 import {
   groupWorktreesByIssue,
@@ -34,6 +45,7 @@ import {IssueChip} from '@/features/issues/linear';
 import {ProjectIssuesContext} from '@/features/issues/use-project-issues';
 import {host} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
+import {latestThreadIn} from '@/lib/places';
 import {relativeTime} from '@/lib/relative-time';
 import {isShortcut} from '@/lib/shortcuts';
 import {cn} from '@/lib/utils';
@@ -42,6 +54,7 @@ import {type Activity, ActivityLine} from './activity-line';
 import {BranchPicker} from './branch-picker';
 import {IssueHeading} from './issue-heading';
 import {MoreFewer} from './more-fewer';
+import {NeedMark} from './need-mark';
 
 /** How many worktrees show per page in active and closed lists before expanding with MoreFewer. */
 const WORKTREE_PAGE = 25;
@@ -50,6 +63,7 @@ import {PlaceActionsPicker} from './place-actions-picker';
 import {folderFoldScope, usePlaceFolds} from './place-folds';
 import {
   BRANCH_LINE,
+  type WorktreeFinished,
   branchesOf,
   displayPath,
   repoLine,
@@ -60,7 +74,7 @@ import {PlaceGroup} from './place-group';
 import {PlaceHeader} from './place-header';
 import {PrMark} from './pr-mark';
 import {ProjectDrag} from './project-drag';
-import {showMainPlaceHeader} from './project-places';
+import {emptyLast, showMainPlaceHeader} from './project-places';
 import {SidebarAction, SidebarFold, SidebarFoldRow} from './sidebar-parts';
 import type {GitActions} from './use-git-actions';
 import {useProjectSort} from './use-project-sort';
@@ -96,6 +110,13 @@ export interface PlaceShared {
   placeOf: (key: string, own: ThreadSummary[]) => PlaceProps;
   /** Opens the conflicts page for a main checkout (null) or a worktree, when the app offers one. */
   openConflicts?: (worktreeId: string | null, placement?: Placement) => void;
+  /** Opens the in-app PR diff viewer for a worktree's pull request. */
+  openPr?: (
+    worktreeId: string,
+    pr: BranchPr,
+    branch: string,
+    placement?: Placement,
+  ) => void;
   onNewWorktree: (placement: Placement) => void;
   /** The worktrees being made. */
   creating: Creating[];
@@ -164,6 +185,7 @@ export function PlaceTree({
   onRenaming,
   group,
   listed,
+  hideClosedSection,
 }: {
   shared: PlaceShared;
   placement: Placement;
@@ -190,16 +212,20 @@ export function PlaceTree({
    * the main checkout: what blocks a merge, and the worktrees its branch picker goes to.
    */
   listed?: ReadonlySet<string>;
+  /** Keep finished worktrees inline instead of splitting out a nested Closed section (when the caller already groups by PR state). */
+  hideClosedSection?: boolean;
 }): ReactNode {
-  const {project, threads, git, placeOf, openConflicts} = shared;
+  const {project, threads, git, placeOf, openConflicts, openPr} = shared;
   /** Drawn as part of a status group, or a folded No issue: only some places, no new or outside worktrees. */
   const inStatus = group === 'status' || group === 'no-issue-folded';
   /** The main checkout's own group, where its draft, highlight and git activity show. */
-  const ownsMain = group !== 'status';
+  const isDefault = shared.groupId === 'default';
+  const ownsMain = isDefault && group !== 'status';
   const boardOn = useFeatureFlag('board');
   const projectsOn = useFeatureFlag('projects');
   const issues = useContext(ProjectIssuesContext);
   const dragProject = useContext(ProjectDrag);
+  const [swapId, setSwapId] = useState<string | null>(null);
   const [linkingWorktree, setLinkingWorktree] = useState<{
     threadId: string;
     current: string | null;
@@ -209,7 +235,7 @@ export function PlaceTree({
   const foldScope = folderFoldScope(pl, shared.groupId);
   // Without project folders, finished work moves to a Closed section, folded to its one line until opened. Folders
   // keep it in place: there a merge changes only the icon.
-  const separatesClosed = !projectsOn && !inStatus;
+  const separatesClosed = !projectsOn && !inStatus && !hideClosedSection;
   const finishedKey = `${pl}:closed-open`;
   const finishedOpen = folds.has(finishedKey);
 
@@ -319,12 +345,13 @@ export function PlaceTree({
       project={project}
       place={pl}
       threads={mainThreads}
+      threadsOnly={!isDefault}
       activeThreadId={shared.activeThreadId}
       drafting={mainDrafting}
       draftParentId={shared.draftParentId ?? null}
       onOpenThread={shared.onOpenThread}
       header={
-        showMainHeader
+        isDefault && showMainHeader
           ? fold => (
               <PlaceHeader
                 fold={fold}
@@ -436,7 +463,7 @@ export function PlaceTree({
     pr: BranchPr | null;
     own: ThreadSummary[];
     merged: boolean;
-    finished: 'merged' | 'deleted' | null;
+    finished: WorktreeFinished | null;
   } => {
     const ws = status?.worktrees[w.id];
     const pr = prs[w.id] ?? null;
@@ -490,6 +517,9 @@ export function PlaceTree({
     const branch = branchesOf(w);
     const base = w.repos[0]?.baseBranch ?? null;
     const blocked = stuck(w);
+    const reviewSwap =
+      blocked && localBranch ? () => setSwapId(w.id) : undefined;
+
     const last = Math.max(0, ...own.map(t => t.updatedAt));
     const going = shared.removing.find(r => r.worktreeId === w.id);
     /** Its git actions, in its row's actions picker. */
@@ -517,10 +547,16 @@ export function PlaceTree({
           ? pr?.state === 'merged'
             ? `PR #${pr.number} merged.`
             : `Merged into ${base ?? 'its base branch'}.`
-          : null;
+          : finished === 'closed' && pr
+            ? `PR #${pr.number} closed without merging.`
+            : null;
 
     const isBoardWorktree =
       boardOn && Boolean(w.boardManaged || own.some(t => Boolean(t.board)));
+
+    const showPrBadge = Boolean(
+      pr && !(projectsOn && merged && pr.state === 'merged'),
+    );
 
     // Linked to an issue, the worktree reads as it: its ID, then its title in place of the name (the branch stays in
     // the tooltip). Until the issue is read, just the ID. Under its issue's heading, the heading says it already.
@@ -560,11 +596,35 @@ export function PlaceTree({
               }
               shortName={issue?.title}
               alias={alias}
+              hideFinishedIcon={showPrBadge}
               trailing={
-                pr &&
-                !(projectsOn && merged && pr.state === 'merged') && (
-                  <PrMark pr={pr} />
-                )
+                <>
+                  {showPrBadge && pr && (
+                    <PrMark
+                      pr={pr}
+                      onOpen={
+                        openPr &&
+                        (pl !== 'cloud' ||
+                          Boolean(
+                            latestThreadIn(threads, {
+                              projectId: project.id,
+                              worktreeId: w.id,
+                              placement: pl,
+                            }),
+                          ))
+                          ? () => openPr(w.id, pr, branch, pl)
+                          : undefined
+                      }
+                    />
+                  )}
+                  {blocked && defaultBranch && (
+                    <SwapInfo
+                      main={main}
+                      branch={defaultBranch}
+                      onReview={reviewSwap}
+                    />
+                  )}
+                </>
               }
               tooltip={[
                 `${w.name} · ${isBoardWorktree ? 'board worktree' : 'worktree'}`,
@@ -641,12 +701,7 @@ export function PlaceTree({
                   ? () => confirmAndRemove(w, branch, ws, own)
                   : undefined
               }
-              problem={
-                w.problem ??
-                (blocked
-                  ? `${defaultBranch} is checked out here, so ${main} can't use it`
-                  : null)
-              }
+              problem={w.problem}
               onConflicts={openConflicts && (() => openConflicts(w.id, pl))}
               iconPicker={icon => (
                 <PlaceActionsPicker
@@ -658,6 +713,7 @@ export function PlaceTree({
               )}
               onNewThread={() => void host.newThread(project.id, w.id)}
               menu={worktreeMenu({
+                onSwap: reviewSwap,
                 project,
                 worktree: w,
                 projectsOn,
@@ -698,20 +754,23 @@ export function PlaceTree({
                     : undefined,
               })}
             />
-            {blocked && localBranch && (
-              <RepairCard
-                text={`${defaultBranch} is checked out in this worktree, so ${main} can't switch to it or merge into it. Swap them: ${main} takes ${defaultBranch} and this worktree takes ${localBranch}, each with its threads.`}
-                action={`Swap with ${main}`}
-                disabled={busy}
-                onRun={() =>
+            {swapId === w.id && blocked && localBranch && (
+              <SwapDialog
+                main={main}
+                branch={branch}
+                localBranch={localBranch}
+                busy={busy}
+                onClose={() => setSwapId(null)}
+                onSwap={() => {
+                  setSwapId(null);
                   void run(() => host.swapWithLocal(project.id, w.id), {
                     activity: {
                       at: w.id,
                       text: `Swapping with ${main}…`,
                       title: `Swapping branches with ${main}`,
                     },
-                  })
-                }
+                  });
+                }}
               />
             )}
           </>
@@ -729,8 +788,10 @@ export function PlaceTree({
     )
     .map(w => ({w, info: classify(w)}));
 
-  const activeEntries = classified.filter(
-    ({info}) => info.finished === null || !separatesClosed,
+  // Worktrees without an open thread go last, each part in its own order; the one being drafted in stays put.
+  const activeEntries = emptyLast(
+    classified.filter(({info}) => info.finished === null || !separatesClosed),
+    ({w, info}) => info.own.length === 0 && shared.draftPlace !== w.id,
   );
 
   const activeById = new Map(activeEntries.map(entry => [entry.w.id, entry]));
@@ -965,6 +1026,13 @@ export function PlaceTree({
         )
     : finishedEntries.filter(({w, info}) => isPinnedWorktree(w, info));
 
+  // What the folded section keeps out of sight; a row in view shows its own dot.
+  const hiddenFinishedThreads = finishedOpen
+    ? []
+    : finishedEntries
+        .filter(({w, info}) => !isPinnedWorktree(w, info))
+        .flatMap(({info}) => info.own);
+
   const cleanupAllFinished = () => {
     const dirtyCount = finishedEntries.filter(
       ({info}) => (info.ws?.dirty ?? 0) > 0,
@@ -1018,10 +1086,9 @@ export function PlaceTree({
 
   return (
     <>
-      {shared.groupId !== 'default' ||
-      (inStatus && mainThreads.length === 0 && !mainDrafting)
-        ? null
-        : localGroup}
+      {/* Threads assigned before git was initialized stay in their folder. Only Default owns the checkout. */}
+      {(mainThreads.length > 0 || mainDrafting || (isDefault && !inStatus)) &&
+        localGroup}
       {activeWorktreeGroups}
       {pending}
       {pl === 'local' &&
@@ -1052,7 +1119,14 @@ export function PlaceTree({
         // The hairline stays at full strength; only what's under it fades, so it matches the sidebar's other dividers. It
         // runs out to the column's left edge like theirs, but stops at the list's scrollbar lane on the right.
         <div className="mt-2 -ml-2 border-t border-hairline-soft pt-1 pl-2">
-          <div className="opacity-[0.72] transition-opacity duration-(--duration-fast) ease-(--ease-out) hover:opacity-100 focus-within:opacity-100 motion-reduce:transition-none dark:opacity-[0.52] dark:hover:opacity-[0.92] dark:focus-within:opacity-[0.92]">
+          <div
+            className={cn(
+              'opacity-[0.72] transition-opacity duration-(--duration-fast) ease-(--ease-out) hover:opacity-100 focus-within:opacity-100 motion-reduce:transition-none dark:opacity-[0.52] dark:hover:opacity-[0.92] dark:focus-within:opacity-[0.92]',
+              // Folded, a thread in here that needs you shows at full strength.
+              !finishedOpen &&
+                'has-[[data-need]]:opacity-100 dark:has-[[data-need]]:opacity-100',
+            )}
+          >
             <SidebarFoldRow>
               <SidebarFold
                 open={finishedOpen}
@@ -1061,6 +1135,12 @@ export function PlaceTree({
               >
                 Closed
               </SidebarFold>
+              <span className="mr-auto ml-0.5 flex">
+                <NeedMark
+                  threads={hiddenFinishedThreads}
+                  onOpenThread={shared.onOpenThread}
+                />
+              </span>
               <DropdownMenu>
                 <DropdownMenuTrigger
                   render={
@@ -1339,29 +1419,94 @@ function RemovingLine({
   );
 }
 
-/** Something to fix in a project's layout, under the place it concerns, with the one action that fixes it. */
-function RepairCard({
-  text,
-  action,
-  disabled,
-  onRun,
+function SwapInfo({
+  main,
+  branch,
+  onReview,
 }: {
-  text: string;
-  action: string;
-  disabled: boolean;
-  onRun: () => void;
-}) {
+  main: string;
+  branch: string;
+  onReview?: () => void;
+}): ReactNode {
+  const reason = `${main} can’t use ${branch} while it’s checked out here.`;
+
   return (
-    <div className="my-1 mr-1 ml-[26px] rounded-(--radius-sm) border border-hairline-soft bg-surface-card px-2 py-1.5 type-caption text-body-strong">
-      <p>{text}</p>
-      <button
-        type="button"
-        disabled={disabled}
-        onClick={onRun}
-        className="mt-1.5 cursor-pointer rounded-(--radius-xs) border border-hairline-soft bg-surface px-2 py-0.5 text-ink transition-colors hover:bg-hairline-soft disabled:cursor-default disabled:opacity-50"
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            className="relative z-10 flex size-5 shrink-0 items-center justify-center rounded-full text-amber-700 dark:text-amber-500 hover:bg-hairline-soft cursor-pointer aria-disabled:cursor-help"
+            aria-label={onReview ? 'Review swap with ' + main : reason}
+            aria-disabled={!onReview}
+            onClick={onReview}
+          />
+        }
       >
-        {action}
-      </button>
-    </div>
+        <InfoIcon size={13} />
+      </TooltipTrigger>
+      <TooltipContent
+        side="right"
+        className="max-w-60 whitespace-normal wrap-anywhere"
+      >
+        <span>
+          {reason}
+          {onReview && ' Click to review the swap.'}
+        </span>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+function SwapDialog({
+  main,
+  branch,
+  localBranch,
+  busy,
+  onClose,
+  onSwap,
+}: {
+  main: string;
+  branch: string;
+  localBranch: string;
+  busy: boolean;
+  onClose: () => void;
+  onSwap: () => void;
+}): ReactNode {
+  return (
+    <Dialog
+      open
+      onOpenChange={open => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Swap branches with {main}?</DialogTitle>
+          <DialogDescription>
+            Each thread stays with its branch. No branches are merged or
+            deleted.
+          </DialogDescription>
+        </DialogHeader>
+        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 rounded-md bg-floor-hover p-3 type-small text-muted-ink">
+          <dt>{main} gets</dt>
+          <dd className="font-mono type-caption wrap-anywhere text-ink">
+            {branch}
+          </dd>
+          <dt>Worktree gets</dt>
+          <dd className="font-mono type-caption wrap-anywhere text-ink">
+            {localBranch}
+          </dd>
+        </dl>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button disabled={busy} onClick={onSwap}>
+            Swap branches
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

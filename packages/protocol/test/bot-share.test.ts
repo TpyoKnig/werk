@@ -69,6 +69,20 @@ function sampleBot(extra: Record<string, unknown> = {}): Bot {
         fired: 4,
       },
       {
+        id: 'private',
+        when: {
+          source: 'mcp',
+          name: 'linear',
+          account: 'local',
+          event: 'issue',
+          arguments: {team: 'private'},
+        },
+        prompt: 'Report.',
+        enabled: true,
+        lastFiredAt: null,
+        fired: 0,
+      },
+      {
         id: 'trg-2',
         when: {
           source: 'loop',

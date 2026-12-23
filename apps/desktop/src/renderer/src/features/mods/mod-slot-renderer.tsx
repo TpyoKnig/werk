@@ -14,6 +14,7 @@ import {notify} from '@/lib/notify';
 import {cn} from '@/lib/utils';
 
 import {ModBoundary} from './mod-boundary';
+import {modMessageHandler} from './mod-bridge';
 import {useModUiContext} from './use-mod-ui';
 
 /** A panel or page that couldn't be drawn: what happened, and another try. */
@@ -130,12 +131,14 @@ function collectThemeVars(): {
 }
 
 function SandboxedModHtml({
+  threadId,
   modId,
   title,
   url,
   html,
   className,
 }: {
+  threadId?: string;
   modId: string;
   title: string;
   url?: string;
@@ -143,7 +146,7 @@ function SandboxedModHtml({
   className?: string;
 }) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
-  const {subscribeEvent} = useModUiContext();
+  const {subscribeEvent, openBrowserTab} = useModUiContext();
   const [nonce] = useState(() => {
     const bytes = new Uint8Array(16);
     crypto.getRandomValues(bytes);
@@ -186,50 +189,19 @@ function SandboxedModHtml({
   }, [nonce]);
 
   useEffect(() => {
-    const onMessage = (e: MessageEvent) => {
-      if (e.source !== iframeRef.current?.contentWindow) return;
-      const d = e.data as
-        | {
-            __loopModNonce?: string;
-            type?: string;
-            reqId?: number;
-            method?: string;
-            payload?: unknown;
-          }
-        | undefined;
-
-      if (!d || d.__loopModNonce !== nonce) return;
-
-      if (d.type === 'ready') {
-        pushTheme();
-
-        return;
-      }
-
-      if (d.type !== 'rpc' || !d.method) return;
-
-      const reqId = d.reqId;
-      void host
-        .modsRpc({id: modId, method: d.method, payload: d.payload})
-        .then(value => {
-          iframeRef.current?.contentWindow?.postMessage(
-            {__loopModNonce: nonce, type: 'rpc-res', reqId, ok: true, value},
-            '*',
-          );
-        })
-        .catch(err => {
-          iframeRef.current?.contentWindow?.postMessage(
-            {
-              __loopModNonce: nonce,
-              type: 'rpc-res',
-              reqId,
-              ok: false,
-              error: err instanceof Error ? err.message : String(err),
-            },
-            '*',
-          );
-        });
-    };
+    const onMessage = modMessageHandler({
+      frame: () => iframeRef.current?.contentWindow ?? null,
+      nonce,
+      modId,
+      ready: pushTheme,
+      rpc: (method, payload) => host.modsRpc({id: modId, method, payload}),
+      browserOpenModIds: async () =>
+        (await host.modsUiList()).browserOpenModIds,
+      openBrowserTab: async url => {
+        if (!openBrowserTab) throw new Error('Browser unavailable.');
+        await openBrowserTab(threadId, url);
+      },
+    });
 
     window.addEventListener('message', onMessage);
 
@@ -256,7 +228,7 @@ function SandboxedModHtml({
       offEvt();
       mo.disconnect();
     };
-  }, [modId, nonce, subscribeEvent, pushTheme]);
+  }, [modId, nonce, subscribeEvent, pushTheme, threadId, openBrowserTab]);
 
   return (
     <iframe
@@ -291,7 +263,12 @@ export function ModSlotRenderer({
   className?: string;
 }) {
   const {subscribeEvent, revision} = useModUiContext();
-  const [result, setResult] = useState<ModUiRenderResult | null>(null);
+  const [rendered, setRendered] = useState<{
+    result: ModUiRenderResult;
+    threadId?: string;
+  } | null>(null);
+
+  const result = rendered?.result;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -325,7 +302,10 @@ export function ModSlotRenderer({
 
     return () => {
       if (request !== requestRef.current) return;
-      if (outcome.next) setResult(outcome.next);
+      if (outcome.next) {
+        setRendered({result: outcome.next, threadId: stableContext.threadId});
+      }
+
       setError(outcome.error);
       setLoading(false);
     };
@@ -476,6 +456,8 @@ export function ModSlotRenderer({
           )
         ) : result?.kind === 'html' ? (
           <SandboxedModHtml
+            key={JSON.stringify([modId, rendered?.threadId])}
+            threadId={rendered?.threadId}
             modId={modId}
             title={title}
             url={result.url}

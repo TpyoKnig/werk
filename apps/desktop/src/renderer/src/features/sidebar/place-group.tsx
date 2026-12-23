@@ -24,7 +24,7 @@ const EASE =
   'duration-180 ease-(--ease-sidebar) motion-reduce:transition-none';
 
 /** Under a place's row, its threads hang on a quiet guide line, so the groups read apart without rules between them. */
-const GUIDE = 'ml-[15px] border-l border-hairline-soft pl-1';
+const GUIDE = 'place-threads ml-[15px] border-l border-hairline-soft pl-1';
 
 /**
  * A place and its threads, newest first, under its row. Every place starts open; folding one is remembered (see
@@ -36,6 +36,7 @@ export function PlaceGroup({
   place,
   threads,
   activeThreadId,
+  threadsOnly = false,
   drafting = false,
   draftParentId = null,
   defaultFolded = false,
@@ -49,6 +50,8 @@ export function PlaceGroup({
   /** The place's threads. */
   threads: ThreadSummary[];
   activeThreadId: string | null;
+  /** A named folder lists existing main threads without the checkout's draft or new-thread action. */
+  threadsOnly?: boolean;
   /** The place's new thread page is the one open. */
   drafting?: boolean;
   /** While `drafting`, the thread the open page drafts a sub-thread of, if it does. */
@@ -189,7 +192,7 @@ export function PlaceGroup({
   };
 
   return (
-    <div className="mb-1.5">
+    <div data-tree-place={header ? true : undefined} className="mb-1.5">
       {header?.({
         folded,
         onToggle: () => {
@@ -219,7 +222,7 @@ export function PlaceGroup({
           inert={folded}
         >
           {/* A new thread being shaped here, above the threads already started. */}
-          {!peekingDraft && (
+          {!threadsOnly && !peekingDraft && (
             <ul className="mt-0.5 flex flex-col gap-px empty:hidden">
               <DraftItem
                 project={project}
@@ -230,7 +233,7 @@ export function PlaceGroup({
             </ul>
           )}
           {/* Open with nothing under it, it says so and offers a quiet inline trigger to start the first thread here. */}
-          {own.length === 0 && !hasDraft && (
+          {!threadsOnly && own.length === 0 && !hasDraft && (
             <p className="mb-1 flex items-center gap-1 px-2 py-1 type-caption text-muted-soft">
               <span>No threads yet ·</span>
               <button

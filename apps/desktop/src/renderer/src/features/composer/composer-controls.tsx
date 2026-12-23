@@ -83,8 +83,8 @@ export function ComposerControls({
               modelId: m.id,
               effort: currentEffort ?? null,
               contextLimit:
-                currentContext != null && currentContext < m.contextWindow
-                  ? currentContext
+                currentContext != null
+                  ? Math.min(currentContext, m.contextWindow)
                   : null,
               ...(m.supportsFast ? {fast: isFast(m)} : {}),
             },
@@ -175,7 +175,10 @@ export function ComposerControls({
     onSettings(next);
 
     if (favoriteOf(m.id)) {
-      await updateFavoriteDefaults(m.id, {contextLimit: savedLimit});
+      // A favorite keeps the full window as a number, or it would fall back to the model's lower default cap.
+      await updateFavoriteDefaults(m.id, {
+        contextLimit: Math.min(n, m.contextWindow),
+      });
     }
   };
 

@@ -111,16 +111,18 @@ export function suggestRules(action: PendingAction): PermissionRule[] {
       // A bot's own settings and new bots are asked about each time: a standing yes would let it widen its own reach.
       if (action.proposal.domain === 'bot') return [];
 
-      // Memory is offered per scope: keeping preferences about the user is a different call from project facts.
-      return action.proposal.domain === 'memory'
-        ? [
-            allow({
-              kind: 'app',
-              domain: 'memory',
-              scope: action.proposal.scope.kind,
-            }),
-          ]
-        : [allow({kind: 'app', domain: action.proposal.domain})];
+      if (action.proposal.domain === 'memory') {
+        const scope = action.proposal.scope.kind;
+
+        // A named project's memory always waits for the user in the memory inbox: there's no standing yes for it.
+        // Otherwise memory is offered per scope: keeping preferences about the user is a different call from project
+        // facts.
+        return scope === 'group'
+          ? []
+          : [allow({kind: 'app', domain: 'memory', scope})];
+      }
+
+      return [allow({kind: 'app', domain: action.proposal.domain})];
     case 'question':
       return [];
   }

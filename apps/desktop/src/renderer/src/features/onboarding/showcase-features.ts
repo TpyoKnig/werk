@@ -1,19 +1,17 @@
 import {
+  BlocksIcon,
   BrainIcon,
   CalendarClockIcon,
-  GlobeIcon,
-  LayoutDashboardIcon,
+  LayersIcon,
   PlugIcon,
   SparklesIcon,
-  ZapIcon,
 } from 'lucide-react';
 
 export type FeatureId =
   | 'bots-team'
-  | 'bots-threads'
   | 'memory'
+  | 'mods'
   | 'apps'
-  | 'views'
   | 'prototypes'
   | 'browser';
 
@@ -28,19 +26,11 @@ export interface ShowcaseFeature {
 export const SHOWCASE_FEATURES: ShowcaseFeature[] = [
   {
     id: 'bots-team',
-    shortLabel: 'Connected automations',
-    title: 'Bots work together and hand off tasks',
+    shortLabel: 'Threads & bots',
+    title: 'Threads for deep work, bots that team up and trigger',
     subtitle:
-      'Give each bot a focused job. They run scheduled routines, ask other bots for help, and surface approvals right in your chat.',
+      'Run multi-step threads with your apps and schedules, let bots hand off tasks to each other, and wake bots automatically on triggers.',
     icon: CalendarClockIcon,
-  },
-  {
-    id: 'bots-threads',
-    shortLabel: 'Bots & threads',
-    title: 'Bots launch threads, and threads trigger bots',
-    subtitle:
-      'A bot can spin up a dedicated thread for heavy work and bring back its report. Or wake a bot automatically whenever a thread finishes or needs you.',
-    icon: ZapIcon,
   },
   {
     id: 'memory',
@@ -51,6 +41,14 @@ export const SHOWCASE_FEATURES: ShowcaseFeature[] = [
     icon: BrainIcon,
   },
   {
+    id: 'mods',
+    shortLabel: 'Mods',
+    title: 'Extend n8n Werk with mods built to order',
+    subtitle:
+      'Ask n8n Werk to build custom sidebar panels, status pills, shortcuts, or bridges right into your workspace - toggle or tweak them anytime.',
+    icon: BlocksIcon,
+  },
+  {
     id: 'apps',
     shortLabel: 'Connected apps',
     title: 'Work across all your tools in one thread',
@@ -59,27 +57,19 @@ export const SHOWCASE_FEATURES: ShowcaseFeature[] = [
     icon: PlugIcon,
   },
   {
-    id: 'views',
-    shortLabel: 'Rich views',
-    title: 'Interactive native cards instead of walls of text',
-    subtitle:
-      'Metrics, charts, schedules, and comparisons render as live interactive cards with expandable details and tabs right in chat.',
-    icon: LayoutDashboardIcon,
-  },
-  {
     id: 'prototypes',
-    shortLabel: 'Prototypes',
-    title: 'Click through live UI variants before you build',
+    shortLabel: 'Build & learn visually',
+    title: 'Prototypes, diagrams, and rich views right in chat',
     subtitle:
-      'Ask n8n Werk to mock up a screen, flow, or component. Compare interactive options side by side, test states, and check responsive widths.',
+      'Compare interactive UI variants, map systems with live Mermaid diagrams, or render data as native cards instead of walls of text.',
     icon: SparklesIcon,
   },
   {
     id: 'browser',
-    shortLabel: 'Built-in browser',
-    title: 'Browse and automate together in one tab',
+    shortLabel: 'Built-in artifacts',
+    title: 'Browser, terminal, and code review built right in',
     subtitle:
-      'n8n Werk opens pages in its built-in browser with persistent sign-ins, clicking, filling forms, and pausing for you to take over anytime.',
-    icon: GlobeIcon,
+      'Browse with persistent sign-ins, run commands in a live terminal, and review diffs or annotate lines directly so n8n Werk knows what to change.',
+    icon: LayersIcon,
   },
 ];

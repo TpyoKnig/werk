@@ -57,7 +57,7 @@ interface ProjectTasksProps {
   group: WorkspaceGroup;
   compact: boolean;
   linkedThreads: Map<string, string>;
-  onStart: (issue: LinearIssue | TodoItem) => void;
+  onStart?: (issue: LinearIssue | TodoItem) => void;
 }
 
 const DIRECT = 'direct';
@@ -333,7 +333,7 @@ function sourcesFor({
             url={t.url}
             state={taskState(t)}
             thread={t.linkedThreadId ?? undefined}
-            onStart={() => onStart(t)}
+            onStart={onStart && (() => onStart(t))}
           >
             <Button
               variant="ghost"

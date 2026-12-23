@@ -1,5 +1,8 @@
+import {usesProjectThreads} from '@n8n-werk/protocol/host-api/types';
+
 import type {AppContext} from '../app-context';
 import type {Handlers} from '../dispatcher';
+import {validateProjectTicket} from '../issues/issue-service';
 import {requireProjects} from '../issues/projects-flag';
 import {threadOwnSettings} from '../threads/thread-defaults';
 import type {WorktreeService} from '../worktrees/worktree-service';
@@ -29,15 +32,20 @@ function requireTodos(ctx: AppContext): void {
 
 export function projectTaskStarter(
   ctx: AppContext,
-  worktrees: Pick<WorktreeService, 'create'>,
+  worktrees: Pick<WorktreeService, 'create' | 'status'>,
 ): Handlers['startProjectTask'] {
   const starting = new Set<string>();
 
-  return async (projectId, groupId, taskId, branch, title) => {
+  return async (projectId, groupId, task, branch, title) => {
     const {store, settings, todos} = ctx;
+
+    const taskId = typeof task === 'string' ? task : task.issueId;
 
     const check = () => {
       requireProjects(ctx);
+      if (ctx.bots.ofProject(projectId))
+        throw new Error('A bot has just the one conversation.');
+      if (typeof task !== 'string') return;
       requireTodos(ctx);
       const group = store
         .project(projectId)
@@ -45,8 +53,6 @@ export function projectTaskStarter(
 
       if (!group?.taskIds?.includes(taskId))
         throw new Error('Task is no longer linked to this project.');
-      if (ctx.bots.ofProject(projectId))
-        throw new Error('A bot has just the one conversation.');
       todos.checkProjectTask(taskId, title);
     };
 
@@ -56,34 +62,81 @@ export function projectTaskStarter(
     try {
       check();
       const placement = ctx.effectivePlacement('local');
-      const {worktreeId, message} = await worktrees.create(
-        projectId,
-        {branch, placement},
-        false,
-      );
+      let worktreeId: string | undefined;
 
-      if (!worktreeId) throw new Error(message || 'Could not create worktree.');
+      if (typeof task !== 'string') {
+        if (branch !== null)
+          throw new Error('Expected a direct ticket thread.');
+        const fresh = await validateProjectTicket(
+          ctx,
+          projectId,
+          groupId,
+          taskId,
+        );
+
+        if (fresh.title !== title)
+          throw new Error('Ticket changed. Refresh and review again.');
+      } else if (branch !== null) {
+        const made = await worktrees.create(
+          projectId,
+          {branch, placement},
+          false,
+        );
+
+        if (!made.worktreeId)
+          throw new Error(made.message || 'Could not create worktree.');
+        worktreeId = made.worktreeId;
+      }
+
+      // The folder may have become a checkout since the page opened (or while validating a ticket).
+      if (branch === null) {
+        const status = await worktrees.status(projectId, placement);
+        const project = store.project(projectId);
+        if (
+          !project ||
+          status.git ||
+          !usesProjectThreads(project) ||
+          project.cloud?.state === 'ready'
+        )
+          throw new Error(
+            'This workspace requires a worktree. Refresh and start again.',
+          );
+      }
 
       let threadId: string | undefined;
 
       try {
         check();
-        store.moveWorktreesToGroup(projectId, groupId, [worktreeId]);
+        if (worktreeId)
+          store.moveWorktreesToGroup(projectId, groupId, [worktreeId]);
         const modelId = settings.modelFor(null)?.id;
         threadId = store.createThread(
           projectId,
-          title.slice(0, 200),
+          (typeof task === 'string' ? title : taskId + ' ' + title).slice(
+            0,
+            200,
+          ),
           modelId,
           worktreeId,
           placement,
-          threadOwnSettings(settings, modelId),
+          {
+            ...threadOwnSettings(settings, modelId),
+            ...(!worktreeId &&
+              groupId !== 'default' && {workspaceGroupId: groupId}),
+          },
         ).id;
 
-        await todos.attachProjectThread(taskId, threadId);
+        if (typeof task === 'string')
+          await todos.attachProjectThread(taskId, threadId);
+        else
+          store.updateThread(threadId, {
+            issue: {id: taskId, provider: 'linear', source: 'user'},
+          });
       } catch (error) {
         if (threadId) store.deleteThread(threadId);
         // Setup hooks may have written files, so keep the checkout.
         ctx.broadcastWorkspace();
+        if (!worktreeId) throw error;
         const reason = error instanceof Error ? error.message : String(error);
         throw new Error(reason + ' Worktree retained on ' + branch + '.');
       }

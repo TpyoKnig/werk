@@ -1,4 +1,8 @@
-import type {ScriptStep, ToolFileEdit} from '@n8n-werk/protocol';
+import type {
+  MemoryProposalRef,
+  ScriptStep,
+  ToolFileEdit,
+} from '@n8n-werk/protocol';
 
 /** Hint for how the model boundary (`ToolRunner`) should spill an oversized tool output to disk. */
 export interface ToolSpillHint {
@@ -27,6 +31,8 @@ export interface ToolResultMeta {
   job?: string;
   /** Process exit code when the tool ran a command to completion. */
   exitCode?: number;
+  /** The memory proposal the call made, which the transcript shows as a card the user answers when they like. */
+  memoryProposal?: MemoryProposalRef;
 }
 
 export interface ToolResult {

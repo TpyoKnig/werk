@@ -34,6 +34,7 @@ export const ModPermission = z.enum([
   'bots.events',
   'bots.prompt',
   'ui.slots',
+  'browser.open',
   'workspace.read',
   'network',
 ]);
@@ -253,6 +254,8 @@ export interface ModComposerBannerContribution {
 
 /** Snapshot of all UI contributions currently registered by active mods. */
 export interface ModUiSnapshot {
+  /** Active mods allowed to open local tools in the signed-in browser. */
+  browserOpenModIds?: string[];
   panels: ModPanelContribution[];
   railPages: ModRailContribution[];
   commands: ModCommandContribution[];

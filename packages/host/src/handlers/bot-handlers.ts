@@ -4,7 +4,7 @@ import type {BotInput} from '@n8n-werk/protocol/host-api/bots';
 import type {AppContext} from '../app-context';
 import {botActivity, botPace} from '../bots/bot-activity';
 import {smallModel} from '../bots/bot-gate';
-import {usableApps} from '../composition/bots';
+import {saveBot, usableApps} from '../composition/bots';
 import type {Handlers} from '../dispatcher';
 
 type BotHandlers = Pick<
@@ -23,13 +23,24 @@ type BotHandlers = Pick<
 export function botHandlers(
   ctx: Pick<
     AppContext,
-    'bots' | 'settings' | 'catalog' | 'mcp' | 'threads' | 'telemetry'
+    | 'bots'
+    | 'botEvents'
+    | 'settings'
+    | 'catalog'
+    | 'mcp'
+    | 'threads'
+    | 'telemetry'
   >,
 ): BotHandlers {
   return {
-    listBots: () => ctx.bots.view(),
-    saveBot: (id, input) => {
-      const bot = ctx.bots.save(id, input);
+    listBots: async () => {
+      const view = await ctx.bots.view();
+      ctx.botEvents?.describe(view.bots);
+
+      return view;
+    },
+    saveBot: async (id, input) => {
+      const bot = await saveBot(ctx, id, input);
 
       if (!id) {
         ctx.telemetry.track('bot_created', {

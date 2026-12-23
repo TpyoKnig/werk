@@ -1409,6 +1409,18 @@ test('favoriteModels persist with per-favorite effort and context defaults', asy
         contextLimit: chosenContext,
       },
     ]);
+
+    // A favorite set to the full window keeps it, also when the model has a lower cap of its own.
+    store.updateModel(reasoningModel.id, {contextLimit: 200_000});
+    store.update({
+      favoriteModels: [{modelId: reasoningModel.id, contextLimit: 400_000}],
+    });
+
+    assert.equal(store.favoriteModels[0]?.contextLimit, 400_000);
+    assert.equal(
+      threadOwnSettings(store, reasoningModel.id).contextLimit,
+      400_000,
+    );
   } finally {
     rmSync(tmp, {recursive: true, force: true});
   }

@@ -20,6 +20,17 @@ const {defineConfig} = await import(
   pathToFileURL(require.resolve('vite')).href
 );
 
+// PREVIEW_OUT must be a plain "out" or "out-*" folder name, because the build empties it first.
+const previewOutDir = () => {
+  const name = process.env.PREVIEW_OUT ?? 'out';
+  if (!/^out(-[\w.-]+)?$/.test(name))
+    throw new Error(
+      `PREVIEW_OUT must be "out" or start with "out-" (got "${name}"); the build empties that folder.`,
+    );
+
+  return path.join(here, name);
+};
+
 export default defineConfig({
   root: path.join(here, 'src'),
   base: './',
@@ -61,11 +72,28 @@ export default defineConfig({
         );
       },
     },
+    {
+      // Optional: PREVIEW_STRIP=<file suffix>:<regex> removes matching lines from one real source file, so a build
+      // shows the UI without a change. Builds the "before" of a before/after pair from the working tree.
+      name: 'strip-for-before',
+      enforce: 'pre',
+      transform(code: string, id: string) {
+        const [suffix, pattern] = (process.env.PREVIEW_STRIP ?? '').split(
+          /:(.*)/s,
+        );
+
+        if (!suffix || !pattern || !id.split('?')[0]!.endsWith(suffix))
+          return null;
+
+        return code.replace(new RegExp(pattern, 'gm'), '');
+      },
+    },
     react(),
     tailwindcss(),
   ],
   build: {
-    outDir: path.join(here, 'out'),
+    // PREVIEW_OUT names another output folder, so one source can be built twice (see "Before and after" in SKILL.md).
+    outDir: previewOutDir(),
     emptyOutDir: true,
     chunkSizeWarningLimit: 10_000,
   },

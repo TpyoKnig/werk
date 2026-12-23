@@ -82,20 +82,31 @@ export function DeleteProject({
           <div className="space-y-3 text-sm">
             <p>
               <strong>
-                {count(impact.worktrees, 'worktree')} and{' '}
+                {impact.worktrees > 0 &&
+                  count(impact.worktrees, 'worktree') + ' and '}
                 {count(impact.threads, 'thread')}
               </strong>{' '}
-              will move to the Default project.
+              will move to “No project”.
             </p>
             <p>
               Werk will remove {count(impact.links, 'task or project link')} and
               all project notes.
               {impact.hasOrchestrator &&
-                ' Its Orchestrator conversation will be archived.'}
+                ' Its Orchestrator conversations will be archived.'}
             </p>
+            {impact.memories > 0 && (
+              <p>
+                <strong>
+                  {impact.memories === 1
+                    ? '1 memory'
+                    : impact.memories + ' memories'}
+                </strong>{' '}
+                will be deleted.
+              </p>
+            )}
             <p className="text-muted-ink">
-              Git branches, files, conversation history, and source tasks will
-              not change.
+              {impact.worktrees > 0 ? 'Git branches, files' : 'Files'},
+              conversation history, and source tasks will not change.
             </p>
           </div>
         )}

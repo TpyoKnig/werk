@@ -68,7 +68,7 @@ export function WelcomeStep({onStart}: {onStart: () => void}) {
   return (
     <div
       key="welcome"
-      className="flex w-full max-w-[940px] flex-col gap-3.5 animate-in fade-in slide-in-from-bottom-2 duration-200"
+      className="flex w-full max-w-[960px] flex-col gap-3.5 animate-in fade-in slide-in-from-bottom-2 duration-200"
     >
       <div className="mb-5 flex justify-center">
         <div className="inline-flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 rounded-full border border-hairline-soft bg-surface/90 px-3 py-1 text-[12px] text-muted-ink shadow-[0_2px_10px_-4px_rgba(0,0,0,0.35)]">
@@ -85,7 +85,7 @@ export function WelcomeStep({onStart}: {onStart: () => void}) {
         </div>
       </div>
 
-      <div className="grid w-full grid-cols-1 gap-6 md:grid-cols-[264px_minmax(0,1fr)] md:items-stretch">
+      <div className="grid w-full grid-cols-1 gap-6 md:grid-cols-[264px_minmax(0,1fr)] md:items-stretch md:gap-x-10 md:gap-y-4">
         <div className="flex flex-col justify-between">
           <div>
             <div className="px-1">
@@ -197,10 +197,7 @@ export function WelcomeStep({onStart}: {onStart: () => void}) {
           role="tabpanel"
           className="flex flex-col overflow-hidden rounded-2xl border border-hairline bg-surface-card/35 shadow-[0_12px_36px_-18px_rgba(0,0,0,0.28)] animate-in fade-in duration-150 md:h-[556px]"
         >
-          <div className="min-h-[340px] flex-1 overflow-y-auto">
-            <ShowcaseStage id={feature.id} />
-          </div>
-          <div className="shrink-0 border-t border-hairline-soft bg-surface px-5 py-3.5 md:h-[88px]">
+          <div className="shrink-0 border-b border-hairline-soft bg-surface px-5 py-3.5 md:h-[88px]">
             <div className="text-[14px] font-semibold text-ink">
               {feature.title}
             </div>
@@ -208,13 +205,16 @@ export function WelcomeStep({onStart}: {onStart: () => void}) {
               {feature.subtitle}
             </p>
           </div>
+          <div className="min-h-[340px] flex-1 overflow-y-auto">
+            <ShowcaseStage id={feature.id} />
+          </div>
         </div>
-      </div>
 
-      <p className="mt-4 mb-2 text-center text-[11.5px] leading-relaxed text-muted-soft">
-        Werk shares usage data and crash reports with n8n to improve the app.
-        You can turn this off in Settings.
-      </p>
+        <p className="mb-2 px-1 text-center text-[11.5px] leading-relaxed text-muted-soft md:col-start-2">
+          Werk shares usage data and crash reports with n8n to improve the app.
+          You can turn this off in Settings.
+        </p>
+      </div>
     </div>
   );
 }

@@ -1,4 +1,5 @@
 export {ModBoundary} from './mod-boundary';
+export {openModTab} from './mod-browser';
 export {ModComposerBanner} from './mod-composer-banner';
 export {ModMenuItems} from './mod-menu-items';
 export {ModRightSidebar} from './mod-right-sidebar';

@@ -3,8 +3,6 @@ import type {ThreadSummary} from '@n8n-werk/protocol/host-api/types';
 
 import {useProjects} from '@/features/settings/use-projects';
 import {host} from '@/lib/host';
-import {ipcErrorMessage} from '@/lib/ipc-error';
-import {notify} from '@/lib/notify';
 
 import {confirmDeleteBot} from './bot-delete';
 import {BotEditPage} from './bot-edit-page';
@@ -42,12 +40,8 @@ export function BotPages({
       // A bot's settings go back to its conversation.
       onCancel={() => (existing ? onOpenBot(existing) : onLeave())}
       onSave={async input => {
-        try {
-          // Saved, the bot's conversation opens: a new one ready to say hi to, a changed one where it was.
-          onOpenBot(await host.saveBot(page.id, input));
-        } catch (err) {
-          notify(ipcErrorMessage(err), 'error');
-        }
+        // Saved, the bot's conversation opens: a new one ready to say hi to, a changed one where it was.
+        onOpenBot(await host.saveBot(page.id, input));
       }}
       onDelete={bot => confirmDeleteBot(bot, () => onLeave(bot.id))}
       busyReason={

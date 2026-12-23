@@ -3,6 +3,7 @@ import {basename} from 'node:path';
 
 import {
   appendCommitTrailers,
+  generateThreadNames,
   generateThreadTitle,
   minimalReasoning,
   resolveModel,
@@ -24,6 +25,7 @@ import type {OtherThread} from '../git/thread-commit';
 import {CloudThreadGit} from '../git/thread-git/cloud';
 import {LocalThreadGit} from '../git/thread-git/local';
 import type {ThreadGit} from '../git/thread-git/thread-git';
+import {isPastOrchestrator} from '../issues/project-members';
 import {requireProjects} from '../issues/projects-flag';
 import type {ThreadMeta} from '../stores/workspace-store';
 import {smallThreadModel} from '../thread-model';
@@ -55,6 +57,9 @@ import {
   worktreeService,
   type WorktreeService,
 } from '../worktrees/worktree-service';
+
+/** How long a new worktree waits for a model-written title and branch name before using the first words of the message. */
+const NAMES_TIMEOUT_MS = 4000;
 
 type ThreadHandlers = Pick<
   Handlers,
@@ -235,7 +240,14 @@ export function threadHandlers(
       : `c:${at.projectId}:${at.worktreeId ?? ''}:${at.placement ?? ''}`;
 
   return {
-    newThread(projectId, worktreeId, placement, parentId) {
+    newThread(projectId, worktreeId, placement, parentId, groupId) {
+      if (groupId !== undefined) {
+        requireProjects(ctx);
+        if (worktreeId)
+          throw new Error('A worktree already determines the project.');
+        store.threadGroup(projectId, groupId);
+      }
+
       // A sub-thread works where its parent does, and starts linked to it once its first message is sent.
       if (parentId) {
         const parent = store.thread(parentId);
@@ -245,8 +257,14 @@ export function threadHandlers(
           throw new Error('Restore the thread to start a sub-thread of it.');
         if (parent.orchestratorGroupId)
           throw new Error(
-            'Ask the project orchestrator to start a thread in a worktree.',
+            'Ask the project orchestrator to start a child thread.',
           );
+        if (
+          groupId !== undefined &&
+          (parent.worktreeId ||
+            groupId !== (parent.workspaceGroupId ?? 'default'))
+        )
+          throw new Error('A sub-thread inherits its parent’s project.');
         if (parent.startedBy) throw new Error('Sub-threads go one level deep.');
         if (ctx.cloudHidden(parent)) throw new CloudOffError();
         if (ctx.bots.ofProject(projectId))
@@ -257,6 +275,7 @@ export function threadHandlers(
           parent.worktreeId ?? null,
           parent.placement ?? 'local',
           parent.id,
+          parent.workspaceGroupId,
         );
 
         return;
@@ -293,7 +312,7 @@ export function threadHandlers(
                 'Cloud threads need a cloud sandbox. Set one up in Settings.')
             : 'Threads on this host run in the cloud.',
         );
-      ctx.activate(projectId, null, effectiveWorktreeId, where);
+      ctx.activate(projectId, null, effectiveWorktreeId, where, null, groupId);
     },
 
     createReviewThread(projectId, worktreeId, title) {
@@ -465,6 +484,10 @@ export function threadHandlers(
         if (archived && (ctx.bots.ofThread(id) || meta.orchestratorGroupId))
           continue;
         if (!archived) requireOrchestratorProject(meta);
+        if (!archived && isPastOrchestrator(store, meta))
+          throw new Error(
+            'The project’s Orchestrator has a newer conversation. This one stays archived.',
+          );
 
         if (archived) {
           if (ctx.threads.status(id) !== 'idle') {
@@ -575,8 +598,11 @@ export function threadHandlers(
       const draftWorktreeId = store.draftWorktreeId;
       const placement = ctx.env.cloudOnly ? 'cloud' : store.draftPlacement;
       const draftParentId = store.draftParentId;
+      const draftGroupId = store.draftGroupId;
       const prepared = await prepareAttachments(attachments);
       const created = !threadId;
+      // Written together with the branch name when a new worktree needed one, so there is no title to fetch later.
+      let modelTitle: string | null = null;
 
       if (!threadId) {
         // A blank thread becomes real with its first message.
@@ -585,13 +611,29 @@ export function threadHandlers(
         let worktreeId = draftWorktreeId ?? undefined;
 
         // A sub-thread works where its parent does, so it never moves to a worktree of its own.
-        if (!worktreeId && freshWorktree && !intent && !draftParentId) {
+        if (
+          !worktreeId &&
+          freshWorktree &&
+          !intent &&
+          !draftParentId &&
+          !draftGroupId
+        ) {
           worktreeId =
-            (await worktrees.createForNewThread(projectId, placement, text)) ??
-            undefined;
+            (await worktrees.createForNewThread(
+              projectId,
+              placement,
+              text,
+              async () => {
+                const names = await suggestNames(text, projectId);
+                modelTitle = names.title;
+
+                return names.slug ?? names.title;
+              },
+            )) ?? undefined;
         }
 
         const title =
+          modelTitle ||
           text.trim() ||
           attachments
             .map(a => ('path' in a ? basename(a.path) : a.name))
@@ -607,6 +649,7 @@ export function threadHandlers(
           placement,
           {
             ...threadOwnSettings(settings, modelId),
+            ...(draftGroupId && {workspaceGroupId: draftGroupId}),
             // Drafted as a sub-thread: it's listed under its parent and links back to it.
             ...(draftParentId &&
               store.thread(draftParentId) && {startedBy: draftParentId}),
@@ -632,18 +675,13 @@ export function threadHandlers(
       }
 
       if (created) {
-        ctx.telemetry.track('thread_created', {
-          source: 'user',
-          has_worktree: Boolean(store.thread(threadId)?.worktreeId),
-          is_cloud_sandbox: placement === 'cloud',
-        });
-
         // Only switch to the new thread if the user is still on the blank draft they sent from; don't yank them back if they navigated away while a worktree was being created.
         const stillOnDraft =
           store.activeProjectId === projectId &&
           !store.activeThreadId &&
           store.draftWorktreeId === draftWorktreeId &&
-          store.draftParentId === draftParentId;
+          store.draftParentId === draftParentId &&
+          store.draftGroupId === draftGroupId;
 
         if (stillOnDraft) ctx.activate(projectId, threadId);
         else ctx.broadcastWorkspace();
@@ -660,7 +698,8 @@ export function threadHandlers(
         ctx.telemetry.track('bot_interacted', {action: 'message_sent'});
       }
 
-      if (created && text.trim()) void retitle(threadId, text);
+      if (created && modelTitle) topicTracker.onRetitled(threadId, modelTitle);
+      else if (created && text.trim()) void retitle(threadId, text);
       else if (!created && text.trim())
         void topicTracker.onMessageSent(threadId, text, intent);
 
@@ -914,12 +953,6 @@ export function threadHandlers(
         throw err;
       }
 
-      ctx.telemetry.track('thread_created', {
-        source: 'user',
-        has_worktree: false,
-        is_cloud_sandbox: placement === 'cloud',
-      });
-
       ctx.broadcastWorkspace();
       const firstTurn =
         maxSteps !== undefined || observeOnFinish !== undefined
@@ -1022,9 +1055,10 @@ export function threadHandlers(
       return threadGit(at).discard(paths, stage);
     },
 
-    async getBranchLog(at, base) {
-      return shareGitRead(`branchLog:${atKey(at)}:${base ?? ''}`, () =>
-        threadGit(at).branchLog(base),
+    async getBranchLog(at, base, prTarget) {
+      return shareGitRead(
+        `branchLog:${atKey(at)}:${base ?? ''}:${prTarget ?? ''}`,
+        () => threadGit(at).branchLog(base ?? undefined, prTarget ?? undefined),
       );
     },
 
@@ -1069,18 +1103,24 @@ export function threadHandlers(
       ctx.checkoutWatch.stop();
     },
 
-    async getBranchPr(threadId) {
-      const pr = await shareGitRead(`branchPr:${threadId}`, () =>
-        threadGit(threadId).branchPr(),
+    async getBranchPr(at) {
+      const key =
+        typeof at === 'string'
+          ? at
+          : `${at.projectId}:${at.worktreeId ?? ''}:${at.placement ?? ''}`;
+
+      const pr = await shareGitRead(`branchPr:${key}`, () =>
+        threadGit(at).branchPr(),
       );
 
-      if (pr) void ctx.linearTriggers.threadPr(threadId, pr);
+      if (pr && typeof at === 'string')
+        void ctx.linearTriggers.threadPr(at, pr);
 
       return pr;
     },
 
-    async postPrReview(threadId, input) {
-      return threadGit(threadId).postPrReview(input);
+    async postPrReview(at, input) {
+      return threadGit(at).postPrReview(input);
     },
 
     async commitStaged(at, message) {
@@ -1107,8 +1147,11 @@ export function threadHandlers(
       return threadGit(at).diff(path, stage, base);
     },
 
-    async getFileDiffs(threadId, paths, scope) {
-      return threadGit(threadId).diffs(paths, scope);
+    async getFileDiffs(at, paths, scope) {
+      if (!scope && typeof at !== 'string')
+        throw new Error('A checkout with no thread needs a scope.');
+
+      return threadGit(at).diffs(paths, scope);
     },
 
     async attachmentPreview(threadId, id) {
@@ -1158,6 +1201,35 @@ export function threadHandlers(
       return attachmentText(store.attachmentsDir(threadId), id);
     },
   };
+
+  /**
+   * A title and a branch name for a new thread and its worktree, written by the small model in one call.
+   * Best effort within a few seconds: both null (so the first words of the message are used) on any failure.
+   */
+  async function suggestNames(
+    message: string,
+    projectId: string,
+  ): Promise<{title: string | null; slug: string | null}> {
+    const none = {title: null, slug: null};
+    if (!message.trim()) return none;
+
+    try {
+      const small = smallThreadModel(ctx, undefined, projectId);
+      if (!small) return none;
+
+      return await generateThreadNames({
+        model: small.model,
+        providerOptions: small.providerOptions,
+        message,
+        branch: true,
+        abortSignal: AbortSignal.timeout(NAMES_TIMEOUT_MS),
+      });
+    } catch (err) {
+      console.error('Thread names error:', err);
+
+      return none;
+    }
+  }
 
   /**
    * Replaces a new thread's title, its first message cut short, with one a small model writes.

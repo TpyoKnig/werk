@@ -246,6 +246,16 @@ export function AppContextMenu() {
         return;
       }
 
+      // Close any open Base UI context menu (e.g. SaveMenu) before showing the fallback menu so they never stack.
+      // Only dispatch Escape when another context menu popup is actually open so we don't close dialogs/popovers.
+      if (
+        document.querySelector('[data-slot="context-menu-content"][data-open]')
+      ) {
+        window.dispatchEvent(
+          new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}),
+        );
+      }
+
       setActiveKey(null);
       setPos({left: req.x, top: req.y});
       setMenu({x: req.x, y: req.y, entries});

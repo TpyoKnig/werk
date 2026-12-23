@@ -451,8 +451,17 @@ describe('End-to-end telemetry emission & scrubbing', () => {
 
     telemetry.track('usage_page_viewed', {});
     telemetry.track('context_page_viewed', {turn_count: 5});
+    telemetry.track('turn_started', {
+      provider: 'anthropic',
+      model: 'claude-opus-4-6',
+      context_limit: 200_000,
+      context_window: 1_000_000,
+      has_attachments: false,
+      is_bot: false,
+      source: 'user',
+    });
 
-    assert.equal(captured.length, 10);
+    assert.equal(captured.length, 11);
     assert.equal(captured[0]!.properties.provider, 'openai');
     assert.equal(captured[0]!.properties.model, 'gpt-realtime');
     assert.equal(captured[3]!.properties.duration_ms, 4200);
@@ -462,5 +471,7 @@ describe('End-to-end telemetry emission & scrubbing', () => {
     assert.equal(captured[6]!.properties.source, 'file');
     assert.equal(captured[7]!.properties.trigger_kind, 'thread.finished');
     assert.equal(captured[9]!.properties.turn_count, 5);
+    assert.equal(captured[10]!.properties.context_limit, 200_000);
+    assert.equal(captured[10]!.properties.context_window, 1_000_000);
   });
 });

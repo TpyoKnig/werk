@@ -11,6 +11,7 @@ import {readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach, test} from 'node:test';
+import {runInNewContext} from 'node:vm';
 
 import {parseSkill} from '@n8n-werk/core';
 import {Session} from '@n8n-werk/core';
@@ -875,6 +876,7 @@ test('registers UI slots (panel, rail, command, thread badge/menu, status pills)
 
   assert.equal(htmlRes.kind, 'html');
   assert.match(htmlRes.html, /tmux sidebar/);
+  assert.doesNotMatch(htmlRes.html, /openBrowserTab: function/);
 
   const toggled = (await manager.callRpc('rig-panel', 'toggle', undefined)) as {
     running: boolean;
@@ -917,6 +919,101 @@ test('registers UI slots (panel, rail, command, thread badge/menu, status pills)
   assert.equal(afterDisable.threadMenus.length, 0);
   assert.equal(afterDisable.statusPills.length, 0);
 
+  await manager.stop();
+});
+
+test('only active mods with browser.open get browser access in panel and rail HTML', async () => {
+  const {manager, userDir} = await createHarness();
+  const dir = join(userDir, 'local-tools');
+  mkdirSync(dir, {recursive: true});
+  const manifest = (permissions: string[]) =>
+    writeFileSync(
+      join(dir, 'mod.json'),
+      JSON.stringify({
+        id: 'local-tools',
+        name: 'Tools',
+        description: 'Local tools',
+        host: 'host.ts',
+        permissions,
+      }),
+    );
+
+  manifest(['ui.slots', 'browser.open']);
+  writeFileSync(
+    join(dir, 'host.ts'),
+    `export default {
+    onStart(ctx) {
+      ctx.ui.registerPanel({id: 'tool', title: 'Tool', renderHtml: () => '<p>panel</p>'});
+      ctx.ui.registerRailPage({id: 'tool', title: 'Tool', render: () => ({kind: 'html', html: '<p>rail</p>'})});
+    }
+  }`,
+  );
+
+  await manager.start();
+  assert.deepEqual(manager.uiSnapshot().browserOpenModIds, ['local-tools']);
+
+  const render = async (kind: 'panel' | 'rail') => {
+    const slot = await manager.renderUi({
+      modId: 'local-tools',
+      kind,
+      slotId: 'tool',
+    });
+
+    assert.equal(slot.kind, 'html');
+    const script = slot.html.match(/<script>([\s\S]+?)<\/script>/)?.[1];
+    assert.ok(script);
+    const sent: unknown[] = [];
+    let receive!: (event: {data: unknown}) => void;
+    const frame = {
+      parent: {
+        postMessage: (data: unknown) => sent.push(structuredClone(data)),
+      },
+      addEventListener: (_type: string, fn: typeof receive) => {
+        receive = fn;
+      },
+    };
+
+    const api = runInNewContext(script + ';window.n8nWerkMod', {
+      window: frame,
+      URLSearchParams,
+      location: {search: '?nonce=test'},
+      document: {querySelector: () => null},
+    });
+
+    return {
+      api,
+      sent,
+      respond: (data: object) =>
+        receive({data: {__loopModNonce: 'test', ...data}}),
+    };
+  };
+
+  const {api, sent, respond} = await render('panel');
+  const url = 'http://localhost:8100/';
+  const pending = api.openBrowserTab(url);
+  assert.deepEqual(sent.at(-1), {
+    __loopModNonce: 'test',
+    type: 'open-browser-tab',
+    reqId: 1,
+    method: null,
+    payload: url,
+  });
+
+  respond({type: 'rpc-res', reqId: 1, ok: false, error: 'navigation failed'});
+  await assert.rejects(pending, /navigation failed/);
+  assert.equal(typeof (await render('rail')).api.openBrowserTab, 'function');
+  manifest(['ui.slots']);
+  await manager.refresh();
+  assert.deepEqual(manager.uiSnapshot().browserOpenModIds, []);
+  const rail = await render('rail');
+  assert.equal(rail.api.openBrowserTab, undefined);
+  const rpc = rail.api.rpc('echo', 42);
+  rail.respond({type: 'rpc-res', reqId: 1, ok: true, value: 42});
+  assert.equal(await rpc, 42);
+  const events: string[] = [];
+  rail.api.onEvent((name: string) => events.push(name));
+  rail.respond({type: 'event', event: 'updated'});
+  assert.deepEqual(events, ['updated']);
   await manager.stop();
 });
 
@@ -1128,6 +1225,21 @@ test('enforces declared permissions, re-reviews edited workspace mods, and suppo
   // Approve workspace mod, verify active.
   await h.manager.approve('ws-guarded', true);
   assert.equal(await h.manager.callRpc('ws-guarded', 'v', undefined), 1);
+
+  // A new browser grant cannot ride on the previous approval.
+  const manifestPath = join(wsModDir, 'mod.json');
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  manifest.permissions.push('browser.open');
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  const updated = await h.manager.refresh();
+  assert.equal(
+    updated.mods.find(m => m.id === 'ws-guarded')?.status,
+    'needs-review',
+  );
+
+  assert.deepEqual(h.manager.uiSnapshot().browserOpenModIds, []);
+  await h.manager.approve('ws-guarded', true);
+  assert.deepEqual(h.manager.uiSnapshot().browserOpenModIds, ['ws-guarded']);
 
   // Mutate a helper file inside a subdirectory (like git pull) -> must require re-review.
   mkdirSync(join(wsModDir, 'lib'), {recursive: true});

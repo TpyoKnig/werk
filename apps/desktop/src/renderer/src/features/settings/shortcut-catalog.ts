@@ -11,6 +11,12 @@ import {
   shortcutKeys,
 } from '../../../../shared/shortcuts';
 import {chordKeyLabel, chordTokens} from '../../lib/shortcut-labels';
+import {
+  type KeyboardLayoutMap,
+  codeForChar,
+  keyLabelAt,
+  layoutTypes,
+} from './keyboard-layout';
 import {eventToKeyId} from './keyboard-map-keys';
 
 export type {ShortcutCategory, ShortcutIconName};
@@ -23,7 +29,7 @@ export interface ShortcutBinding {
   readonly modifiers: readonly ShortcutModifier[];
   /** Visual keycap id(s) on the keyboard map (e.g. `['k']` or `['1'..'9']`). */
   readonly keyIds: readonly string[];
-  /** Human-readable label for the main keycap token, e.g. `'K'`, `'1–9'`, `'`'`. */
+  /** Human-readable label for the main keycap token, e.g. `'K'`, `'1–9'`, `'`'`, as the user's layout prints it. */
   readonly keyLabel: string;
   /** The chord in the shortcut table this binding shows. */
   readonly chord: KeyChord;
@@ -58,6 +64,8 @@ export interface ShortcutCatalogOptions {
   readonly voiceControl?: boolean;
   /** Whether running in the local desktop Electron app (`true`) or web build (`false`). Defaults to `true`. */
   readonly local?: boolean;
+  /** The user's keyboard layout, which keys and labels follow. Defaults to US QWERTY. */
+  readonly layout?: KeyboardLayoutMap | null;
 }
 
 export const SHORTCUT_CATEGORIES: readonly {
@@ -73,8 +81,32 @@ export const SHORTCUT_CATEGORIES: readonly {
   {id: 'voice', label: 'Voice'},
 ];
 
-/** A table chord as the map shows it: its modifiers, keycap(s) and key label. */
-function toBinding(chord: KeyChord, isMac: boolean): ShortcutBinding {
+/**
+ * The label for a chord's key on the user's layout: a shortcut that checks the typed character shows that character
+ * (Cmd+K shows K), and one that checks the physical key shows what that key types on this layout (the web's Alt+W shows
+ * Z on AZERTY). If a chord accepts either, the character wins when the layout can type it.
+ */
+function bindingKeyLabel(
+  chord: KeyChord,
+  layout: KeyboardLayoutMap | null,
+): string {
+  if (chord.label) return chord.label;
+  const typed = chord.chars?.find(char => layoutTypes(char, layout));
+  if (typed !== undefined) return chordKeyLabel({...chord, chars: [typed]});
+  const code = chord.codes?.[0];
+
+  return (code && keyLabelAt(code, layout)) || chordKeyLabel(chord);
+}
+
+/**
+ * A table chord as the map shows it: its modifiers, keycap(s) and key label on `layout`. A character's keycap is the
+ * key that types it there; a position's is that key, whatever it prints.
+ */
+function toBinding(
+  chord: KeyChord,
+  isMac: boolean,
+  layout: KeyboardLayoutMap | null = null,
+): ShortcutBinding {
   const modifiers: ShortcutModifier[] = [];
 
   for (const mod of chord.mods) {
@@ -90,15 +122,24 @@ function toBinding(chord: KeyChord, isMac: boolean): ShortcutBinding {
     if (id) keyIds.add(id);
   }
 
-  for (const key of chord.chars ?? []) {
-    const id = eventToKeyId({key, code: ''});
+  // Characters the layout types light the keys that type them. Only when it types none of the chord's characters do
+  // they fall back to where US keyboards have them: Zoom in ('=' or '+') on QWERTZ is the + key alone, not the key
+  // where US has =, which types ´ there and doesn't zoom.
+  const chars = chord.chars ?? [];
+  const typed = chars.filter(char => layoutTypes(char, layout));
+
+  for (const key of typed.length > 0 ? typed : chars) {
+    const code = codeForChar(key, layout);
+    const id =
+      (code && eventToKeyId({key: '', code})) || eventToKeyId({key, code: ''});
+
     if (id) keyIds.add(id);
   }
 
   return {
     modifiers,
     keyIds: [...keyIds],
-    keyLabel: chordKeyLabel(chord),
+    keyLabel: bindingKeyLabel(chord, layout),
     chord,
   };
 }
@@ -127,7 +168,7 @@ export function buildShortcutEntries(
     const shown = (isMac: boolean) =>
       (isMac ? keys.mac : keys.win)
         .filter(chord => !chord.quiet)
-        .map(chord => toBinding(chord, isMac));
+        .map(chord => toBinding(chord, isMac, options.layout));
 
     const [mac = null, ...macAlternates] = shown(true);
     const [win = null, ...winAlternates] = shown(false);

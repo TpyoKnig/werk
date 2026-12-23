@@ -1,12 +1,9 @@
 import {z} from 'zod';
 
+import {McpFollow, McpSnapshot} from '../mcp.ts';
 import {Id} from './inputs.ts';
 
-/**
- * Where the happenings a bot can be triggered by come from. `loop` is n8n Werk itself: threads, cards, git. Sources
- * outside the app (a webhook, a connected app's events) join this list with their own events in `TRIGGER_EVENTS`;
- * a trigger, its matching and its delivery stay the same whatever the source.
- */
+/** Static sources handled by the Werk trigger hub. MCP subscriptions use the app's own event catalog. */
 export const TRIGGER_SOURCES = ['loop'] as const;
 export const TriggerSource = z.enum(TRIGGER_SOURCES);
 export type TriggerSource = z.infer<typeof TriggerSource>;
@@ -342,7 +339,7 @@ export function subjectActions(subject: TriggerSubject): {
 }
 
 /** What happens to the subject, narrowed by the lead field when it's narrowed to one value: "fails", else "finishes". */
-export function triggerAction(when: TriggerWhen): string {
+export function triggerAction(when: LoopWhen): string {
   const spec = triggerEventSpec(when.event);
   const lead = leadField(spec);
   const values = lead ? (when.match?.[lead.key] ?? []) : [];
@@ -355,7 +352,7 @@ export function triggerAction(when: TriggerWhen): string {
 }
 
 /** What the trigger waits for, in a sentence: the narrowed action's own when it has one, else the event's. */
-export function triggerDescription(when: TriggerWhen): string {
+export function triggerDescription(when: LoopWhen): string {
   const spec = triggerEventSpec(when.event);
   const lead = leadField(spec);
   const values = lead ? (when.match?.[lead.key] ?? []) : [];
@@ -368,7 +365,7 @@ export function triggerDescription(when: TriggerWhen): string {
 }
 
 /** The event narrowed by its lead field in a few words, e.g. "A thread fails", when it's narrowed to one value. */
-export function triggerPhrase(when: TriggerWhen): string | undefined {
+export function triggerPhrase(when: LoopWhen): string | undefined {
   const spec = triggerEventSpec(when.event);
   const action = triggerAction(when);
 
@@ -381,13 +378,50 @@ export function triggerPhrase(when: TriggerWhen): string | undefined {
  * What a trigger waits for: an event from a source, narrowed by the values its fields may take. A field left out, or
  * with no values, matches anything.
  */
-export const TriggerWhen = z.object({
+export const LoopWhen = z.object({
   source: TriggerSource,
   event: TriggerEventType,
   match: z
     .record(z.string().min(1).max(60), z.array(z.string().max(200)).max(50))
     .optional(),
 });
+
+export type LoopWhen = z.infer<typeof LoopWhen>;
+
+export const McpTriggerWhen = McpFollow.pick({
+  name: true,
+  arguments: true,
+}).extend({
+  source: z.literal('mcp'),
+  account: z.string().min(1).max(200),
+  event: z.string().min(1).max(200),
+  recovery: z
+    .strictObject({
+      key: z
+        .string()
+        .min(1)
+        .max(256)
+        .describe(
+          'Field identifying the item in each occurrence. Only items still in the approved read are actionable.',
+        ),
+      snapshot: McpSnapshot.omit({onMissingDetail: true}),
+    })
+    .optional(),
+});
+export type McpTriggerWhen = z.infer<typeof McpTriggerWhen>;
+
+export interface BotAppEvent extends Pick<
+  McpTriggerWhen,
+  'name' | 'account' | 'event'
+> {
+  inputSchema: Record<string, unknown>;
+  description?: string;
+}
+
+export const TriggerWhen = z.discriminatedUnion('source', [
+  LoopWhen,
+  McpTriggerWhen,
+]);
 export type TriggerWhen = z.infer<typeof TriggerWhen>;
 
 /** At most a day's gathering, and this many events kept in one; more are counted, not listed. */
@@ -425,6 +459,8 @@ export type BotTriggerInput = z.infer<typeof BotTriggerInput>;
 
 export interface BotTrigger extends Omit<BotTriggerInput, 'id'> {
   id: string;
+  /** Host-local subscription status, not a setting or an authority. */
+  health?: string;
   /** When it last fired, in ms since the epoch. */
   lastFiredAt: number | null;
   /** How many times it fired. */
@@ -476,6 +512,39 @@ export function triggerMatches(
   );
 }
 
+function fieldLabel(key: string) {
+  const label = key
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/[_.-]+/g, ' ')
+    .replace(/\bid\b/gi, 'ID');
+
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+
+export function appEventTitle(when: McpTriggerWhen) {
+  const name = fieldLabel(when.name);
+  const event = fieldLabel(when.event);
+
+  return event.toLowerCase().startsWith(name.toLowerCase() + ' ')
+    ? event
+    : name + ' · ' + event;
+}
+
+function appEventSummary(when: McpTriggerWhen) {
+  const display = (value: unknown): string =>
+    Array.isArray(value)
+      ? value.map(display).join(', ')
+      : value !== null && typeof value === 'object'
+        ? Object.entries(value)
+            .map(([key, v]) => fieldLabel(key) + ': ' + display(v))
+            .join(' · ')
+        : String(value);
+
+  return [appEventTitle(when), display(when.arguments)]
+    .filter(Boolean)
+    .join(' · ');
+}
+
 /**
  * A trigger in a line, e.g. "When a thread fails · loop"; `project` names a project by id.
  */
@@ -483,6 +552,7 @@ export function describeTrigger(
   when: TriggerWhen,
   project: (id: string) => string | undefined = id => id,
 ): string {
+  if (when.source === 'mcp') return appEventSummary(when);
   const spec = triggerEventSpec(when.event);
   const phrase = triggerPhrase(when);
   const lead = phrase ? leadField(spec) : undefined;

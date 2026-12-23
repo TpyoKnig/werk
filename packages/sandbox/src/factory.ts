@@ -12,6 +12,7 @@ export interface SandboxRequest {
   allowNetwork: LocalSandboxOptions['allowNetwork'];
   isolation?: IsolationMode;
   readOnly?: readonly string[];
+  readOnlyMounts?: boolean;
   toolOutputFiles?: Set<string>;
   hidden?: readonly string[];
 }
@@ -30,6 +31,7 @@ export function localSandboxes(
     allowNetwork,
     isolation,
     readOnly,
+    readOnlyMounts,
     toolOutputFiles,
     hidden,
   }) =>
@@ -43,6 +45,7 @@ export function localSandboxes(
             ? defaultIsolation
             : isolation,
       readOnly,
+      readOnlyMounts,
       toolOutputFiles,
       hidden,
     });

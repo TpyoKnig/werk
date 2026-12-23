@@ -375,6 +375,18 @@ test('group deletion drains an orchestrator waiting for approval before discardi
     {orchestratorGroupId: 'g'},
   );
 
+  // An earlier conversation of the same Orchestrator, archived when the user started a new one.
+  const earlier = store.createThread(
+    project.id,
+    'earlier',
+    undefined,
+    undefined,
+    'local',
+    {orchestratorGroupId: 'g'},
+  );
+
+  store.updateThread(earlier.id, {archivedAt: 1});
+
   const question = {type: 'confirm', prompt: 'Go on?'};
   const model = fakeModel([
     [call('ask_user', {questions: [question]}, 'q1'), finish('tool-calls')],
@@ -387,6 +399,8 @@ test('group deletion drains an orchestrator waiting for approval before discardi
   });
 
   let cleared = false;
+  const clearedIds: string[] = [];
+  const drained: string[] = [];
   const threads = new ThreadRegistry({
     settings: await SettingsStore.open(env),
     store,
@@ -410,11 +424,13 @@ test('group deletion drains an orchestrator waiting for approval before discardi
   const ctx = Object.assign(Object.create(AppContext.prototype), {
     settings: {featureFlag: (id: string) => id === 'projects'},
     store,
+    memory: {scopes: async () => [], deleteGroupMemory: async () => 0},
     threads,
     storage: fileStorage(dir),
     queue: {
-      clear() {
+      clear(threadId: string) {
         cleared = true;
+        clearedIds.push(threadId);
       },
     },
     orchestratorTurns: new Map(),
@@ -430,8 +446,18 @@ test('group deletion drains an orchestrator waiting for approval before discardi
     telemetry: {captureError() {}},
   });
 
+  const drain = ctx.drainOrchestrator.bind(ctx);
+
+  ctx.drainOrchestrator = async (threadId: string) => {
+    drained.push(threadId);
+    await drain(threadId);
+  };
+
   const api = projectHandlers(ctx);
   const message = {text: 'ask me', attachments: []};
+  // The earlier conversation is history: a turn there would bring it back beside the current one.
+  await assert.rejects(ctx.startTurn(earlier.id, message), /is archived/);
+  assert.ok(store.thread(earlier.id)?.archivedAt);
   await ctx.startTurn(id, message);
   await request;
   const {revision} = await api.workspaceGroupImpact(project.id, 'g');
@@ -470,6 +496,11 @@ test('group deletion drains an orchestrator waiting for approval before discardi
   const last = (await store.loadThread(id)).events.at(-1);
   assert.equal(last?.type === 'turn.finished' && last.status, 'cancelled');
   assert.ok(store.thread(id)?.archivedAt);
+  // Every conversation of the group's Orchestrator goes with it, the earlier ones included.
+  assert.ok(store.thread(earlier.id)?.archivedAt);
+  assert.equal(store.thread(earlier.id)?.orchestratorGroupId, 'g');
+  assert.deepEqual(clearedIds.sort(), [id, earlier.id].sort());
+  assert.deepEqual(drained.sort(), [id, earlier.id].sort());
 });
 
 test('a call still waiting for approval is recorded as not run, and a torn last line is dropped', async () => {

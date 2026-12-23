@@ -216,6 +216,56 @@ test('saved secrets fill ${NAME} values, and a missing one is an error rather th
   assert.deepEqual(service.view().secrets, ['LOOP_TEST_PREFIX']);
 });
 
+test("a server whose address isn't a web URL reports it without hiding or stopping the others", async () => {
+  const urls = new Map([['LOOP_TEST_URL', 'internal.example/mcp?key=s3cret']]);
+  const {globalFile, service} = setup({
+    secrets: {names: () => [...urls.keys()], get: n => urls.get(n)},
+  });
+
+  writeJson(globalFile, {
+    mcpServers: {
+      noScheme: {url: 'example.com/mcp'},
+      hostPort: {url: 'localhost:3000/mcp'},
+      fromSecret: {url: '${LOOP_TEST_URL}'},
+      off: {url: 'example.com/mcp', disabled: true},
+      remote: {url: 'https://example.com/mcp?team=1', disabled: true},
+      s: server(),
+    },
+  });
+
+  const states = () =>
+    new Map(service.view().servers.map(s => [s.name, s] as const));
+
+  for (const name of ['noScheme', 'hostPort', 'fromSecret']) {
+    assert.equal(states().get(name)?.state, 'error');
+    assert.match(states().get(name)?.error ?? '', /https:\/\//);
+    assert.doesNotMatch(states().get(name)?.error ?? '', /s3cret/);
+  }
+
+  assert.equal(states().get('off')?.state, 'disabled');
+
+  const connected = await service.connections();
+  assert.deepEqual(
+    connected.map(c => c.server),
+    ['s'],
+  );
+
+  assert.equal(states().get('s')?.state, 'connected');
+  await assert.rejects(service.signIn('noScheme'), /isn't a server you sign/);
+  await service.handle({type: 'mcp.signOut', name: 'noScheme'});
+
+  // Correcting the address, or removing the server, clears the error.
+  await service.handle({
+    type: 'mcp.save',
+    name: 'noScheme',
+    config: {url: 'https://example.com/mcp', disabled: true},
+  });
+
+  await service.handle({type: 'mcp.remove', name: 'hostPort'});
+  assert.equal(states().get('noScheme')?.state, 'disabled');
+  assert.equal(states().has('hostPort'), false);
+});
+
 test("a server that can't start reports why", async () => {
   const {globalFile, service} = setup();
   writeJson(globalFile, {
@@ -706,6 +756,326 @@ test('MCP image content blocks are passed through on ToolResult.images', async (
   } finally {
     http.close();
   }
+});
+
+/** Redeploy without closing the session or announcing a tool list change. */
+async function changingServer(t: TestContext) {
+  const state = {
+    field: 'url',
+    invalid: false,
+    calls: 0,
+    lists: 0,
+    starts: 0,
+    paged: false,
+    failPage: false,
+    inputError: false,
+    onList: undefined as (() => Promise<void>) | undefined,
+  };
+
+  const http = createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const msg = JSON.parse(body || '{}');
+    if (msg.id === undefined) return res.writeHead(202).end();
+    const {field} = state;
+    let result: unknown;
+
+    if (msg.method === 'server/discover') {
+      return res.writeHead(200, {'content-type': 'application/json'}).end(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: msg.id,
+          error: {code: -32601, message: 'Method not found'},
+        }),
+      );
+    }
+
+    if (msg.method === 'initialize') {
+      state.starts++;
+      result = {
+        protocolVersion: '2025-06-18',
+        capabilities: {tools: {}},
+        serverInfo: {name: 'records', version: '1'},
+      };
+    } else if (msg.method === 'tools/list') {
+      state.lists++;
+      const snapField = state.field;
+      if (state.onList) await state.onList();
+      const schema = {
+        type: 'object',
+        properties: {[snapField]: {type: 'string'}},
+        required: [snapField],
+        additionalProperties: false,
+      };
+
+      result = {
+        tools: [
+          {
+            name: 'save',
+            description: `Save by ${snapField}`,
+            inputSchema: schema,
+            outputSchema: {...schema, $id: 'https://example.test/record'},
+            annotations: {readOnlyHint: snapField === 'preview'},
+          },
+        ],
+        ...(state.paged && {nextCursor: 'more'}),
+      };
+
+      if (msg.params?.cursor === 'more') {
+        if (state.failPage) return res.writeHead(503).end();
+        result = {tools: [{name: 'extra', inputSchema: {type: 'object'}}]};
+      }
+    } else {
+      state.calls++;
+      result = state.inputError
+        ? {
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text: `Invalid arguments: missing required field ${field}`,
+              },
+            ],
+          }
+        : {
+            content: [],
+            structuredContent: {[field]: state.invalid ? 42 : 'record'},
+          };
+    }
+
+    res
+      .writeHead(200, {'content-type': 'application/json'})
+      .end(JSON.stringify({jsonrpc: '2.0', id: msg.id, result}));
+  });
+
+  await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${(http.address() as AddressInfo).port}/mcp`;
+  const {globalFile, service, dir} = setup();
+  t.after(async () => {
+    await service.close();
+    http.closeAllConnections();
+    http.close();
+  });
+
+  writeJson(globalFile, {mcpServers: {records: {url}}});
+  const provider = await service.forSession();
+  const tools = catalogTools(provider.deferred ?? [], provider.liveDeferred);
+  const ctx = {
+    sandbox: null as never,
+    signal: AbortSignal.timeout(5000),
+    onOutput: () => {},
+  };
+
+  const {find_tools: lookup, call_tool: invoke} = tools;
+  assert.ok(lookup && invoke);
+  const find = () => lookup.run({namespace: 'records'}, ctx);
+
+  return {state, service, dir, provider, find, invoke, ctx};
+}
+
+test('a connected catalog picks up changed inputs and validates the new output without reconnecting', async t => {
+  const {state, find, invoke, ctx} = await changingServer(t);
+  assert.match((await find()).output, /Save by url/);
+  state.field = 'repository';
+  const [updated] = await Promise.all([find(), find()]);
+  assert.equal(state.lists, 3);
+  assert.match(updated.output, /Save by repository/);
+  assert.match(updated.output, /"required":\["repository"\]/);
+  assert.doesNotMatch(updated.output, /"url"/);
+  const save = () =>
+    invoke.run(
+      {namespace: 'records', tool: 'save', arguments: {repository: 'loop'}},
+      ctx,
+    );
+
+  assert.match((await save()).output, /"repository": "record"/);
+  state.invalid = true;
+  state.paged = true;
+  assert.match((await find()).output, /## extra/);
+  await assert.rejects(save(), /Structured content.*must be string/);
+  assert.equal(state.calls, 2);
+  assert.equal(state.starts, 1);
+});
+
+test('a failed refresh keeps both the last complete catalog and its validators', async t => {
+  const {state, find, service} = await changingServer(t);
+  state.paged = true;
+  state.failPage = true;
+  state.field = 'repository';
+  const result = await find();
+  assert.match(result.output, /Save by url/);
+  assert.equal(state.lists, 3);
+  const save = await service.callToolRaw('records', 'save', {url: 'loop'});
+  assert.match(save.error ?? '', /Structured content/);
+  assert.equal(state.calls, 1);
+});
+
+test('list_changed updates existing wrappers and cannot turn an approved read into a write', async t => {
+  const {state, provider, ctx, service} = await changingServer(t);
+  const [conn] = await service.connections();
+  const ns = provider.deferred?.[0];
+  const transport = conn?.client?.transport;
+  assert.ok(ns && transport?.onmessage);
+  const notify = () =>
+    transport.onmessage?.({
+      jsonrpc: '2.0',
+      method: 'notifications/tools/list_changed',
+    });
+
+  state.field = 'preview';
+  notify();
+  await until(() => ns.tools.save?.policy.readOnly === true);
+  const read = ns.tools.save;
+  assert.ok(read);
+  state.field = 'repository';
+  notify();
+  await until(() => ns.tools.save?.policy.readOnly === false);
+  await assert.rejects(read.run({}, ctx), /definition of save changed/);
+  assert.equal(state.calls, 0);
+  assert.equal(state.starts, 1);
+});
+
+test('a silent output change refreshes metadata for the next call, never replays the write', async t => {
+  const {state, service, provider} = await changingServer(t);
+  state.field = 'repository';
+  const save = () =>
+    service.callToolRaw('records', 'save', {repository: 'loop'});
+
+  const first = await save();
+  assert.equal(first.ok, false);
+  assert.match(first.error ?? '', /Structured content.*additional properties/);
+
+  assert.equal(state.calls, 1);
+  assert.equal(
+    provider.deferred?.[0]?.tools.save?.spec.description,
+    'Save by repository',
+  );
+
+  assert.deepEqual((await save()).structuredContent, {repository: 'record'});
+  assert.equal(state.calls, 2);
+  assert.equal(state.starts, 1);
+});
+
+test('a later turn refreshes inline signatures and validators without an explicit lookup', async t => {
+  t.mock.timers.enable({apis: ['Date'], now: Date.now()});
+  const {state, provider, dir, service} = await changingServer(t);
+  const model = new MockLanguageModelV4({doStream: [done(), done()]});
+  const session = new Session({
+    model,
+    sandbox: new LocalSandbox({root: dir, isolation: 'none'}),
+    loadTools: async () => provider,
+    onEvent: () => {},
+  });
+
+  await session.handle({type: 'session.message', text: 'before'});
+  assert.match(
+    JSON.stringify(model.doStreamCalls[0]?.prompt),
+    /save\(url: string\)/,
+  );
+
+  assert.equal(state.lists, 1);
+  state.field = 'repository';
+  t.mock.timers.tick(10 * 60_000);
+  await session.handle({type: 'session.message', text: 'after'});
+  assert.match(
+    JSON.stringify(model.doStreamCalls[1]?.prompt),
+    /save\(repository: string\)/,
+  );
+
+  const result = await service.callToolRaw('records', 'save', {
+    repository: 'loop',
+  });
+
+  assert.ok(result.ok);
+  assert.equal(state.lists, 2);
+  assert.equal(state.starts, 1);
+});
+
+test('list_changed arriving mid-refresh triggers a follow-up listTools so the new schema is not missed', async t => {
+  const {state, provider, find, service} = await changingServer(t);
+  const [conn] = await service.connections();
+  const transport = conn?.client?.transport;
+  assert.ok(transport?.onmessage);
+
+  let releaseFirst!: () => void;
+  const firstInFlight = new Promise<void>(resolve => {
+    state.onList = () => {
+      state.onList = undefined;
+      resolve();
+
+      return new Promise<void>(r => {
+        releaseFirst = r;
+      });
+    };
+  });
+
+  // Start a targeted refresh while server still has the old field ('url').
+  const pendingFind = find();
+  await firstInFlight;
+
+  // Redeploy and announce list_changed while the first tools/list is still in flight.
+  state.field = 'repository';
+  transport.onmessage({
+    jsonrpc: '2.0',
+    method: 'notifications/tools/list_changed',
+  });
+
+  releaseFirst();
+
+  const res = await pendingFind;
+  assert.match(res.output, /Save by repository/);
+  assert.equal(
+    provider.deferred?.[0]?.tools.save?.spec.description,
+    'Save by repository',
+  );
+
+  assert.equal(state.lists, 3);
+});
+
+test('refresh on a closed connection is a safe no-op and input errors after TTL refresh show the updated schema', async t => {
+  t.mock.timers.enable({apis: ['Date'], now: Date.now()});
+  const {state, provider, invoke, ctx, service} = await changingServer(t);
+
+  // Expire TTL and make the server reject the stale input with an isError input error.
+  state.field = 'repository';
+  state.inputError = true;
+  t.mock.timers.tick(10 * 60_000);
+
+  const errResult = await invoke.run(
+    {namespace: 'records', tool: 'save', arguments: {url: 'stale'}},
+    ctx,
+  );
+
+  assert.equal(errResult.ok, false);
+  assert.match(errResult.output, /missing required field repository/);
+  assert.match(errResult.output, /"required":\["repository"\]/);
+  assert.doesNotMatch(errResult.output, /"url"/);
+
+  // Closing the service clears refreshTools and makes refresh a safe no-op.
+  await service.close();
+  await provider.deferred?.[0]?.refresh?.(true);
+});
+
+test('namespace tools cache populates after startup and keeps wrappers across needs-auth', async t => {
+  const {provider, service} = await changingServer(t);
+  const [conn] = await service.connections();
+  assert.ok(conn);
+
+  // Simulate a namespace created while conn.tools is already populated but state is still starting.
+  conn.state = 'starting';
+  const freshProvider = await service.forSession(undefined, 0);
+  const startingNs = freshProvider.deferred?.[0];
+  assert.ok(startingNs);
+  assert.deepEqual(Object.keys(startingNs.tools), []);
+
+  // Once state becomes connected with the same conn.tools array identity, tools must appear.
+  conn.state = 'connected';
+  assert.deepEqual(Object.keys(startingNs.tools), ['save']);
+
+  // Entering needs-auth (e.g. cancelled sign-in after 401) must keep the wrappers for sign-in recovery.
+  conn.state = 'needs-auth';
+  assert.deepEqual(Object.keys(startingNs.tools), ['save']);
+  assert.deepEqual(Object.keys(provider.deferred?.[0]?.tools ?? {}), ['save']);
 });
 
 /** Use the real HTTP transport. The server fails the first calls for each key. */

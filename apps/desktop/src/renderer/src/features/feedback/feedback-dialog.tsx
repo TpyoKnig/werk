@@ -5,14 +5,11 @@ import {
   MAX_FEEDBACK_CHARS,
 } from '@n8n-werk/protocol/host-api/feedback';
 import {
-  BugIcon,
   CheckCircle2Icon,
   CheckIcon,
   ChevronDownIcon,
   CircleAlertIcon,
   LifeBuoyIcon,
-  LightbulbIcon,
-  MessageCircleIcon,
   SendIcon,
 } from 'lucide-react';
 import {useEffect, useRef, useState} from 'react';
@@ -34,43 +31,22 @@ import {ipcErrorMessage} from '@/lib/ipc-error';
 import {isShortcut, shortcutHint} from '@/lib/shortcuts';
 import {cn} from '@/lib/utils';
 
-import {closeFeedback, useFeedbackDialog} from './feedback-store';
+import {CategoryTabs} from './category-tabs';
+import {
+  closeFeedback,
+  type FeedbackTopic,
+  useFeedbackDialog,
+} from './feedback-store';
+import {interviewFlow} from './interview';
+import {InterviewForm} from './interview-form';
 
-interface CategoryMeta {
-  id: FeedbackCategory;
-  label: string;
-  icon: typeof BugIcon;
-  placeholder: string;
-}
-
-const CATEGORY_META: Record<FeedbackCategory, CategoryMeta> = {
-  bug: {
-    id: 'bug',
-    label: 'Bug',
-    icon: BugIcon,
-    placeholder: 'What were you trying to do? What happened instead?',
-  },
-  idea: {
-    id: 'idea',
-    label: 'Idea',
-    icon: LightbulbIcon,
-    placeholder: 'What would you like to see? How would it help your workflow?',
-  },
-  other: {
-    id: 'other',
-    label: 'Other',
-    icon: MessageCircleIcon,
-    placeholder: 'Share anything else on your mind…',
-  },
+const PLACEHOLDERS: Record<FeedbackCategory, string> = {
+  bug: 'What were you trying to do? What happened instead?',
+  idea: 'What would you like to see? How would it help your workflow?',
+  other: 'Share anything else on your mind…',
 };
 
-const CATEGORIES: readonly CategoryMeta[] = [
-  CATEGORY_META.bug,
-  CATEGORY_META.idea,
-  CATEGORY_META.other,
-];
-
-/** Global dialog for reporting a bug, suggesting an idea, or sending other feedback via the n8n feedback webhook. */
+/** Global dialog for sending feedback via the n8n feedback webhook, or signing up for a user interview. */
 export function FeedbackDialog({
   onReportProblem,
 }: {
@@ -96,12 +72,12 @@ function FeedbackForm({
   initialCategory,
   onReportProblem,
 }: {
-  initialCategory: FeedbackCategory;
+  initialCategory: FeedbackTopic;
   onReportProblem?: () => void;
 }) {
-  const [category, setCategory] = useState<FeedbackCategory>(initialCategory);
+  const [category, setCategory] = useState<FeedbackTopic>(initialCategory);
   const [text, setText] = useState('');
-  const [includeReport, setIncludeReport] = useState(true);
+  const [includeReport, setIncludeReport] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [reportPreview, setReportPreview] =
     useState<FeedbackDiagnosticReport | null>(null);
@@ -113,7 +89,6 @@ function FeedbackForm({
   // Keep one submissionId across retries of the same draft so the webhook can deduplicate.
   const submissionIdRef = useRef<string | null>(null);
 
-  const meta = CATEGORY_META[category];
   const trimmed = text.trim();
 
   useEffect(() => {
@@ -137,8 +112,10 @@ function FeedbackForm({
     };
   }, [reviewOpen, reportPreview, reportError]);
 
-  const updateCategory = (next: FeedbackCategory) => {
+  const updateCategory = (next: FeedbackTopic) => {
     if (next === category) return;
+    if (next === 'interview') interviewFlow.formOpened('feedback');
+    else interviewFlow.formClosed();
     setCategory(next);
     setError(null);
     submissionIdRef.current = null;
@@ -156,7 +133,7 @@ function FeedbackForm({
   };
 
   const submit = async () => {
-    if (!trimmed || submitting) return;
+    if (category === 'interview' || !trimmed || submitting) return;
     setSubmitting(true);
     setError(null);
 
@@ -216,6 +193,13 @@ function FeedbackForm({
     }
   };
 
+  if (category === 'interview')
+    return (
+      <DialogContent className="sm:max-w-lg">
+        <InterviewForm onSelectTopic={updateCategory} />
+      </DialogContent>
+    );
+
   if (receipt) {
     return (
       <DialogContent className="sm:max-w-md">
@@ -256,35 +240,11 @@ function FeedbackForm({
           <DialogTitle>Send feedback</DialogTitle>
         </DialogHeader>
 
-        <div
-          role="tablist"
-          aria-label="Feedback type"
-          className="flex flex-wrap items-center gap-2"
-        >
-          {CATEGORIES.map(item => {
-            const selected = item.id === category;
-            const Icon = item.icon;
-
-            return (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                onClick={() => updateCategory(item.id)}
-                className={cn(
-                  'inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-3 type-small font-medium transition-[background-color,border-color,color] duration-(--duration-fast)',
-                  selected
-                    ? 'border-cta/40 bg-cta/10 text-cta'
-                    : 'border-hairline bg-surface text-muted-ink hover:border-line hover:text-ink',
-                )}
-              >
-                <Icon size={14} />
-                {item.label}
-              </button>
-            );
-          })}
-        </div>
+        <CategoryTabs
+          selected={category}
+          disabled={submitting}
+          onSelect={updateCategory}
+        />
 
         <Textarea
           id="feedback-message"
@@ -292,7 +252,7 @@ function FeedbackForm({
           rows={5}
           autoFocus
           maxLength={MAX_FEEDBACK_CHARS}
-          placeholder={meta.placeholder}
+          placeholder={PLACEHOLDERS[category]}
           value={text}
           onChange={e => updateText(e.target.value)}
           onKeyDown={e => {
@@ -328,7 +288,8 @@ function FeedbackForm({
                   Include diagnostic report
                 </span>
                 <span className="type-caption text-muted-ink">
-                  Data is anonymized before sending.
+                  Keys and tokens are removed before sending. Check the report
+                  for other private details.
                 </span>
               </span>
             </label>
@@ -374,7 +335,7 @@ function FeedbackForm({
                 <>
                   <div className="flex flex-wrap items-center justify-between gap-2 text-muted-ink">
                     <span className="font-medium text-ink">
-                      Anonymized diagnostic payload
+                      Diagnostic report
                     </span>
                     <span className="flex items-center gap-2">
                       {reportPreview.activeThreadTrace && (
@@ -426,7 +387,7 @@ function FeedbackForm({
 
         <div className="rounded-lg border border-hairline-soft bg-attention-soft/45 px-3 py-2 type-caption text-muted-ink">
           {includeReport
-            ? 'Sends your feedback and anonymized diagnostic report as written to n8n. Check them for private details.'
+            ? 'Sends your feedback and the diagnostic report as written to n8n. Check them for private details.'
             : 'Sends your feedback along with app version and platform to n8n. Check it for private details.'}
         </div>
 

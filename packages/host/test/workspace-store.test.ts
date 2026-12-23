@@ -292,6 +292,7 @@ test('named project orchestrators stay unique, checkout-free and scoped across s
     projectHandlers({
       store,
       storage: fileStorage(dataDir),
+      memory: {scopes: async () => [], deleteGroupMemory: async () => 0},
       bots: {ofProject: () => undefined},
       settings: {
         featureFlag: (id: string) => id === 'projects',
@@ -384,6 +385,7 @@ test('deleting a group rejects stale confirmation and keeps the original worktre
   const handlers = projectHandlers({
     store,
     storage: fileStorage(dataDir),
+    memory: {scopes: async () => [], deleteGroupMemory: async () => 0},
     bots: {ofProject: () => undefined},
     settings: {
       featureFlag: (id: string) => id === 'projects',
@@ -446,7 +448,13 @@ test('deleting a group rejects stale confirmation and keeps the original worktre
     /Default/,
   );
 
+  assert.throws(() => store.moveThreadToGroup(id, 'g', t.id), /worktree/);
+  assert.throws(() => store.moveThreadToGroup(id, 'g', orchId), /orchestrator/);
+  const archived = store.createThread(id, 'Archived');
+  store.updateThread(archived.id, {archivedAt: 1});
+  await handlers.moveThreadToGroup(id, 'g', archived.id);
   const current = await handlers.workspaceGroupImpact(id, 'g');
+  assert.equal(current.threads, 2);
   await handlers.deleteWorkspaceGroup(id, 'g', current.revision);
   await assert.rejects(
     async () => handlers.saveWorkspaceGroup(id, group),
@@ -455,8 +463,59 @@ test('deleting a group rejects stale confirmation and keeps the original worktre
 
   const reopened = await WorkspaceStore.open(folder, dataDir);
   assert.deepEqual(reopened.project(id)?.groups, []);
+  assert.equal(reopened.thread(archived.id)?.workspaceGroupId, undefined);
+  assert.equal(reopened.thread(archived.id)?.archivedAt, 1);
   assert.equal(reopened.thread(t.id)?.worktreeId, 'w');
   assert.equal(reopened.project(id)?.worktrees?.[0]?.id, 'w');
+});
+
+test('plain thread membership survives reload, but not a workspace or worktree move', async () => {
+  const {dataDir, folder} = fresh();
+  const store = await WorkspaceStore.open(folder, dataDir);
+  const id = store.projects[0]?.id;
+  assert.ok(id);
+  const other = store.createProject({
+    name: 'Other',
+    sources: [{kind: 'folder', path: dataDir}],
+  }).id;
+
+  const group = {
+    id: 'g',
+    name: 'Launch',
+    description: '',
+    notes: '',
+    issueIds: [],
+    linearProjectIds: [],
+    worktreeIds: [],
+  };
+
+  store.saveWorkspaceGroup(id, group);
+  store.saveWorkspaceGroup(other, group);
+  const local = store.createThread(id, 'Local');
+  assert.throws(
+    () => store.moveThreadToGroup(other, 'g', local.id),
+    /workspace/,
+  );
+
+  assert.throws(
+    () => store.moveThreadToGroup(id, 'missing', local.id),
+    /not found/,
+  );
+
+  store.moveThreadToGroup(id, 'g', local.id);
+  store.setActive(id, null, null, 'local', null, 'g');
+  await store.flush();
+  const reopened = await WorkspaceStore.open(folder, dataDir);
+  assert.equal(reopened.draftGroupId, 'g');
+  assert.equal(reopened.thread(local.id)?.workspaceGroupId, 'g');
+  reopened.setThreadProject(local.id, other);
+  assert.equal(reopened.thread(local.id)?.workspaceGroupId, undefined);
+  reopened.addWorktree(other, {id: 'w', repos: [], createdAt: 1});
+  reopened.moveThreadToGroup(other, 'g', local.id);
+  reopened.setThreadsWorktree([local.id], 'w');
+  assert.equal(reopened.thread(local.id)?.workspaceGroupId, undefined);
+  reopened.deleteWorkspaceGroup(id, 'g');
+  assert.equal(reopened.draftGroupId, undefined);
 });
 
 test('removing a worktree moves its threads to Local and lets go of a blank thread there', async () => {

@@ -38,6 +38,7 @@ import {
 } from '../shared/main-calls';
 import {AccountManager, type StoredAccountSession} from './account';
 import {AppBrowser} from './browser';
+import {cliInstallHandlers} from './cli-install';
 import {DataInUseError, DevData} from './dev-data';
 import {registerDevHubImports} from './devhub-import';
 import {
@@ -65,6 +66,7 @@ import {findHandlers} from './ipc/find-handlers';
 import {ipcAdapter} from './ipc/register';
 import {terminalHandlers} from './ipc/terminal-handlers';
 import {KeepAwake} from './keep-awake';
+import {registerMcpInstalls, takePendingMcpInstall} from './mcp-install';
 import {handlePreviews, registerPreviewScheme} from './preview-scheme';
 import {savedFeatureFlags, serverFlag} from './server-flag';
 import {ServerProcess} from './server-process';
@@ -85,7 +87,7 @@ import {
   resolveAndMigrateUserData,
 } from './user-data-migration';
 import {registerVoiceShortcut, voiceHandlers} from './voice';
-import {APP_ICON, MainWindow} from './window';
+import {APP_ICON, hiddenWindow, MainWindow} from './window';
 
 // Keep all packaged Linux renderers sandboxed, even when a third-party launcher
 // supplies a Chromium sandbox override. Development and other platforms are unchanged.
@@ -305,6 +307,13 @@ registerDevHubImports(app, process.argv, hasImport => {
   if (hasImport) window.push('threadImportRequested', null);
 });
 
+registerMcpInstalls(app, process.argv, () => {
+  // During startup the window will open normally and check for a pending MCP install on mount.
+  if (!appHandlers) return;
+  window.show();
+  window.push('mcpInstallRequested', null);
+});
+
 /** The local server, with the `server` flag on; it asks main for what needs Electron. */
 const server = useServer
   ? new ServerProcess(
@@ -416,6 +425,7 @@ function bootApp(): void {
     ...devDataHandlers(devData, restart),
     ...updater.handlers(),
     ...fullDiskAccessHandlers(),
+    ...cliInstallHandlers(),
     factoryResetWorktrees: () => worktreesAtRisk(app.getPath('userData')),
     factoryReset,
     takeFactoryReset: () => {
@@ -429,6 +439,7 @@ function bootApp(): void {
     contextMenuAction: action => {
       window.runContextMenuAction(action);
     },
+    takePendingMcpInstall: () => takePendingMcpInstall(),
     ...accountHandlers(account, {
       beforeExportLocal: async () => {
         // Flush and stop the local host before opening local storage directly to export a consistent snapshot.
@@ -474,7 +485,14 @@ function safeDispose(step: () => void): void {
   }
 }
 
+/** Sends `app_opened` once: with the workspace count when the host has it, else without rather than not at all. */
+let reportOpened: (projectCount?: number) => void = () => {};
+
+/** Longest `app_opened` waits for the host to start. */
+const OPENED_WAIT_MS = 15_000;
+
 async function shutdown(): Promise<void> {
+  reportOpened();
   // Let a relaunch wait for the data folder instead of forwarding it to a quitting window.
   if (quitting && app.hasSingleInstanceLock()) app.releaseSingleInstanceLock();
   await account.stopBackgroundSync().catch(() => {});
@@ -677,11 +695,22 @@ app.whenReady().then(async () => {
     feature_flags: savedFeatureFlags(app.getPath('userData')),
   });
 
-  telemetry.track('app_opened', {
+  const opened = {
     is_signed_in: Boolean(signedIn),
-    host_mode: useServer ? 'local-server' : 'in-process',
+    host_mode: useServer ? ('local-server' as const) : ('in-process' as const),
     startup_ms: elapsedMs(),
-  });
+  };
+
+  reportOpened = projectCount => {
+    reportOpened = () => {};
+
+    telemetry.track('app_opened', {
+      ...opened,
+      ...(projectCount !== undefined && {project_count: projectCount}),
+    });
+  };
+
+  setTimeout(() => reportOpened(), OPENED_WAIT_MS).unref();
 
   const remoteStorage =
     signedIn && account.usesRemoteHost
@@ -705,6 +734,11 @@ app.whenReady().then(async () => {
     mark('window-created');
     await runtime.bootLocal(() => tabs, remoteStorage);
   }
+
+  void runtime.projectCount().then(
+    count => reportOpened(count),
+    () => reportOpened(),
+  );
 
   mark('host-built');
   // Read from the data folder directly, so previews never wait on the host (or need it, with the server on).
@@ -772,7 +806,9 @@ app.whenReady().then(async () => {
   });
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) window.open();
+    // A test instance's hidden window comes out when the user clicks its Dock icon. show() opens a closed window too.
+    if (hiddenWindow) window.show();
+    else if (BrowserWindow.getAllWindows().length === 0) window.open();
   });
 });
 

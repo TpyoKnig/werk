@@ -42,10 +42,12 @@ export interface ThreadStarterHost {
   /** Starts the thread the user approved, without opening it, making its worktree first when it asks for a new one. */
   start(proposal: Proposal, automatic?: boolean): string | Promise<string>;
   /** Present only for a live project orchestrator. */
-  orchestration?(): {groupId: string; askBeforeStart: boolean} | undefined;
+  orchestration?():
+    | {groupId: string; askBeforeStart: boolean; sharedFolder?: boolean}
+    | undefined;
   /** Live group authorizing messages between this orchestrator and a direct child, in either direction. */
   autoReplyGroup?(threadId: string): string | undefined;
-  /** How a thread this one started is doing, or all of them when `threadId` is absent, as text for the agent. */
+  /** Checks a child or, for orchestrators, a project thread by id. Without an id, checks children only. */
   check(threadId?: string): string | Promise<string>;
   /** The user's recent threads, in one project when named, as text for the agent. */
   list?(project?: string): string;
@@ -120,7 +122,7 @@ const Input = z.object({
     .array(
       z.object({
         title: z.string().trim().min(1).max(190),
-        branch: z.string().trim().min(1).max(200),
+        branch: z.string().trim().min(1).max(200).optional(),
         prompt: z.string().trim().min(1).max(500),
       }),
     )
@@ -128,7 +130,7 @@ const Input = z.object({
     .max(5)
     .optional()
     .describe(
-      'plan: up to five independent tasks, each with a unique new branch and a self-contained brief. Branch and prompt together must fit 498 characters.',
+      'plan: up to five independent tasks, each with a self-contained brief. In a Git workspace, a task with a new branch starts in a new worktree; without branch it starts in the main checkout. Keep branch and prompt together under 470 characters.',
     ),
   title: z
     .string()
@@ -192,7 +194,7 @@ const Input = z.object({
     .string()
     .optional()
     .describe(
-      'check: the id of a thread you started (all of them when absent). message/queue_update/queue_remove: the id of the thread. queue_list: optional thread id (all threads with queued bot messages when absent). update, schedule, schedules, unschedule: the id of the thread (this thread when absent).',
+      'check: a child id or, for orchestrators, a project thread id (all children when absent). message/queue_update/queue_remove: the id of the thread. queue_list: optional thread id (all threads with queued bot messages when absent). update, schedule, schedules, unschedule: the id of the thread (this thread when absent).',
     ),
   schedule: ScheduleInput.optional().describe(
     'schedule: when it fires, on the local clock: {kind:"once", inMinutes:30} or {kind:"once", date:"YYYY-MM-DD", time:"HH:MM"} for a reminder (removed once it fires), or {kind:"daily"|"weekdays", time:"09:00"}, {kind:"weekly", day:0-6 (0 Sunday), time}, {kind:"hourly", minute}.',
@@ -282,6 +284,24 @@ export interface ThreadToolOptions {
   projects?: boolean;
 }
 
+/** A child starts in a new worktree on a new branch, or without one in the orchestrator's own checkout or folder. */
+function matchesDelegation(plan: ThreadPlan, sharedFolder = false): boolean {
+  return (
+    plan.worktreeId === null &&
+    (!plan.newWorktree || (!sharedFolder && !plan.newWorktree.existing))
+  );
+}
+
+/** Where a planned child starts, said plainly on the card. */
+function startsIn(plan: ThreadPlan): string {
+  if (plan.newWorktree) return `a new worktree on ${plan.newWorktree.branch}`;
+  const main = plan.places.find(
+    p => p.projectId === plan.projectId && p.worktreeId === null,
+  );
+
+  return `${main?.name ?? 'the main checkout'} (no worktree)`;
+}
+
 export function threadAppTool(
   host: ThreadStarterHost,
   opts: ThreadToolOptions = {},
@@ -297,7 +317,11 @@ export function threadAppTool(
       ? BOT_DESCRIPTION
       : description(projects) +
         (orchestration
-          ? '\nProject orchestrator: start always creates a separate worktree in this project. Name a fresh branch. Use plan with items to let the user select which tasks to launch together. Tell children to message you with progress and questions. Answer with message using their ids. Wait for results rather than polling.'
+          ? '\nProject orchestrator: ' +
+            (orchestration.sharedFolder
+              ? 'Children share the workspace folder. Omit branch.'
+              : 'In this Git workspace a child starts either with branch, in a new worktree on that new branch, or without branch, in the main checkout with no worktree. Prefer a distinct branch for each child; use the main checkout only when the user asks for no worktree.') +
+            ' Use plan with items to let the user select which tasks to launch together. Tell children to message you with progress and questions. Use check or message by id for any active thread in this project. Only direct children can reply automatically. Wait for results rather than polling.'
           : ''),
     schema: projects ? Input : InputWithoutProjects,
     noRemember: (p: Proposal) => Boolean(p.orchestratorGroupId),
@@ -317,8 +341,8 @@ export function threadAppTool(
       if (p.orchestratorGroupId) {
         const live = host.orchestration?.();
         if (
-          !p.newWorktree ||
           live?.groupId !== p.orchestratorGroupId ||
+          !matchesDelegation(p, live.sharedFolder) ||
           live.askBeforeStart
         )
           return false;
@@ -650,12 +674,13 @@ async function runPlan(
     return fail(
       'A selectable plan requires an interactive project orchestrator.',
     );
-  if (
-    !items?.length ||
-    items.length > 5 ||
-    new Set(items.map(i => i.branch)).size !== items.length
-  )
-    return fail('plan needs one to five items with distinct branches.');
+  if (!items?.length || items.length > 5)
+    return fail('plan needs one to five items.');
+  const branches = items.flatMap(i => (i.branch ? [i.branch] : []));
+  if (!group.sharedFolder && new Set(branches).size !== branches.length)
+    return fail(
+      'Each child with a branch needs its own: two items name the same branch.',
+    );
   const plans: {
     plan: ThreadPlan;
     option: {label: string; description: string};
@@ -663,16 +688,25 @@ async function runPlan(
 
   for (const {title, branch, prompt} of items) {
     const plan = await host.plan({title, branch, prompt});
-    if (plan.orchestratorGroupId !== group.groupId || !plan.newWorktree)
+    if (
+      plan.orchestratorGroupId !== group.groupId ||
+      !matchesDelegation(plan, group.sharedFolder)
+    )
       return fail('The project changed. Propose the plan again.');
-    if (plan.newWorktree.branch.length + plan.prompt.length > 498)
-      return fail('Each branch and prompt together must fit 498 characters.');
+    // Every Git item says where it starts: "In a new worktree on <branch>" or "In <default branch> (no worktree)".
+    const description = group.sharedFolder
+      ? plan.prompt
+      : `In ${startsIn(plan)}: ${plan.prompt}`;
+
+    if (description.length > 500)
+      return fail(
+        'Each branch and prompt together must fit 470 characters. Shorten the prompt of "' +
+          plan.title +
+          '".',
+      );
     plans.push({
       plan,
-      option: {
-        label: `${plans.length + 1}. ${plan.title}`,
-        description: `${plan.newWorktree.branch}: ${plan.prompt}`,
-      },
+      option: {label: `${plans.length + 1}. ${plan.title}`, description},
     });
   }
 
@@ -682,14 +716,18 @@ async function runPlan(
     ? {
         type: 'confirm',
         threadPlan: true,
-        prompt: 'Start this thread in a new worktree?',
+        prompt: group.sharedFolder
+          ? 'Start this thread in the shared folder?'
+          : `Start this thread in ${startsIn(plans[0]!.plan)}?`,
         details: single.label + '\n\n' + single.description,
       }
     : {
         type: 'choice',
         multiple: true,
         threadPlan: true,
-        prompt: 'Which threads should start, each in a new worktree?',
+        prompt: group.sharedFolder
+          ? 'Which threads should start in the shared folder?'
+          : 'Which threads should start? Each says where it runs: in a new worktree on its branch, or in the main checkout with no worktree.',
         options,
       };
 

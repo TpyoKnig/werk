@@ -73,9 +73,10 @@ export interface UseRightPanelOptions {
   projectWorktrees: {id: string; name: string}[];
   onOpenDiffFile: SourceControlProps['onOpenFile'];
   onViewAllChanges: () => void;
-  onReviewBranch: (base?: string) => void;
+  onReviewBranch: (base: string | null) => void;
   onAskAgentText: (prompt: string) => void;
   onOpenConflicts?: SourceControlProps['onOpenConflicts'];
+  prTabSignal?: number;
   onOpenPortUrl: (url: string, split?: Edge) => void;
   /** The open thread, for its Schedules tab; null when none is open or it's a bot's conversation. */
   scheduleThreadId: string | null;
@@ -134,6 +135,7 @@ export function useRightPanel(opts: UseRightPanelOptions) {
     onReviewBranch,
     onAskAgentText,
     onOpenConflicts,
+    prTabSignal,
     onOpenPortUrl,
     scheduleThreadId,
     scheduleThreadStatus,
@@ -202,6 +204,7 @@ export function useRightPanel(opts: UseRightPanelOptions) {
           onReviewBranch={onReviewBranch}
           onAskAgent={onAskAgentText}
           onOpenConflicts={onOpenConflicts}
+          prTabSignal={prTabSignal}
         />
       ),
       ports: (
@@ -288,6 +291,7 @@ export function useRightPanel(opts: UseRightPanelOptions) {
       onReviewBranch,
       onAskAgentText,
       onOpenConflicts,
+      prTabSignal,
       onOpenPortUrl,
       scheduleThreadId,
       scheduleThreadStatus,

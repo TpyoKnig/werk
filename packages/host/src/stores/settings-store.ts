@@ -13,6 +13,7 @@ import {
   chatgptRefresh,
   claudeCliAuthSchema,
   configFromBifrostModel,
+  isBifrostChatModel,
   configFromCatalog,
   configFromCustom,
   DEFAULT_MODELS,
@@ -771,7 +772,9 @@ export class SettingsStore {
 
   private catalogIds(c: StoredCredential): string[] {
     if (!this.credentialHasAuth(c.id)) return [];
-    if (c.providerId === BIFROST_PROVIDER_ID) return c.gatewayModelIds ?? [];
+    // Filtered here too: a list saved by an earlier version still holds the batch routes.
+    if (c.providerId === BIFROST_PROVIDER_ID)
+      return (c.gatewayModelIds ?? []).filter(isBifrostChatModel);
 
     if (
       this.isSubscriptionCredential(c) &&
@@ -1095,8 +1098,9 @@ export class SettingsStore {
         const effort =
           fav.effort != null ? validEffort(model.reasoning, fav.effort) : null;
 
+        // The full window is kept as a number: dropped, the favorite would fall back to the model's lower default cap.
         const contextLimit =
-          fav.contextLimit != null && fav.contextLimit < model.contextWindow
+          fav.contextLimit != null
             ? Math.max(1000, Math.min(fav.contextLimit, model.contextWindow))
             : null;
 

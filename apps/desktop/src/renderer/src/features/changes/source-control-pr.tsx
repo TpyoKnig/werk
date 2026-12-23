@@ -670,12 +670,12 @@ export function SourceControlPrTab({
 
       return (
         <div className="space-y-3 px-3.5 py-3.5">
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5 text-[11px]">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-1.5 text-[11px]">
                 <span
                   className={cn(
-                    'inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium',
+                    'inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 font-medium',
                     meta.pillClass,
                   )}
                 >
@@ -686,19 +686,19 @@ export function SourceControlPrTab({
                   #{branchPr.number}
                 </span>
               </div>
-              <h3 className="mt-2 text-[14px] leading-snug font-semibold text-ink">
-                {branchPr.title}
-              </h3>
+              <a
+                href={branchPr.url}
+                target="_blank"
+                rel="noreferrer"
+                className="flex shrink-0 items-center gap-1 rounded-(--radius-sm) bg-surface px-2 py-1 text-[11px] font-medium text-muted-soft transition-colors hover:bg-floor-hover hover:text-ink"
+              >
+                GitHub
+                <ExternalLinkIcon size={11} />
+              </a>
             </div>
-            <a
-              href={branchPr.url}
-              target="_blank"
-              rel="noreferrer"
-              className="flex shrink-0 items-center gap-1 rounded-(--radius-sm) bg-surface px-2 py-1 text-[11px] font-medium text-muted-soft transition-colors hover:bg-floor-hover hover:text-ink"
-            >
-              GitHub
-              <ExternalLinkIcon size={11} />
-            </a>
+            <h3 className="text-[13.5px] leading-snug font-semibold text-ink">
+              {branchPr.title}
+            </h3>
           </div>
           <p className="text-[12px] text-muted-soft">
             Detailed checks and review threads are only available for local
@@ -772,83 +772,85 @@ export function SourceControlPrTab({
       {stack && <PrStackSection stack={stack} />}
       {/* PR hero */}
       <section className="space-y-3 px-3.5 py-3.5">
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-              <span
-                className={cn(
-                  'inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium',
-                  meta.pillClass,
-                )}
-              >
-                <StateIcon size={11} />
-                {meta.label}
-              </span>
-              <span className="font-mono text-muted-soft tabular-nums">
-                #{pr.number}
-              </span>
-              <span className="text-muted-soft">into</span>
-              <span className="truncate font-mono text-muted-soft">
-                {pr.baseRefName}
-              </span>
-            </div>
-            <h3 className="mt-2 text-[14px] leading-snug font-semibold text-ink">
-              {pr.title}
-            </h3>
-          </div>
-          <div className="flex shrink-0 items-center gap-1">
-            {onReviewBranch && (
-              <button
-                type="button"
-                onClick={onReviewBranch}
-                className="flex shrink-0 cursor-pointer items-center gap-1 rounded-(--radius-sm) bg-surface px-2 py-1 text-[11px] font-medium text-ink transition-colors hover:bg-floor-hover"
-              >
-                Review
-              </button>
-            )}
-            <a
-              href={pr.url}
-              target="_blank"
-              rel="noreferrer"
-              className="flex shrink-0 items-center gap-1 rounded-(--radius-sm) bg-surface px-2 py-1 text-[11px] font-medium text-muted-soft transition-colors hover:bg-floor-hover hover:text-ink"
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span
+              className={cn(
+                'inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium',
+                meta.pillClass,
+              )}
             >
-              GitHub
-              <ExternalLinkIcon size={11} />
-            </a>
+              <StateIcon size={11} />
+              {meta.label}
+            </span>
+            <div className="flex shrink-0 items-center gap-1">
+              {onReviewBranch && (
+                <button
+                  type="button"
+                  onClick={onReviewBranch}
+                  className="flex shrink-0 cursor-pointer items-center gap-1 rounded-(--radius-sm) bg-surface px-2 py-1 text-[11px] font-medium text-ink transition-colors hover:bg-floor-hover"
+                >
+                  Review
+                </button>
+              )}
+              <a
+                href={pr.url}
+                target="_blank"
+                rel="noreferrer"
+                className="flex shrink-0 items-center gap-1 rounded-(--radius-sm) bg-surface px-2 py-1 text-[11px] font-medium text-muted-soft transition-colors hover:bg-floor-hover hover:text-ink"
+              >
+                GitHub
+                <ExternalLinkIcon size={11} />
+              </a>
+            </div>
+          </div>
+          <h3 className="text-[13.5px] leading-snug font-semibold text-ink">
+            {pr.title}
+          </h3>
+          <div className="flex items-center gap-1.5 text-[11px] text-muted-soft">
+            <span className="shrink-0 font-mono tabular-nums">
+              #{pr.number}
+            </span>
+            <span>into</span>
+            <span className="truncate font-mono">{pr.baseRefName}</span>
           </div>
         </div>
 
         {/* 3-up glance strip */}
         {summary && (
           <div className="grid grid-cols-3 gap-1.5">
-            <div className="rounded-(--radius-sm) bg-surface px-2.5 py-2">
+            <div className="min-w-0 rounded-(--radius-sm) bg-surface px-2 py-1.5">
               <div className="text-[10px] text-muted-soft">Checks</div>
-              <div className="mt-0.5 flex items-center gap-1 font-mono text-[12px] font-medium text-ink tabular-nums">
+              <div className="mt-0.5 flex items-center gap-1 font-mono text-[12px] font-medium whitespace-nowrap text-ink tabular-nums">
                 {summary.failed > 0 ? (
-                  <XCircleIcon size={11} className="text-diff-delete-ink" />
+                  <XCircleIcon
+                    size={11}
+                    className="shrink-0 text-diff-delete-ink"
+                  />
                 ) : summary.pending > 0 ? (
                   <Loader2Icon
                     size={11}
-                    className="animate-spin text-muted-soft"
+                    className="shrink-0 animate-spin text-muted-soft"
                   />
                 ) : (
                   <CheckCircle2Icon
                     size={11}
-                    className={
+                    className={cn(
+                      'shrink-0',
                       summary.total > 0
                         ? 'text-diff-insert-ink'
-                        : 'text-muted-soft'
-                    }
+                        : 'text-muted-soft',
+                    )}
                   />
                 )}
                 {summary.total > 0 ? `${summary.passed}/${summary.total}` : '-'}
               </div>
             </div>
-            <div className="rounded-(--radius-sm) bg-surface px-2.5 py-2">
+            <div className="min-w-0 rounded-(--radius-sm) bg-surface px-2 py-1.5">
               <div className="text-[10px] text-muted-soft">Review</div>
               <div
                 className={cn(
-                  'mt-0.5 flex items-center gap-1 text-[12px] font-medium',
+                  'mt-0.5 flex items-center gap-1 text-[12px] font-medium whitespace-nowrap',
                   review.tone === 'good'
                     ? 'text-diff-insert-ink'
                     : review.tone === 'warn'
@@ -856,15 +858,23 @@ export function SourceControlPrTab({
                       : 'text-muted-soft',
                 )}
               >
-                {review.tone === 'good' && <CheckIcon size={11} />}
+                {review.tone === 'good' && (
+                  <CheckIcon size={11} className="shrink-0" />
+                )}
                 <span className="truncate">{review.label}</span>
               </div>
             </div>
-            <div className="rounded-(--radius-sm) bg-surface px-2.5 py-2">
+            <div
+              className="min-w-0 rounded-(--radius-sm) bg-surface px-2 py-1.5"
+              title={`${summary.openThreads} open ${summary.openThreads === 1 ? 'thread' : 'threads'}`}
+            >
               <div className="text-[10px] text-muted-soft">Threads</div>
-              <div className="mt-0.5 flex items-center gap-1 font-mono text-[12px] font-medium text-ink tabular-nums">
-                <MessageSquareIcon size={11} className="text-muted-soft" />
-                {summary.openThreads} open
+              <div className="mt-0.5 flex items-center gap-1 font-mono text-[12px] font-medium whitespace-nowrap text-ink tabular-nums">
+                <MessageSquareIcon
+                  size={11}
+                  className="shrink-0 text-muted-soft"
+                />
+                {summary.openThreads}
               </div>
             </div>
           </div>

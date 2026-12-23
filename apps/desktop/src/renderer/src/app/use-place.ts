@@ -2,7 +2,12 @@ import type {SessionInfo, Workspace} from '@n8n-werk/protocol/host-api/types';
 import {useEffect, useMemo} from 'react';
 
 import {useConflicts} from '@/features/conflicts';
-import {placeKey, rememberPlaceView, usesLocalCheckout} from '@/lib/places';
+import {
+  placeKey,
+  rememberOrchestrator,
+  rememberPlaceView,
+  usesLocalCheckout,
+} from '@/lib/places';
 
 /**
  * Where the open thread works (its worktree or Local, on this computer or in the cloud), the git jobs waiting there,
@@ -78,13 +83,15 @@ export function usePlace(
     const open = workspace.threads.find(t => t.id === activeThreadId);
     if (
       !open ||
-      open.orchestratorGroupId ||
       open.archivedAt ||
       open.automationId ||
       open.reviewOf ||
       open.privateTo
     )
       return;
+
+    if (open.orchestratorGroupId)
+      return rememberOrchestrator(open.projectId, open.id);
 
     rememberPlaceView(
       {

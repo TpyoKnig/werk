@@ -142,14 +142,16 @@ export function PrGroupedTree(
                 : shown.some(w => w.id === t.worktreeId),
             );
 
-        const count = g.worktrees.length;
+        const count =
+          g.worktrees.length +
+          (shared.groupId === 'default' ? 0 : g.mainThreadIds.length);
 
         return (
           <div
             key={g.key}
             className={cn(
               i > 0 && 'mt-1 border-t border-hairline-soft pt-1',
-              i > 0 && (projectsOn ? '-ml-1 pl-1' : '-ml-2 pl-2'),
+              i > 0 && !projectsOn && '-ml-2 pl-2',
             )}
           >
             <SidebarFoldRow
@@ -186,6 +188,7 @@ export function PrGroupedTree(
                 }
                 listed={new Set(shown.map(w => w.id))}
                 shared={{...shared, threads: shownThreads}}
+                hideClosedSection
               />
             )}
           </div>

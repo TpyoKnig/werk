@@ -44,6 +44,8 @@ const PERMISSION_LABELS: Record<ModPermission, string> = {
   'bots.events': 'React when bots change',
   'bots.prompt': 'Add instructions to bots',
   'ui.slots': 'Add panels, pages, badges, and commands to n8n Werk',
+  'browser.open':
+    'Open local URLs in your signed-in Werk browser without another prompt',
   'workspace.read': 'Read workspace and thread metadata',
   network: 'Connect to the internet',
 };

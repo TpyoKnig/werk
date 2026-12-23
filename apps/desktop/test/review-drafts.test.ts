@@ -142,3 +142,63 @@ test('comments on the same lines of different Git comparisons keep separate draf
     ],
   );
 });
+
+test('inline edits survive reopening without changing the pending comment', async () => {
+  const {createCommentEdits} = await load();
+  let refreshes = 0;
+  const store = createCommentEdits(() => refreshes++);
+  const edits = store.forThread('thread-1');
+  const original = {id: 'a', text: 'original'};
+  edits.start(original);
+  edits.change('a', 'revised');
+  edits.start(original);
+  assert.equal(edits.get('a'), 'revised');
+  assert.equal(original.text, 'original');
+  assert.equal(refreshes, 1);
+
+  edits.start({id: 'b', text: 'another'});
+  edits.change('b', '');
+  edits.retain([{id: 'b'}]);
+  assert.equal(edits.get('a'), undefined);
+  assert.equal(edits.get('b'), '');
+  edits.cancel('b');
+  edits.change('b', 'late input');
+  assert.equal(edits.get('b'), undefined);
+});
+
+test('mounted diff views share revisions without refreshing the whole review', async () => {
+  const {createCommentEdits} = await load();
+  let refreshes = 0;
+  const edits = createCommentEdits(() => refreshes++).forThread('thread-1');
+  edits.start({id: 'a', text: 'original'});
+  const staged: (string | undefined)[] = [];
+  const unstaged: (string | undefined)[] = [];
+  const close = edits.subscribe(() => staged.push(edits.get('a')));
+  edits.subscribe(() => unstaged.push(edits.get('a')));
+  edits.change('a', 'revision');
+  close();
+  edits.change('a', '');
+  assert.deepEqual(staged, ['revision']);
+  assert.deepEqual(unstaged, ['revision', '']);
+  assert.equal(refreshes, 1);
+});
+
+test('inline edits are scoped per thread so switching threads preserves unsaved text', async () => {
+  const {createCommentEdits} = await load();
+  const store = createCommentEdits(() => {});
+  const threadA = store.forThread('thread-a');
+  const threadB = store.forThread('thread-b');
+
+  threadA.start({id: 'c1', text: 'original'});
+  threadA.change('c1', 'unsaved revision');
+
+  // Switching to thread B and retaining thread B's comments leaves thread A's edits intact.
+  assert.equal(threadB.get('c1'), undefined);
+  threadB.retain([{id: 'c2'}]);
+  assert.equal(threadA.get('c1'), 'unsaved revision');
+
+  // Returning to thread A and retaining its loaded comments keeps the edit.
+  const threadAAgain = store.forThread('thread-a');
+  threadAAgain.retain([{id: 'c1'}]);
+  assert.equal(threadAAgain.get('c1'), 'unsaved revision');
+});

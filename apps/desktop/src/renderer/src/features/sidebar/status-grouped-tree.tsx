@@ -6,6 +6,7 @@ import type {
 } from '@n8n-werk/protocol/host-api/types';
 import {type ComponentProps, type ReactNode, useContext, useMemo} from 'react';
 
+import {useFeatureFlag} from '@/features/feature-flags';
 import {groupByStatus} from '@/features/issues/group-by-status';
 import {StatusIcon} from '@/features/issues/linear';
 import {ProjectIssuesContext} from '@/features/issues/use-project-issues';
@@ -31,6 +32,7 @@ export function StatusGroupedTree(
   const {project, threads, activeThreadId, draftPlace} = shared;
   const issues = useContext(ProjectIssuesContext);
   const [folds, setFolded] = usePlaceFolds(project.id);
+  const projectsOn = useFeatureFlag('projects');
 
   const placementWorktrees = useMemo(
     () => shared.visibleWorktrees.filter(w => (w.placement ?? 'local') === pl),
@@ -107,14 +109,17 @@ export function StatusGroupedTree(
 
         const count =
           g.worktrees.length +
-          (g.status || !isGit ? g.mainThreadIds.length : 0);
+          (g.status || !isGit || shared.groupId !== 'default'
+            ? g.mainThreadIds.length
+            : 0);
 
         return (
           // Each group starts like the sidebar's other sections: a full-strength hairline, 4px and a caption row.
           <div
             key={g.key}
             className={cn(
-              i > 0 && 'mt-1 -ml-2 border-t border-hairline-soft pt-1 pl-2',
+              i > 0 && 'mt-1 border-t border-hairline-soft pt-1',
+              i > 0 && !projectsOn && '-ml-2 pl-2',
             )}
           >
             <SidebarFoldRow
@@ -167,6 +172,7 @@ export function StatusGroupedTree(
  * and its threads directly underneath, with No issue first holding unlinked threads and any active draft.
  */
 export function PlainStatusGroupedList({
+  groupId,
   project,
   placement,
   threads,
@@ -177,6 +183,7 @@ export function PlainStatusGroupedList({
   onOpenThread,
 }: {
   project: Project;
+  groupId: string;
   placement: Placement;
   threads: ThreadSummary[];
   activeThreadId: string | null;
@@ -186,6 +193,7 @@ export function PlainStatusGroupedList({
   onOpenThread?: () => void;
 }): ReactNode {
   const [folds, setFolded] = usePlaceFolds(project.id);
+  const projectsOn = useFeatureFlag('projects');
 
   const groups = useMemo(() => {
     return groupByStatus({
@@ -205,7 +213,7 @@ export function PlainStatusGroupedList({
   return (
     <>
       {groups.map((g, i) => {
-        const foldKey = `${placement}:${g.defaultFolded ? 'open' : 'folded'}:${g.key}`;
+        const foldKey = `${folderFoldScope(placement, groupId)}:${g.defaultFolded ? 'open' : 'folded'}:${g.key}`;
         const open = g.defaultFolded ? folds.has(foldKey) : !folds.has(foldKey);
         const mainDraft = !g.status && drafting && !draftParentId;
         const shownThreads = open
@@ -218,7 +226,8 @@ export function PlainStatusGroupedList({
           <div
             key={g.key}
             className={cn(
-              i > 0 && 'mt-1 -ml-2 border-t border-hairline-soft pt-1 pl-2',
+              i > 0 && 'mt-1 border-t border-hairline-soft pt-1',
+              i > 0 && !projectsOn && '-ml-2 pl-2',
             )}
           >
             <SidebarFoldRow
@@ -251,6 +260,7 @@ export function PlainStatusGroupedList({
                     <DraftItem
                       project={project}
                       place={placement}
+                      groupId={groupId}
                       active={mainDraft}
                       onOpen={onOpenThread}
                     />

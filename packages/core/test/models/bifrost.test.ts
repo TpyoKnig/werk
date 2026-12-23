@@ -5,6 +5,7 @@ import {
   BIFROST_PROVIDER_ID,
   bifrostAdapterForModel,
   bifrostEndpointForAdapter,
+  bifrostModelLookup,
   configFromBifrostModel,
   discoverBifrostModels,
   listProviders,
@@ -176,7 +177,98 @@ describe('Bifrost gateway helpers', () => {
     assert.equal(unknown.contextWindow, 200_000);
   });
 
-  it('discovers allowed models from /openai/v1/models and filters non-chat models', async () => {
+  it("gives a route variant the base model's metadata, without its prices", () => {
+    const catalog = snapshotCatalog();
+    const base = configFromBifrostModel(
+      'openrouter/anthropic/claude-opus-5.5',
+      catalog,
+    );
+
+    const batch = configFromBifrostModel(
+      'openrouter/anthropic/claude-opus-5.5:batch',
+      catalog,
+    );
+
+    assert.equal(batch.name, `${base.name} (batch)`);
+    assert.equal(batch.contextWindow, base.contextWindow);
+    assert.deepEqual(batch.reasoning, base.reasoning);
+    assert.equal(
+      bifrostModelLookup(catalog, 'openrouter/anthropic/claude-opus-5.5:batch')
+        .model?.cost,
+      undefined,
+    );
+  });
+
+  it('takes fast mode for a Vertex route from the google-vertex catalog entry', () => {
+    const catalog = structuredClone(snapshotCatalog());
+    const direct = catalog.anthropic!.models.find(
+      m => m.id === 'claude-opus-5-5',
+    )!;
+
+    const vertex = catalog['google-vertex']!.models.find(
+      m => m.id === 'claude-opus-5-5@default',
+    )!;
+
+    delete direct.fastMode;
+    vertex.fastMode = {body: {speed: 'fast'}};
+
+    assert.deepEqual(
+      configFromBifrostModel('vertex/claude-opus-5-5', catalog).fastMode,
+      {body: {speed: 'fast'}},
+    );
+
+    assert.equal(
+      configFromBifrostModel('anthropic/claude-opus-5-5', catalog).fastMode,
+      undefined,
+    );
+  });
+
+  it('uses offline OpenRouter metadata and keeps the dotted Claude ID on the wire', () => {
+    const catalog = snapshotCatalog();
+    const id = 'openrouter/anthropic/claude-opus-5.5';
+    const config = configFromBifrostModel(id, catalog);
+    const {model, lab} = bifrostModelLookup(catalog, id);
+
+    assert.ok(model);
+    assert.equal(model.providerId, 'openrouter');
+    assert.equal(model.id, 'anthropic/claude-opus-5.5');
+    assert.equal(lab, 'anthropic');
+    assert.equal(model.cost?.input, 4);
+    assert.equal(model.cost?.output, 20);
+    assert.equal(config.contextWindow, 1_000_000);
+    assert.equal(config.effort, 'medium');
+
+    // Lab attribution is preserved for other OpenRouter-routed and tilde-prefixed models offline.
+    assert.equal(
+      bifrostModelLookup(catalog, 'openrouter/openai/gpt-5.4').lab,
+      'openai',
+    );
+
+    assert.equal(
+      bifrostModelLookup(catalog, 'openrouter/~anthropic/claude-opus-latest')
+        .lab,
+      'anthropic',
+    );
+
+    assert.equal(
+      bifrostModelLookup(catalog, 'openrouter/google/gemini-4-neon').lab,
+      'google',
+    );
+
+    const resolved = resolveModel(config, {
+      model: 'sk-bf-test-key',
+      baseURL: 'https://bifrost.example.com',
+    });
+
+    assert.deepEqual(resolved.providerOptions, {
+      openaiCompatible: {reasoningEffort: 'medium'},
+    });
+
+    assert.ok(typeof resolved.model !== 'string');
+    assert.equal(resolved.model.modelId, id);
+  });
+
+  it('discovers allowed models from /openai/v1/models and filters non-chat models and batch routes', async () => {
     let seenUrl = '';
     let seenHeaders: Record<string, string> = {};
 
@@ -194,6 +286,7 @@ describe('Bifrost gateway helpers', () => {
             {id: 'openai/gpt-5.4'},
             {id: 'openai/text-embedding-3-large'},
             {id: 'openai/whisper-1'},
+            {id: 'openrouter/anthropic/claude-opus-5.5:batch'},
             {id: 'anthropic/claude-sonnet-4-6'},
           ],
         }),

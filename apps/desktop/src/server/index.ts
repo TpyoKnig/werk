@@ -283,6 +283,8 @@ async function answer(name: ServerCall, args: unknown[]): Promise<unknown> {
       return host.context.placeFolders(args[0] as Place);
     case 'runningJobs':
       return host.context.threads.runningJobs();
+    case 'projectCount':
+      return host.context.projectCount();
     case 'dispose':
       for (const client of clients) client.close();
       clients.clear();

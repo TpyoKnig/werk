@@ -42,11 +42,16 @@ async function fetchReleases(): Promise<ReleaseInfo[]> {
   }[];
 
   return list
-    .filter(r => !r.draft && !r.prerelease)
+    .filter(
+      r => !r.draft && !r.prerelease && /^v\d+\.\d+\.\d+$/.test(r.tag_name),
+    )
     .slice(0, RELEASES_SHOWN)
     .map(r => ({
       version: r.tag_name.replace(/^v/, ''),
-      notes: (r.body ?? '').trim(),
+      // The release workflow appends a machine-readable receipt for recovery.
+      notes: (r.body ?? '')
+        .replace(/\r?\n\r?\n<!-- werk-release \{[^\n]*\} -->\s*$/, '')
+        .trim(),
     }));
 }
 

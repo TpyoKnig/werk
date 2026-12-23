@@ -1,4 +1,4 @@
-import {MEMORY_MOMENTS} from '@n8n-werk/protocol';
+import {MEMORY_MOMENTS, type MemoryScope} from '@n8n-werk/protocol';
 
 /*
  * The dreaming pass's prompt (see dreaming.ts); the verbs it lists are parsed in dream-verbs.ts.
@@ -30,3 +30,25 @@ The source is shown around the turn the entry came from, tool output included. T
 Some entries come with the current contents of the file they describe, under "## File <path>". Check those against the file the same way: CONFIRM, FIX or WRONG, with the file in place of the conversation.
 
 Rules: one change per line, nothing else in the output. Never invent facts; merged and rewritten text may only use what the entries say. Topics are lowercase words joined by -. Keep each text a short plain-language summary, under 140 characters, and REWRITE texts crowded with ids, timestamps or numbers into one. Never include anything that looks like a secret. If nothing needs changing, output NONE.`;
+
+/** Verbs a named project's memory has no use for: it has no topics, and nothing is added to or moved out of it unasked. */
+const NOT_FOR_GROUP =
+  /^(- (RETOPIC|MOVE|PROFILE)\b|- When the scope line says "scope: user"|Some conversations come under "## Recent )/;
+
+const GROUP_NOTE =
+  'When the scope line says "scope: group", this memory is one flat list with no topics: every entry is under "project". Write "project" wherever a line takes a <topic>, and never file entries under topics. An entry marked [pinned by the user] is one they chose to keep in view: change it only when it clearly needs it; they are asked first.';
+
+/** The prompt for a scope: a named project's (`group`) leaves out topics, moves, additions and the profile. */
+export function dreamSystem(kind: MemoryScope['kind']): string {
+  if (kind !== 'group') return DREAM_SYSTEM;
+  const lines = DREAM_SYSTEM.split('\n')
+    .filter(line => !NOT_FOR_GROUP.test(line))
+    .map(line => line.replace('filing (RETOPIC, CUES)', 'filing (CUES)'));
+
+  // Before the closing rules, after the verbs.
+  const rules = lines.findIndex(line => line.startsWith('Rules: '));
+
+  return [...lines.slice(0, rules), GROUP_NOTE, '', ...lines.slice(rules)]
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n');
+}

@@ -253,7 +253,7 @@ test('a wrong id is told which jobs are running, and to wait for the id first', 
 test('summaries name the command, not the job id', async () => {
   const {jobs, ctx} = setup();
   const started = await run(
-    {command: 'zsh -c "sleep 30" # ./scripts/serve.sh', background: true},
+    {command: 'sh -c "sleep 30" # ./scripts/serve.sh', background: true},
     ctx(),
   );
 
