@@ -16,7 +16,12 @@ fail() {
 # AppImages cannot use Chromium's setuid helper. Never fall back to an unsandboxed renderer.
 [ "$(id -u)" != 0 ] || fail 'Run n8n Werk as a regular user, not root.'
 command -v unshare >/dev/null || fail 'Install util-linux (unshare) to check Chromium sandbox support.'
-unshare -Ur true 2>/dev/null || fail 'The Chromium sandbox requires unprivileged user namespaces. Ask your administrator to check kernel and AppArmor restrictions for this AppImage.'
+if ! unshare -Ur true 2>/dev/null; then
+  if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
+    fail "The Chromium sandbox requires unprivileged user namespaces, which AppArmor restricts for ${APPIMAGE:-this AppImage}. To allow them for n8n Werk only, see https://github.com/n8n-io/werk#ubuntu-2404-and-later"
+  fi
+  fail 'The Chromium sandbox requires unprivileged user namespaces. Ask your administrator to check kernel restrictions for this AppImage.'
+fi
 
 # Support both mounted and extracted AppImages.
 APPDIR=$(dirname "$(readlink -f "$0")")

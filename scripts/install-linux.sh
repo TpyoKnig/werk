@@ -27,6 +27,72 @@ download() {
   fi
 }
 
+ask() {
+  # Read from the terminal even when the script itself comes from curl | sh.
+  # A failed redirect on a special builtin would exit sh, so probe in a subshell.
+  (: </dev/tty) 2>/dev/null || return 1
+  printf '%s [y/N] ' "$1" >/dev/tty
+  read -r answer </dev/tty || return 1
+  case "$answer" in
+    y|Y|yes|YES) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Ubuntu 24.04+ blocks unprivileged user namespaces, which the Chromium sandbox needs, for
+# binaries without an AppArmor profile that allows them. Offer a per-app profile instead of
+# turning the protection off system-wide. Set N8N_WERK_APPARMOR=yes or no to skip the prompt.
+APPARMOR_PROFILE=/etc/apparmor.d/n8n-werk
+apparmor_profile() {
+  cat <<EOF
+abi <abi/4.0>,
+include <tunables/global>
+
+profile n8n-werk "$PROFILE_PATH" flags=(unconfined) {
+  userns,
+  include if exists <local/n8n-werk>
+}
+EOF
+}
+
+setup_apparmor() {
+  [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ] || return 0
+  command -v apparmor_parser >/dev/null 2>&1 || return 0
+  # AppArmor matches the resolved path, so follow symlinks such as a linked home directory.
+  PROFILE_PATH=$(readlink -f "$TARGET")
+  if [ -f "$APPARMOR_PROFILE" ] && [ "$(cat "$APPARMOR_PROFILE")" = "$(apparmor_profile)" ]; then
+    return 0
+  fi
+
+  printf '\nThis system restricts unprivileged user namespaces, which the Chromium sandbox needs.\n'
+  printf 'An AppArmor profile at %s can allow them for %s only.\n' "$APPARMOR_PROFILE" "$PROFILE_PATH"
+  case "$PROFILE_PATH" in
+    *[\"*?@^{}\[\]]*)
+      printf 'The install path has characters AppArmor treats as patterns. See %s\n' "$APPARMOR_DOCS"
+      return 0
+      ;;
+  esac
+
+  case "${N8N_WERK_APPARMOR:-}" in
+    yes) ;;
+    no) printf 'Skipped. See %s\n' "$APPARMOR_DOCS"; return 0 ;;
+    *)
+      if ! ask 'Install the AppArmor profile now (uses sudo)?'; then
+        printf 'Skipped. n8n Werk will not start until the profile is installed. See %s\n' "$APPARMOR_DOCS"
+        return 0
+      fi
+      ;;
+  esac
+
+  if apparmor_profile | sudo tee "$APPARMOR_PROFILE" >/dev/null &&
+    sudo apparmor_parser -r "$APPARMOR_PROFILE"; then
+    printf 'Installed the AppArmor profile for n8n Werk.\n'
+  else
+    printf 'Could not install the AppArmor profile. See %s\n' "$APPARMOR_DOCS" >&2
+  fi
+}
+
+APPARMOR_DOCS="https://github.com/$REPO#ubuntu-2404-and-later"
 INSTALL_DIR="${N8N_WERK_INSTALL_DIR:-$HOME/.local/bin}"
 XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 DESKTOP_DIR="$XDG_DATA_HOME/applications"
@@ -41,8 +107,13 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-printf 'Downloading n8n Werk...\n'
-download "$APPIMAGE_URL" "$TMP_FILE"
+if [ -n "${N8N_WERK_APPIMAGE:-}" ]; then
+  # Install a local build instead of the latest release, as CI does.
+  cp "$N8N_WERK_APPIMAGE" "$TMP_FILE"
+else
+  printf 'Downloading n8n Werk...\n'
+  download "$APPIMAGE_URL" "$TMP_FILE"
+fi
 chmod 755 "$TMP_FILE"
 mv -f "$TMP_FILE" "$TARGET"
 trap - EXIT INT TERM
@@ -63,6 +134,8 @@ EOF
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database "$DESKTOP_DIR" 2>/dev/null || true
 fi
+
+setup_apparmor
 
 printf 'Installed n8n Werk to %s\n' "$TARGET"
 case ":${PATH:-}:" in

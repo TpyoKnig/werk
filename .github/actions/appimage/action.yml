@@ -34,16 +34,16 @@ runs:
       run: |
         pnpm --filter @n8n-werk/desktop dist:linux
         node scripts/release-linux.mjs
-    - name: Launch the mounted AppImage twice and verify the terminal and sandbox
+    - name: Install with the AppArmor profile, launch twice and verify the terminal and sandbox
       shell: bash
       run: |
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends libfuse2t64 xvfb xauth libgtk-3-0t64 libnss3 libasound2t64
-        # Allow Chromium and Bubblewrap user namespaces only for this disposable runner's smoke test.
-        original=$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)
-        trap 'sudo sysctl -w "kernel.apparmor_restrict_unprivileged_userns=$original"' EXIT
-        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-        timeout 180s xvfb-run -a node scripts/smoke-appimage.mjs apps/desktop/dist/*.AppImage
+        # Keep Ubuntu's default user namespace restriction on, as users have it.
+        test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
+        images=(apps/desktop/dist/*.AppImage)
+        N8N_WERK_APPIMAGE="${images[0]}" N8N_WERK_APPARMOR=yes sh scripts/install-linux.sh
+        timeout 180s xvfb-run -a node scripts/smoke-appimage.mjs "$HOME/.local/bin/n8n-werk"
     - if: inputs.upload == 'true'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       with:
