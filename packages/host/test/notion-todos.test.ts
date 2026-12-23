@@ -148,7 +148,11 @@ const workspace = {
   'notion-fetch': (args: Record<string, unknown>) =>
     args.id === DB || args.id === 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
       ? json(DATABASE_FETCH)
-      : json({metadata: {type: 'page'}, title: 'Page', text: '<page></page>'}),
+      : json({
+          metadata: {type: 'page'},
+          title: 'Page',
+          text: '<page></page>',
+        }),
   'notion-query-data-sources': (args: Record<string, unknown>) =>
     args.data_source_url === SOURCE
       ? json(ROWS)
@@ -427,6 +431,7 @@ describe('notion todo sync', () => {
       ['Notes about task planning', 'Assigned row'],
     );
   });
+
   it('pages through a source until it finds the user’s rows', async () => {
     const other = (n: number) => ({
       url: `https://www.notion.so/${n.toString(16).padStart(32, '0')}`,
@@ -591,7 +596,10 @@ describe('notion todo sync', () => {
       'notion-query-data-sources': () =>
         json({
           has_more: false,
-          results: ROWS.results.map(({Assignee, ...r}) => ({...r, Who: Assignee})),
+          results: ROWS.results.map(({Assignee, ...r}) => ({
+            ...r,
+            Who: Assignee,
+          })),
         }),
     });
 

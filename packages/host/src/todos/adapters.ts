@@ -536,11 +536,13 @@ const NOTION_MAX_DATABASES = 5;
 /** Rows mode is metered per workspace on most plans, and sync runs every few minutes. */
 const NOTION_MAX_SOURCES = 3;
 const NOTION_ROW_LIMIT = 100;
+/** Pages of rows read per source, so a shared database's later rows are seen too. */
+const NOTION_MAX_ROW_PAGES = 5;
 const NOTION_MAX_ITEMS = 50;
 const NOTION_PEOPLE_TYPES = new Set(['person', 'people']);
-const NOTION_STATUS_TYPES = new Set(['status', 'select', 'checkbox']);
 const NOTION_ASSIGNEE_NAME = /assign|owner|responsible|person|people/i;
 const NOTION_STATUS_NAME = /status|stage|state/i;
+const NOTION_DONE_NAME = /done|complete|finished|closed/i;
 const NOTION_DATABASE_TYPE = /database|data_source|data-source/i;
 const NOTION_DATA_SOURCE_TAG =
   /<data-source\s+url="(collection:\/\/[0-9a-z-]+)"/gi;
@@ -593,22 +595,31 @@ async function notionSelfId(
     [pickTool(mcp, server, ['notion-get-users']), {user_id: 'self'}],
   ];
 
+  let failure: AdapterSyncResult | null = null;
+  let answered = false;
+
   for (const [tool, args] of lookups) {
     if (!tool) continue;
     const res = await mcp.callToolRaw(server, tool, args);
     if (res.needsAuth) return notionFailure(res);
-    if (!res.ok) continue;
+
+    if (!res.ok) {
+      failure ??= notionFailure(res);
+      continue;
+    }
+
+    answered = true;
     const parsed = asRecord(parseJsonLoose(res.text, res.structuredContent));
-    const user =
-      asRecord(parsed?.user) ??
-      asRecord(extractArray(parsed, ['results', 'users'])[0]) ??
-      parsed;
+    const list = extractArray(parsed, ['results', 'users']);
+    // A list is only the user when it holds one person; a workspace listing isn't.
+    const listed = list.length === 1 ? asRecord(list[0]) : null;
+    const user = asRecord(parsed?.user) ?? (list.length > 0 ? listed : parsed);
 
     const id = asString(user?.id);
     if (id && asString(user?.type) !== 'bot') return {id};
   }
 
-  return {id: null};
+  return answered || !failure ? {id: null} : failure;
 }
 
 /** Property name → type from every schema in a notion-fetch result, JSON or Notion-flavoured text. */
@@ -620,8 +631,10 @@ function notionSchema(
   if (depth > 6) return out;
 
   if (typeof value === 'string') {
-    for (const m of value.matchAll(/>\s*(\{[\s\S]*?\})\s*<\//g)) {
-      notionSchema(parseJsonLoose(m[1] ?? ''), out, depth + 1);
+    // Split rather than match, so a long page body stays a linear scan.
+    for (const part of value.split('<data-source-state>').slice(1)) {
+      const body = part.split('</data-source-state>')[0] ?? '';
+      notionSchema(parseJsonLoose(body.trim()), out, depth + 1);
     }
 
     return out;
@@ -695,23 +708,34 @@ function notionDataSources(text: string, structured: unknown) {
   return [...out.values()];
 }
 
+/**
+ * The properties that say who a row is assigned to: person properties named like an assignee,
+ * or every person property when none is, so a Reviewer column doesn't count beside an Assignee.
+ */
 function notionPeopleProps(
   row: Record<string, unknown>,
   schema: NotionSchema | null,
 ) {
-  return Object.keys(row).filter(name =>
-    schema
-      ? NOTION_PEOPLE_TYPES.has(schema.get(name) ?? '')
-      : NOTION_ASSIGNEE_NAME.test(name) && !/created|edited/i.test(name),
-  );
+  if (!schema) {
+    return Object.keys(row).filter(
+      name => NOTION_ASSIGNEE_NAME.test(name) && !/created|edited/i.test(name),
+    );
+  }
+
+  const people = [...schema]
+    .filter(([, type]) => NOTION_PEOPLE_TYPES.has(type))
+    .map(([name]) => name);
+
+  const named = people.filter(name => NOTION_ASSIGNEE_NAME.test(name));
+
+  return named.length > 0 ? named : people;
 }
 
+/** The property that holds status: a status, a select named like one, or a done checkbox. */
 function notionStatusProp(
-  row: Record<string, unknown>,
+  names: string[],
   schema: NotionSchema | null,
 ): string | undefined {
-  const names = Object.keys(row);
-
   if (!schema) {
     return (
       names.find(n => n.toLowerCase() === 'status') ??
@@ -722,7 +746,7 @@ function notionStatusProp(
   return (
     names.find(n => schema.get(n) === 'status') ??
     names.find(n => schema.get(n) === 'select' && NOTION_STATUS_NAME.test(n)) ??
-    names.find(n => schema.get(n) === 'checkbox')
+    names.find(n => schema.get(n) === 'checkbox' && NOTION_DONE_NAME.test(n))
   );
 }
 
@@ -782,7 +806,7 @@ function notionRowRecord(
   const title = notionTitle(row, source.schema);
   if (!externalId || !title) return null;
 
-  const statusProp = notionStatusProp(row, source.schema);
+  const statusProp = notionStatusProp(Object.keys(row), source.schema);
   const remoteStatus = notionStatus(
     statusProp ? row[statusProp] : undefined,
     Boolean(statusProp && source.schema?.get(statusProp) === 'checkbox'),
@@ -846,19 +870,29 @@ async function syncNotionAssigned(
   const fetched = await Promise.all(
     candidates.map(async r => {
       const id = asString(r.url) ?? asString(r.id);
-      if (!id) return [];
-      const res = await mcp.callToolRaw(server, 'notion-fetch', {id});
 
-      return res.ok ? notionDataSources(res.text, res.structuredContent) : [];
+      return id ? mcp.callToolRaw(server, 'notion-fetch', {id}) : null;
     }),
-  );
+  ).then(all => all.filter(res => res !== null));
 
-  const sources = [...new Map(fetched.flat().map(s => [s.url, s])).values()]
+  // A database that couldn't be read may hold the user's tasks, so keep the cached list.
+  const failedFetch =
+    fetched.find(res => res.needsAuth) ?? fetched.find(res => !res.ok);
+
+  if (failedFetch) return notionFailure(failedFetch);
+
+  const sources = [
+    ...new Map(
+      fetched
+        .flatMap(res => notionDataSources(res.text, res.structuredContent))
+        .map(s => [s.url, s]),
+    ).values(),
+  ]
     .filter(
       s =>
         !s.schema ||
         ([...s.schema.values()].some(t => NOTION_PEOPLE_TYPES.has(t)) &&
-          [...s.schema.values()].some(t => NOTION_STATUS_TYPES.has(t))),
+          notionStatusProp([...s.schema.keys()], s.schema) !== undefined),
     )
     // Sources whose schema shows they hold tasks go first.
     .sort((a, b) => Number(!a.schema) - Number(!b.schema))
@@ -872,35 +906,41 @@ async function syncNotionAssigned(
 
   const now = Date.now();
   const items = new Map<string, RemoteTodoRecord>();
-  let failure: AdapterSyncResult | null = null;
+  let truncated = false;
 
   for (const source of sources) {
-    const res = await mcp.callToolRaw(server, rowsTool, {
-      mode: 'rows',
-      data_source_url: source.url,
-      limit: NOTION_ROW_LIMIT,
-    });
+    let cursor: string | undefined;
 
-    if (!res.ok) {
-      if (res.needsAuth) return notionFailure(res);
-      failure ??= notionFailure(res);
-      continue;
-    }
+    for (let page = 0; page < NOTION_MAX_ROW_PAGES; page++) {
+      const res = await mcp.callToolRaw(server, rowsTool, {
+        mode: 'rows',
+        data_source_url: source.url,
+        limit: NOTION_ROW_LIMIT,
+        ...(cursor ? {start_cursor: cursor} : {}),
+      });
 
-    const rows = extractArray(parseJsonLoose(res.text, res.structuredContent), [
-      'results',
-      'rows',
-      'items',
-    ]);
+      // A partial list would drop the failed source's tasks from the cache.
+      if (!res.ok) return notionFailure(res);
 
-    for (const row of rows) {
-      const r = asRecord(row);
-      const rec = r && notionRowRecord(r, source, me, now);
-      if (rec && !items.has(rec.externalId)) items.set(rec.externalId, rec);
+      const parsed = parseJsonLoose(res.text, res.structuredContent);
+
+      for (const row of extractArray(parsed, ['results', 'rows', 'items'])) {
+        const r = asRecord(row);
+        const rec = r && notionRowRecord(r, source, me, now);
+        if (rec && !items.has(rec.externalId)) items.set(rec.externalId, rec);
+      }
+
+      const more = asRecord(parsed)?.has_more === true;
+      cursor = more ? asString(asRecord(parsed)?.next_cursor) : undefined;
+
+      if (!cursor) {
+        truncated ||= more;
+        break;
+      }
+
+      if (page === NOTION_MAX_ROW_PAGES - 1) truncated = true;
     }
   }
-
-  if (items.size === 0 && failure) return failure;
 
   return {
     // Open tasks first, so done ones are what the cap leaves out.
@@ -908,7 +948,9 @@ async function syncNotionAssigned(
       .sort((a, b) => Number(a.completed) - Number(b.completed))
       .slice(0, NOTION_MAX_ITEMS),
     connectionState: 'connected',
-    error: failure?.error,
+    error: truncated
+      ? `Only the first ${NOTION_ROW_LIMIT * NOTION_MAX_ROW_PAGES} rows of each Notion tasks database were read, so some assigned tasks may be missing.`
+      : undefined,
   };
 }
 
