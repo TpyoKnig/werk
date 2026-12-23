@@ -77,7 +77,10 @@ import {createGithubWriteGate} from './github-write-gate';
 import {readThemes, themesDir} from './handlers/theme-handlers';
 import {refreshLinearAfterProgress} from './issues/linear-cache';
 import {createLinearTriggers} from './issues/linear-triggers';
-import {reportChildOutcome} from './issues/orchestrator-context';
+import {
+  refreshOrchestratorFolders,
+  reportChildOutcome,
+} from './issues/orchestrator-context';
 import {isPastOrchestrator} from './issues/project-members';
 import {projectsEnabled} from './issues/projects-flag';
 import {createThreadOutcomes} from './issues/thread-outcomes';
@@ -1414,6 +1417,9 @@ export class AppContext {
 
       if (canStart && !canStart())
         throw new Error('This delivery is no longer ready.');
+
+      // Before the turn reads its folders and their instruction files: a worktree that left the project is gone.
+      if (meta?.orchestratorGroupId) refreshOrchestratorFolders(this, threadId);
 
       // Picking an archived thread back up brings it back.
       if (meta?.archivedAt) {

@@ -45,8 +45,6 @@ export async function projectOrchestratorContext(
 
   if (!project || !group || thread?.archivedAt)
     return 'This project is no longer active. Do not delegate.';
-  // Each turn starts with the project's folders as they are now.
-  refreshOrchestratorFolders(ctx, threadId);
   const members = new Set(group.worktreeIds);
   const worktrees = (project.worktrees ?? [])
     .filter(w => members.has(w.id))

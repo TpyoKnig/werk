@@ -12,7 +12,7 @@ import {
 
 import {AppContext} from '../src/app-context.ts';
 import {sessionTools} from '../src/composition/tools.ts';
-import {projectOrchestratorContext} from '../src/issues/orchestrator-context.ts';
+import {refreshOrchestratorFolders} from '../src/issues/orchestrator-context.ts';
 import {resolveRuntime} from '../src/runtime.ts';
 import {orchestratorHost} from './orchestrator-host.ts';
 
@@ -133,9 +133,9 @@ test("an orchestrator reads its project's folders and writes none of them", asyn
   for (const name of ['edit_file', 'multi_edit', 'write_file'])
     assert.ok(!core.includes(name), name);
 
-  // Its folders follow project membership, from the turn after a worktree comes in: each under its own name.
+  // Its folders follow project membership: a turn refreshes them before it reads them, each under its own name.
   ctx.store.moveWorktreesToGroup(project.id, 'release', ['theirs']);
-  await projectOrchestratorContext(ctx, orchestrator.id);
+  refreshOrchestratorFolders(ctx, orchestrator.id);
   assert.deepEqual(
     opts.sandbox.mounts.map(m => m.name),
     ['project', 'project@feat-mine', 'project@feat-theirs'],
