@@ -5,10 +5,6 @@
 const TOOL_HEADER =
   /^ {0,3}(?:[\p{L}\p{M}\p{N}_]{1,32}[ \t]{1,4})?to=functions\.[\w.-]{1,64}(?:(?::|[ \t]{1,4})commentary\s|(?:(?::|[ \t]{1,4})[\p{L}\p{M}\p{N}_]{1,32})?[ \t]{0,4}\{)/u;
 
-function fenceOpener(line: string): string | undefined {
-  return /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
-}
-
 // A first word could be the stray token. Once the second word isn't
 // starting a recipient, ordinary prose can stream without delay.
 function ambiguous(line: string): boolean {
@@ -16,7 +12,7 @@ function ambiguous(line: string): boolean {
 
   return (
     line.includes('to=') ||
-    /^ {0,3}(?:`{3,}|~{3,})$/.test(line) ||
+    /^ {0,3}(?:(?:[-+*]|\d{1,9}[.)])[ \t]{1,4})?(?:`+|~+)$/.test(line) ||
     /^ {0,3}\S{0,32}[ \t]{0,4}(?:t|to)?$/u.test(line)
   );
 }
@@ -30,6 +26,8 @@ export class ToolTextGuard {
   private seededLen = 0;
   private passing = false;
   private fence = '';
+  /** Most spaces a closing fence line may start with. */
+  private fenceIndent = 3;
   private closeState: CloseState = 'indent';
   private closeIndent = 0;
   private closeTicks = 0;
@@ -45,11 +43,23 @@ export class ToolTextGuard {
     this.closeTicks = 0;
   }
 
+  // A fence may open on a list item's marker line. Its closer may then sit
+  // at the item's content indent, plus the usual three spaces.
+  private openFence(line: string): void {
+    const match =
+      /^( {0,3}((?:[-+*]|\d{1,9}[.)])[ \t]{1,4})?)(`{3,}|~{3,})/.exec(line);
+    if (!match) return;
+
+    this.fence = match[3]!;
+    this.fenceIndent = match[2] ? match[1]!.length + 3 : 3;
+    this.resetClose();
+  }
+
   private advanceClose(ch: string): void {
     if (this.closeState === 'no') return;
 
     if (this.closeState === 'indent') {
-      if (ch === ' ' && this.closeIndent < 3) {
+      if (ch === ' ' && this.closeIndent < this.fenceIndent) {
         this.closeIndent++;
       } else if (ch === this.fence[0]) {
         this.closeState = 'ticks';
@@ -134,12 +144,7 @@ export class ToolTextGuard {
           break;
         }
 
-        const fence = fenceOpener(line);
-
-        if (fence) {
-          this.fence = fence;
-          this.resetClose();
-        }
+        this.openFence(line);
       }
 
       this.passing = !complete;
@@ -188,12 +193,7 @@ export class ToolTextGuard {
           break;
         }
 
-        const fence = fenceOpener(line);
-
-        if (fence) {
-          this.fence = fence;
-          this.resetClose();
-        }
+        this.openFence(line);
       }
 
       this.passing = !complete;
