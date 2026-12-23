@@ -240,7 +240,12 @@ export function readIconThemes(dir: string = iconThemesDir()): UserIconTheme[] {
   if (!existsSync(dir)) return [];
 
   const entries = readdirSync(dir, {withFileTypes: true})
-    .filter(e => e.isDirectory() && !e.name.startsWith('.'))
+    .filter(
+      e =>
+        e.isDirectory() &&
+        !e.name.startsWith('.') &&
+        e.name.toLowerCase() !== 'default',
+    )
     .sort((a, b) => a.name.localeCompare(b.name))
     .slice(0, MAX_PACKS);
 

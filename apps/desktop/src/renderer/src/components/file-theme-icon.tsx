@@ -1,12 +1,7 @@
 import {FileIcon, FolderIcon, FolderOpenIcon} from 'lucide-react';
 import type {ReactNode} from 'react';
-import {useSyncExternalStore} from 'react';
 
-import {
-  getActiveIconTheme,
-  resolveIconUrl,
-  subscribeIconTheme,
-} from '@/lib/icon-theme';
+import {resolveIconUrl, useActiveIconTheme} from '@/lib/icon-theme';
 import {cn} from '@/lib/utils';
 
 /**
@@ -29,7 +24,7 @@ export function FileThemeIcon({
   /** Custom fallback when Default icons are active or the pack lacks a folder icon. Pass `null` to render nothing. */
   fallback?: ReactNode;
 }) {
-  const pack = useSyncExternalStore(subscribeIconTheme, getActiveIconTheme);
+  const pack = useActiveIconTheme();
   const src = pack ? resolveIconUrl(pack, name, {dir, open}) : null;
 
   if (src) {

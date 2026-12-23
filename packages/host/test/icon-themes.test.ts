@@ -138,4 +138,21 @@ describe('readIconThemes', () => {
 
     assert.deepEqual(readIconThemes(root), []);
   });
+
+  it('skips folders named default so they cannot collide with the built-in theme', () => {
+    const root = makeTemp();
+    const reserved = join(root, 'default');
+    mkdirSync(reserved, {recursive: true});
+    writeFileSync(join(reserved, 'file.svg'), VALID_SVG);
+    writeFileSync(
+      join(reserved, 'theme.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        name: 'Shadow Default',
+        icons: {file: 'file.svg'},
+      }),
+    );
+
+    assert.deepEqual(readIconThemes(root), []);
+  });
 });

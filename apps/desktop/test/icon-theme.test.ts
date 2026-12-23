@@ -3,8 +3,13 @@ import assert from 'node:assert/strict';
 import {describe, it} from 'node:test';
 
 import type {UserIconTheme} from '@n8n-werk/protocol/host-api/ipc';
+import {createElement} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
 
-import {resolveIconUrl} from '../src/renderer/src/lib/icon-theme.ts';
+import {
+  resolveIconUrl,
+  useActiveIconTheme,
+} from '../src/renderer/src/lib/icon-theme.ts';
 
 const PACK: UserIconTheme = {
   id: 'monospace',
@@ -77,6 +82,21 @@ describe('resolveIconUrl', () => {
     assert.equal(
       resolveIconUrl(noOpen, 'src', {dir: true, open: true}),
       'data:image/svg+xml;base64,FOLDER',
+    );
+  });
+});
+
+describe('useActiveIconTheme', () => {
+  it('renders cleanly under renderToStaticMarkup for composer mention chips', () => {
+    function Probe() {
+      const pack = useActiveIconTheme();
+
+      return createElement('span', null, pack ? pack.id : 'default');
+    }
+
+    assert.equal(
+      renderToStaticMarkup(createElement(Probe)),
+      '<span>default</span>',
     );
   });
 });

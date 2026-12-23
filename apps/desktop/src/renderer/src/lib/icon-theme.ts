@@ -1,4 +1,5 @@
 import type {UserIconTheme} from '@n8n-werk/protocol/host-api/ipc';
+import {useSyncExternalStore} from 'react';
 
 import {host, local} from './host';
 
@@ -185,6 +186,15 @@ export function resolveIconUrl(
   }
 
   return pack.assets[pack.icons.file] ?? null;
+}
+
+/** Subscribes to the active custom icon pack (safe under renderToStaticMarkup). */
+export function useActiveIconTheme(): UserIconTheme | null {
+  return useSyncExternalStore(
+    subscribeIconTheme,
+    getActiveIconTheme,
+    getActiveIconTheme,
+  );
 }
 
 /** Test-only helper to reset module state between unit tests. */
