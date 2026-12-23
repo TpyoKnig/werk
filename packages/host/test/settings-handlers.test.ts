@@ -1,10 +1,16 @@
 import assert from 'node:assert/strict';
-import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {
+  chmodSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {after, mock, test} from 'node:test';
 
-import {listProviders, snapshotCatalog} from '@n8n-werk/core';
+import {ClaudeCliError, listProviders, snapshotCatalog} from '@n8n-werk/core';
 
 import type {AppContext} from '../src/app-context.ts';
 import {testEnv} from './host-env.ts';
@@ -487,3 +493,181 @@ for (const renewal of ['expired', 'rejected'] as const)
 
     await settings.flush();
   });
+
+function fakeClaudeCli(body: string): string {
+  const dir = mkdtempSync(join(tmpdir(), 'loop-host-claude-'));
+  dirs.push(dir);
+  const path = join(dir, 'claude.mjs');
+  writeFileSync(
+    path,
+    `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args.includes('--version')) {
+  console.log('99.0.0 (Claude Code)');
+  process.exit(0);
+}
+${body}
+`,
+    'utf8',
+  );
+
+  chmodSync(path, 0o755);
+
+  return path;
+}
+
+test('signInSubscription does not save a credential or emit provider_connected when an expired Claude OAuth session cannot be renewed', async t => {
+  const {SettingsStore} = await import('../src/stores/settings-store.ts');
+  const {settingsHandlers} =
+    await import('../src/handlers/settings-handlers.ts');
+
+  const dir = mkdtempSync(join(tmpdir(), 'loop-claude-expired-host-'));
+  dirs.push(dir);
+  const env = testEnv(dir);
+  const settings = await SettingsStore.open(env);
+  const track = mock.fn();
+  const broadcastSettings = mock.fn();
+  const broadcastSession = mock.fn();
+  const invalidateAll = mock.fn();
+
+  const cli = fakeClaudeCli(`
+if (args[0] === 'auth' && args[1] === 'status') {
+  console.log(JSON.stringify({
+    loggedIn: true,
+    authMethod: 'claude.ai',
+    email: 'stale@example.com',
+    subscriptionType: 'pro',
+  }));
+  process.exit(0);
+}
+if (args[0] === '-p') {
+  console.log(JSON.stringify({
+    type: 'result',
+    subtype: 'success',
+    is_error: true,
+    api_error_status: 401,
+    api_error_type: 'authentication_error',
+    result: 'Failed to authenticate: OAuth session expired and could not be refreshed',
+  }));
+  process.exit(1);
+}
+if (args[0] === 'auth' && args[1] === 'login') {
+  process.exit(0);
+}
+`);
+
+  const previousCli = process.env.WERK_CLAUDE_PATH;
+  process.env.WERK_CLAUDE_PATH = cli;
+  t.after(() => {
+    if (previousCli === undefined) delete process.env.WERK_CLAUDE_PATH;
+    else process.env.WERK_CLAUDE_PATH = previousCli;
+  });
+
+  const ctx = {
+    settings,
+    catalog,
+    env,
+    threads: {invalidateAll},
+    broadcastSettings,
+    broadcastSession,
+    telemetry: {track},
+  } as unknown as AppContext;
+
+  await assert.rejects(
+    async () => settingsHandlers(ctx).signInSubscription('anthropic'),
+    (err: unknown) =>
+      err instanceof ClaudeCliError &&
+      err.problem === 'login-failed' &&
+      /OAuth session expired/.test(err.detail ?? ''),
+  );
+
+  assert.equal(settings.credentials.length, 0);
+  assert.equal(track.mock.callCount(), 0);
+  assert.equal(broadcastSettings.mock.callCount(), 0);
+  await settings.flush();
+});
+
+test('signInSubscription re-authenticates an expired Claude OAuth session and saves the refreshed credential', async t => {
+  const {SettingsStore} = await import('../src/stores/settings-store.ts');
+  const {settingsHandlers} =
+    await import('../src/handlers/settings-handlers.ts');
+
+  const dir = mkdtempSync(join(tmpdir(), 'loop-claude-renew-host-'));
+  dirs.push(dir);
+  const env = testEnv(dir);
+  const settings = await SettingsStore.open(env);
+  const marker = join(dir, 'logged-in');
+  const track = mock.fn();
+  const broadcastSettings = mock.fn();
+  const broadcastSession = mock.fn();
+  const invalidateAll = mock.fn();
+
+  const cli = fakeClaudeCli(`
+import {existsSync, writeFileSync} from 'node:fs';
+const renewed = existsSync(${JSON.stringify(marker)});
+if (args[0] === 'auth' && args[1] === 'status') {
+  console.log(JSON.stringify({
+    loggedIn: true,
+    authMethod: 'claude.ai',
+    email: renewed ? 'fresh@example.com' : 'stale@example.com',
+    subscriptionType: renewed ? 'max' : 'pro',
+  }));
+  process.exit(0);
+}
+if (args[0] === 'auth' && args[1] === 'login') {
+  writeFileSync(${JSON.stringify(marker)}, '1', 'utf8');
+  process.exit(0);
+}
+if (args[0] === '-p' && args.includes('json')) {
+  if (!renewed) {
+    console.log(JSON.stringify({
+      type: 'result',
+      subtype: 'success',
+      is_error: true,
+      api_error_status: 401,
+      api_error_type: 'authentication_error',
+      result: 'Failed to authenticate: OAuth session expired and could not be refreshed',
+    }));
+    process.exit(1);
+  }
+  console.log(JSON.stringify({
+    type: 'result',
+    subtype: 'success',
+    is_error: false,
+    result: 'OK',
+  }));
+  process.exit(0);
+}
+process.exit(0);
+`);
+
+  const previousCli = process.env.WERK_CLAUDE_PATH;
+  process.env.WERK_CLAUDE_PATH = cli;
+  t.after(() => {
+    if (previousCli === undefined) delete process.env.WERK_CLAUDE_PATH;
+    else process.env.WERK_CLAUDE_PATH = previousCli;
+  });
+
+  const ctx = {
+    settings,
+    catalog,
+    env,
+    threads: {invalidateAll},
+    broadcastSettings,
+    broadcastSession,
+    telemetry: {track},
+  } as unknown as AppContext;
+
+  const pub = await settingsHandlers(ctx).signInSubscription('anthropic');
+  const saved = pub.credentials.find(c => c.authKind === 'claude-subscription');
+
+  assert.ok(saved);
+  assert.equal(saved.accountEmail, 'fresh@example.com');
+  assert.equal(saved.accountPlan, 'max');
+  assert.deepEqual(track.mock.calls[0]?.arguments, [
+    'provider_connected',
+    {provider: 'anthropic', billing: 'plan', source: 'user'},
+  ]);
+
+  await settings.flush();
+});
