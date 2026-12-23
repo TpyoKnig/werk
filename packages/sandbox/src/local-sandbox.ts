@@ -4,7 +4,11 @@ import {mkdir, readdir, readFile, stat, writeFile} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import {LINUX_HELP, spawnBubblewrap} from './bubblewrap.ts';
+import {
+  type BubblewrapFolders,
+  LINUX_HELP,
+  spawnBubblewrap,
+} from './bubblewrap.ts';
 import {CappedBuffer} from './capped-buffer.ts';
 import {commandEnv} from './env.ts';
 import {
@@ -44,6 +48,8 @@ export class LocalSandbox implements Sandbox {
   private readonly allowed = new Set<string>();
   /** Extra folders mounted read-only inside the Linux sandbox. */
   private readonly readOnly: readonly string[];
+  /** See `LocalSandboxOptions.readOnlyMounts`. */
+  private readonly readOnlyMounts: boolean;
   /** Host-created outputs for this sandbox only, never the shared temp directory. */
   readonly toolOutputFiles?: Set<string>;
   /** Folders a retarget moved away from, each with the folder that took its place. */
@@ -73,7 +79,9 @@ export class LocalSandbox implements Sandbox {
     if (isolation === 'none') this.backend = 'none';
     else if (isolation === 'bubblewrap') this.backend = 'bubblewrap';
     else this.backend = seatbeltAvailable() ? 'seatbelt' : 'none';
-    this.canEscalate = this.backend !== 'none';
+    this.readOnlyMounts = Boolean(opts.readOnlyMounts);
+    // A read-only sandbox has no way out: an unsandboxed command could write anywhere.
+    this.canEscalate = this.backend !== 'none' && !this.readOnlyMounts;
     this.readOnly = (opts.readOnly ?? []).map(resolveRealPath);
     this.platform = {
       os: process.platform,
@@ -94,12 +102,13 @@ export class LocalSandbox implements Sandbox {
         off: 'blocked',
       }[this.network];
 
-      this.description = `Linux Bubblewrap required: workspace and approved folders writable, private home and temp dirs, network ${network}`;
+      this.description = `Linux Bubblewrap required: ${this.readOnlyMounts ? 'workspace read-only' : 'workspace and approved folders writable'}, private home and temp dirs, network ${network}`;
+    } else if (this.backend === 'seatbelt') {
+      this.description = `macOS seatbelt: ${this.readOnlyMounts ? 'workspace read-only, writes limited to temp dirs' : 'writes limited to workspace and temp dirs'}, network ${{off: 'blocked', git: 'limited to SSH, HTTP(S) and git ports', full: 'allowed'}[this.network]}`;
     } else {
-      this.description =
-        this.backend === 'seatbelt'
-          ? `macOS seatbelt: writes limited to workspace and temp dirs, network ${{off: 'blocked', git: 'limited to SSH, HTTP(S) and git ports', full: 'allowed'}[this.network]}`
-          : "no OS isolation: commands run with your user's full permissions";
+      this.description = this.readOnlyMounts
+        ? 'read-only: files can be read, but nothing written and no commands run (no OS isolation to keep them read-only)'
+        : "no OS isolation: commands run with your user's full permissions";
     }
   }
 
@@ -152,6 +161,10 @@ export class LocalSandbox implements Sandbox {
   }
 
   async writeFile(workspacePath: string, data: string): Promise<void> {
+    if (this.readOnlyMounts)
+      throw new Error(
+        `This sandbox is read-only: ${workspacePath} was not written.`,
+      );
     const abs = this.resolve(workspacePath);
     await mkdir(path.dirname(abs), {recursive: true});
     await writeFile(abs, data, 'utf8');
@@ -311,23 +324,21 @@ export class LocalSandbox implements Sandbox {
 
   async exec(command: string, opts: ExecOptions = {}): Promise<ExecResult> {
     if (opts.signal?.aborted) throw abortError(opts.signal);
-    const sandboxed = this.canEscalate && !opts.unsandboxed;
+    if (this.readOnlyMounts && this.backend === 'none')
+      throw new Error(
+        'Commands are unavailable here: this sandbox is read-only, and the OS sandbox that would keep commands from writing is turned off or missing on this computer. Files can still be read.',
+      );
+
+    // Read-only never runs outside isolation, whatever the caller asks.
+    const sandboxed =
+      this.backend !== 'none' && (this.readOnlyMounts || !opts.unsandboxed);
+
     const cwd =
       opts.cwd === undefined ? this.mounts[0]!.path : this.resolve(opts.cwd);
 
     const linux = sandboxed && this.backend === 'bubblewrap';
     const child = linux
-      ? spawnBubblewrap(
-          command,
-          {
-            mounts: this.mounts.map(m => m.path),
-            allowed: [...this.allowed],
-            readOnly: this.readOnly,
-            readOnlyFiles: [...(this.toolOutputFiles ?? [])],
-          },
-          cwd,
-          this.network,
-        )
+      ? spawnBubblewrap(command, this.bubblewrapFolders(), cwd, this.network)
       : (() => {
           const [file, args] = this.buildCommand(
             command,
@@ -412,6 +423,25 @@ export class LocalSandbox implements Sandbox {
     });
   }
 
+  /** What Bubblewrap binds: read-only, the mounts and approved folders join the folders that already are. */
+  private bubblewrapFolders(): BubblewrapFolders {
+    const mounts = this.mounts.map(m => m.path);
+    const readOnlyFiles = [...(this.toolOutputFiles ?? [])];
+
+    return this.readOnlyMounts
+      ? {
+          mounts: [],
+          readOnly: [...this.readOnly, ...mounts, ...this.allowed],
+          readOnlyFiles,
+        }
+      : {
+          mounts,
+          allowed: [...this.allowed],
+          readOnly: this.readOnly,
+          readOnlyFiles,
+        };
+  }
+
   private buildCommand(
     command: string,
     sandboxed: boolean,
@@ -434,6 +464,7 @@ export class LocalSandbox implements Sandbox {
         command,
         [...this.mounts, ...[...this.allowed].map(d => ({name: d, path: d}))],
         this.network,
+        this.readOnlyMounts,
       ),
     ];
   }
