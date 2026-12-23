@@ -496,32 +496,48 @@ export function threadStarterHost(
           'That workspace has nowhere to run a thread right now.',
         );
 
-      // The project asked for, of the workspace it starts in. Absent, start() keeps it in this thread's project.
-      let groupId: string | undefined;
+      // The project the child would be in, for the card and for start(): its worktree's when it starts in one, else
+      // the one asked for, else (in this workspace, and not from a bot) the one this thread is in.
+      if (inProject !== undefined) requireProjects(ctx);
+      const workspace = store.project(projectId);
+      let dest: ReturnType<typeof groupOfThread> | undefined;
 
-      if (inProject !== undefined) {
-        requireProjects(ctx);
-        const groups = groupsOf(store.project(projectId)!);
-        const asked = resolveGroup(groups, inProject);
+      if (workspace && projectsEnabled(ctx)) {
+        const groups = groupsOf(workspace);
+        const asked =
+          inProject === undefined ? undefined : resolveGroup(groups, inProject);
 
         if (group) {
-          if (asked.id !== group.groupId)
+          if (asked && asked.id !== group.groupId)
             throw new Error(
               "A project orchestrator's threads start in its own project. Omit in_project.",
             );
+          dest = groups.find(g => g.id === group.groupId);
         } else {
           const held =
             !branch && place.worktreeId
               ? membership(groups, place.worktreeId)
               : undefined;
 
-          if (held && held.id !== asked.id)
+          if (held && asked && held.id !== asked.id)
             throw new Error(
               `Without branch it starts in this thread's worktree, which is in ${held.name}. Pass branch to start it in a new worktree in ${asked.name}, or omit in_project.`,
             );
-          groupId = asked.id;
+          dest =
+            held ??
+            asked ??
+            (!bot && projectId === parent.projectId
+              ? groupOfThread(workspace, parent)
+              : groups[0]);
         }
       }
+
+      // An Orchestrator's child joins by orchestratorGroupId; the card still names the project.
+      const inGroup = {
+        ...(dest && !group && {groupId: dest.id}),
+        ...(dest &&
+          dest.id !== 'default' && {groupName: dest.name.slice(0, 200)}),
+      };
 
       if (branch) {
         const targetPlacement = ctx.env.cloudOnly ? 'cloud' : place.placement;
@@ -548,7 +564,7 @@ export function threadStarterHost(
           placement: main.placement,
           places: group ? [] : all,
           ...(group && {orchestratorGroupId: group.groupId}),
-          ...(groupId && {groupId}),
+          ...inGroup,
           newWorktree: {
             branch,
             base: await baseFor(
@@ -573,7 +589,7 @@ export function threadStarterHost(
         placement: place.placement,
         places: group ? [place] : all,
         ...(group && {orchestratorGroupId: group.groupId}),
-        ...(groupId && {groupId}),
+        ...inGroup,
         ...runsOn,
       };
     },
@@ -673,9 +689,9 @@ export function threadStarterHost(
       // project by its own mark, below.
       const linked = Boolean(bot || p.orchestratorGroupId) || samePlace;
 
-      // The project a child with a new worktree or none joins: the one asked for, else, in the same workspace, the one
-      // this thread is in. An Orchestrator's child joins by orchestratorGroupId, one in an existing worktree stays in
-      // that worktree's project, and a bot's place has no projects to pass on.
+      // The project a child with a new worktree or none joins: the one the card named. Read now, after Git, so one
+      // deleted meanwhile leaves the child in No project. An Orchestrator's child joins by orchestratorGroupId, and
+      // one in an existing worktree stays in that worktree's project.
       const workspace = store.project(p.projectId);
       let joins: ReturnType<typeof groupOfThread> | undefined;
       let groupGone = false;
@@ -686,16 +702,12 @@ export function threadStarterHost(
         !p.orchestratorGroupId &&
         !p.worktreeId
       ) {
-        if (p.groupId !== undefined) {
-          const groups = groupsOf(workspace);
-          joins = groups.find(g => g.id === p.groupId);
-          groupGone = !joins;
-          // No project, said outright, so the store doesn't pass on this thread's own.
-          joins ??= groups[0];
-        } else if (!bot && p.projectId === parent.projectId) {
-          joins = groupOfThread(workspace, parent);
-          if (joins.id === 'default') joins = undefined;
-        }
+        const groups = groupsOf(workspace);
+        joins = groups.find(g => g.id === p.groupId);
+        groupGone = p.groupId !== undefined && !joins;
+        // None on the proposal was none on the card: No project, said outright, so the store doesn't pass on this
+        // thread's own.
+        joins ??= groups[0];
       }
 
       let threadId: string | null = null;

@@ -271,6 +271,66 @@ test('on the card the user keeps the new worktree, or picks an existing place, w
   );
 });
 
+test('the project on the card stays with the place proposed and its main checkout, and goes with any other', async () => {
+  const other = {
+    projectId: 'p2',
+    projectName: 'Docs',
+    worktreeId: null,
+    placement: 'local' as const,
+    name: 'Local',
+  };
+
+  const host: ThreadStarterHost = {
+    ...threadHost,
+    plan: async input => {
+      const plan = await threadHost.plan(input);
+
+      return {
+        ...plan,
+        places: [...plan.places, other],
+        groupId: 'release',
+        groupName: 'Release',
+      };
+    },
+  };
+
+  const approval = await threadAppTool(host).policy.approval?.(
+    {...start, branch: 'fix/login'},
+    ctx,
+  );
+
+  assert.ok(approval && approval.action.kind === 'app');
+  const proposed = approval.action.proposal;
+  assert.ok(proposed.domain === 'thread');
+  assert.equal(proposed.groupName, 'Release');
+  const {newWorktree: _, ...existing} = proposed;
+
+  const revised = (place: {projectId: string; worktreeId: string | null}) => {
+    const {proposal} = approval.revise!({
+      kind: 'app',
+      proposal: {...existing, ...place},
+    }) as {proposal: typeof proposed & {groupId?: string}};
+
+    return [proposal.groupId, proposal.groupName];
+  };
+
+  assert.deepEqual(revised({projectId: 'p1', worktreeId: null}), [
+    'release',
+    'Release',
+  ]);
+
+  // An existing worktree keeps its own project, and another workspace has none of this one's.
+  assert.deepEqual(revised({projectId: 'p1', worktreeId: 'w1'}), [
+    undefined,
+    undefined,
+  ]);
+
+  assert.deepEqual(revised({projectId: 'p2', worktreeId: null}), [
+    undefined,
+    undefined,
+  ]);
+});
+
 test("a bot's thread is its own unless it says it's for the user; other threads never are", async () => {
   const proposal = async (
     tool: ReturnType<typeof threadAppTool>,

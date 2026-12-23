@@ -1667,7 +1667,9 @@ test('a thread in a named project starts its children there, unless in_project s
 
   // Inherited: a new worktree joins the project; without one the thread is marked with it.
   const branched = await start({branch: 'feat/a'});
-  assert.equal(branched.plan.groupId, undefined);
+  // The card names it, also when it is only inherited.
+  assert.equal(branched.plan.groupId, 'release');
+  assert.equal(branched.plan.groupName, 'Release');
   assert.equal(projectOf(store, branched.id), 'release');
   assert.match(branched.text, /in the project Release/);
   const plain = await start({});
@@ -1677,6 +1679,7 @@ test('a thread in a named project starts its children there, unless in_project s
   // Asked for: by name or id, and 'default' for No project.
   const named = await start({branch: 'feat/b', inProject: 'spike'});
   assert.equal(named.plan.groupId, 'spike');
+  assert.equal(named.plan.groupName, 'Spike');
   assert.equal(projectOf(store, named.id), 'spike');
   assert.match(named.text, /in the project Spike/);
   assert.equal(
@@ -1686,6 +1689,7 @@ test('a thread in a named project starts its children there, unless in_project s
 
   const none = await start({branch: 'feat/c', inProject: 'default'});
   assert.equal(projectOf(store, none.id), undefined);
+  assert.equal(none.plan.groupName, undefined);
   assert.doesNotMatch(none.text, /in the project/);
   assert.equal(
     projectOf(store, (await start({inProject: 'default'})).id),
@@ -1720,6 +1724,7 @@ test('a thread in a named project starts its children there, unless in_project s
     /which is in Release/,
   );
 
+  assert.equal((await inTree.plan(input)).groupName, 'Release');
   const sibling = await inTree.plan({...input, branch: 'feat/d'});
   await inTree.start({domain: 'thread', ...sibling});
   assert.equal(projectOf(store, sibling.threadId), 'release');
@@ -1735,6 +1740,12 @@ test('a thread in a named project starts its children there, unless in_project s
   const text = await host.start({domain: 'thread', ...late});
   assert.equal(projectOf(store, late.threadId), undefined);
   assert.match(text, /is gone, so it is in No project/);
+
+  // A proposal that lost its project on the card (another place was picked) starts in none: nothing is inherited
+  // behind the card's back.
+  const {groupId: _, groupName: __, ...bare} = await host.plan(input);
+  await host.start({domain: 'thread', ...bare});
+  assert.equal(projectOf(store, bare.threadId), undefined);
 });
 
 test("a bot's thread in a user workspace joins no project unless asked", async () => {
@@ -1761,6 +1772,7 @@ test("an Orchestrator's children stay in its project whatever in_project says", 
   const plan = await host.plan({...input, inProject: 'Release'});
   assert.equal(plan.orchestratorGroupId, group.id);
   assert.equal(plan.groupId, undefined);
+  assert.equal(plan.groupName, 'Release');
   await host.start({domain: 'thread', ...plan});
   assert.equal(projectOf(store, plan.threadId), group.id);
 });

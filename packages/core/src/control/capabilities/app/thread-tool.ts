@@ -15,8 +15,9 @@ type Proposal = Extract<AppProposal, {domain: 'thread'}> & {
   /** Host-only binding retained when the approval card revises the title. */
   orchestratorGroupId?: string;
   /**
-   * Host-only, start: the project (group) of `projectId` the agent asked for, 'default' for none. Absent, the child
-   * stays in the starting thread's project. Unlike `orchestratorGroupId` it links the child to nothing.
+   * Host-only, start: the project (group) of `projectId` the child would be in, 'default' for none: the one asked
+   * for, else the starting thread's. The card names it by `groupName`, and the two are dropped together. Unlike
+   * `orchestratorGroupId` it links the child to nothing.
    */
   groupId?: string;
 };
@@ -510,8 +511,16 @@ export function threadAppTool(
       );
 
       if (!place) throw new Error("That isn't a place this thread can run.");
-      // The project asked for is one of the proposed workspace; in another workspace it means nothing.
-      if (place.projectId !== proposed.projectId) delete rest.groupId;
+
+      // The project on the card holds for the place proposed and its workspace's main checkout. Elsewhere it goes,
+      // with its name, so the card never names a project the child won't be in.
+      if (
+        place.projectId !== proposed.projectId ||
+        (place.worktreeId !== null && place.worktreeId !== proposed.worktreeId)
+      ) {
+        delete rest.groupId;
+        delete rest.groupName;
+      }
 
       return {
         ...rest,

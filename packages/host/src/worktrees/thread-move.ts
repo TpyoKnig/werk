@@ -340,9 +340,10 @@ export function threadWorktreeHost(
           base,
           ...(input.existing && {existing: true}),
           from: label,
-          to: `a new worktree on ${branch}${named ? ` in ${named.name}` : ''}`,
+          // The project goes in groupName, not here: `to` has no room for a long name after a long branch.
+          to: `a new worktree on ${branch}`,
           ...(group && {groupId: group.id}),
-          ...(named && {groupName: named.name}),
+          ...(named && {groupName: named.name.slice(0, 200)}),
           changes,
         };
       }
@@ -464,12 +465,13 @@ export function threadWorktreeHost(
           );
 
           // The project approved for it, else the one this thread is in, so a worktree made from a named project
-          // stays there. A project deleted since approval leaves it in No project.
+          // stays there. Read now, after Git: a project deleted since approval, or meanwhile, leaves it in No project.
           if (projectsEnabled(ctx)) {
+            const now = project(proj.id);
             const owner =
               proposal.groupId === undefined
-                ? groupOfThread(proj, t)
-                : groupsOf(proj).find(x => x.id === proposal.groupId);
+                ? groupOfThread(now, store.thread(threadId) ?? t)
+                : groupsOf(now).find(x => x.id === proposal.groupId);
 
             if (owner && owner.id !== 'default')
               store.moveWorktreesToGroup(proj.id, owner.id, [id]);

@@ -545,6 +545,14 @@ function Pending({
     ];
   }
 
+  // The project it would be in holds for the place suggested and that workspace's main checkout, as the host keeps it.
+  const chosen = places.find(p => keyOf(p) === place);
+  const groupName =
+    projectId === proposal.projectId &&
+    (place === suggested || (chosen && !chosen.worktreeId))
+      ? proposal.groupName
+      : undefined;
+
   const rows = rowsFor(step);
   const at = Math.min(cursor, rows.length - 1);
   const chosenRow = Math.max(
@@ -598,6 +606,11 @@ function Pending({
       </div>
 
       <Details proposal={proposal} />
+      {groupName && (
+        <p className="min-w-0 truncate px-4 type-small text-muted-soft">
+          In the project <span className="text-muted-ink">{groupName}</span>
+        </p>
+      )}
 
       <fieldset disabled={busy} className="flex min-w-0 flex-col p-1.5">
         <legend className="sr-only">{PROMPTS[step]}</legend>

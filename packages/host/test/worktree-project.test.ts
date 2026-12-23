@@ -12,6 +12,7 @@ import {join} from 'node:path';
 import {test} from 'node:test';
 
 import {createHost} from '../src/index.ts';
+import type {StoredProject} from '../src/stores/workspace-store.ts';
 import {threadWorktreeHost} from '../src/worktrees/thread-move.ts';
 import {testEnv} from './host-env.ts';
 
@@ -99,7 +100,9 @@ test("a worktree a thread makes stays in the thread's project", async () => {
     store.moveThreadToGroup(project.id, 'release', thread.id);
     const one = await move(thread.id, 'feat/one');
     assert.equal(groupOf('feat/one'), 'release');
-    assert.equal(one.plan.to, 'a new worktree on feat/one in Release');
+    // The project goes by its own field: a long name must not push `to` past its limit.
+    assert.equal(one.plan.to, 'a new worktree on feat/one');
+    assert.equal(one.plan.groupName, 'Release');
     assert.match(one.text, /The new worktree is in the project Release\./);
     await move(thread.id, 'feat/two');
     assert.equal(groupOf('feat/two'), 'release');
@@ -145,6 +148,60 @@ test("a worktree a thread makes stays in the thread's project", async () => {
     const text = await mover.apply({domain: 'worktree', ...late, carry: false});
     assert.equal(groupOf('feat/late'), undefined);
     assert.match(text, /The project Spike is gone/);
+
+    // So does one deleted while Git makes the worktree, when the records were reloaded meanwhile (as after a change on
+    // disk), which leaves the record read before Git stale: the thread still moves.
+    store.saveWorkspaceGroup(project.id, {
+      id: 'hotfix',
+      name: 'Hotfix',
+      description: '',
+      notes: '',
+      worktreeIds: [],
+      issueIds: [],
+      linearProjectIds: [],
+    });
+
+    const racing = await mover.plan({
+      action: 'create',
+      branch: 'feat/race',
+      project: 'Hotfix',
+    });
+
+    assert.equal(racing.action, 'create');
+    const add = store.addWorktree.bind(store);
+
+    store.addWorktree = (...args) => {
+      const records = store.projects as StoredProject[];
+      const [stale] = records.splice(
+        records.findIndex(x => x.id === project.id),
+        1,
+      );
+
+      // Looked up while it is out, so the store's index takes in the record that replaces it.
+      assert.equal(store.project(project.id), undefined);
+      records.push({
+        ...structuredClone(stale!),
+        groups: stale!.groups?.filter(x => x.id !== 'hotfix'),
+      });
+
+      return add(...args);
+    };
+
+    const raced = await mover.apply({
+      domain: 'worktree',
+      ...racing,
+      carry: false,
+    });
+
+    store.addWorktree = add;
+    assert.equal(groupOf('feat/race'), undefined);
+    assert.match(raced, /The project Hotfix is gone/);
+    assert.equal(
+      store.thread(loose.id)!.worktreeId,
+      store
+        .project(project.id)!
+        .worktrees?.find(x => x.repos[0]?.branch === 'feat/race')?.id,
+    );
   } finally {
     await host.dispose(100);
     rmSync(base, {recursive: true, force: true});

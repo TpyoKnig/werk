@@ -594,3 +594,40 @@ test('memoryApply defaults omitted confidence to observed on add without affecti
     assert.equal(updated[1].fields.confidence, undefined);
   }
 });
+
+test('a proposal names the project a new thread or worktree goes to, within the limits of its fields', () => {
+  const name = 'P'.repeat(200);
+  const thread = AppProposal.parse({
+    domain: 'thread',
+    threadId: 't1',
+    title: 'Fix it',
+    prompt: 'Fix.',
+    projectId: 'p1',
+    worktreeId: null,
+    placement: 'local',
+    places: [],
+    newWorktree: {branch: 'fix/x', base: 'main'},
+    groupName: name,
+  });
+
+  assert.equal(
+    describeProposal(thread),
+    `Start a new thread in a new worktree on fix/x in the project ${name}: Fix it`,
+  );
+
+  // The longest branch with the longest project name: `to` carries only the branch.
+  const worktree = AppProposal.parse({
+    domain: 'worktree',
+    action: 'create',
+    branch: 'b'.repeat(180),
+    base: 'main',
+    from: 'main',
+    to: `a new worktree on ${'b'.repeat(180)}`,
+    changes: [],
+    carry: false,
+    groupId: 'g1',
+    groupName: name,
+  });
+
+  assert.match(describeProposal(worktree), /in the project P+$/);
+});

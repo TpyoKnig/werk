@@ -258,6 +258,11 @@ export const AppProposal = z.discriminatedUnion('domain', [
       })
       .optional(),
     /**
+     * start: the workspace project (group) of `projectId` it would be in at the proposed place, for the card; absent
+     * for none. It holds for that place and the workspace's main checkout: picking another place drops it.
+     */
+    groupName: z.string().max(200).optional(),
+    /**
      * start: the model it runs on, its reasoning effort and context window cap. This thread's unless the user asked for
      * others. Absent in proposals from older builds, which start on this thread's model.
      */
@@ -335,7 +340,7 @@ export function describeProposal(p: AppProposal): string {
     return `Move worktree ${p.worktreeName} from ${p.from} to ${p.to}`;
   if (p.domain === 'worktree')
     return p.action === 'create'
-      ? `Move this thread to a new worktree on ${p.branch}`
+      ? `Move this thread to a new worktree on ${p.branch}${p.groupName ? ` in the project ${p.groupName}` : ''}`
       : `Move this thread to ${p.to}`;
   if (p.domain === 'project')
     return p.action === 'update'
@@ -352,9 +357,7 @@ export function describeProposal(p: AppProposal): string {
         ? `Schedule on the thread ${p.title}: ${p.changes?.[0]?.after ?? p.prompt}`
         : p.action === 'message'
           ? `Message the thread: ${p.title}`
-          : p.newWorktree
-            ? `Start a new thread in a new worktree on ${p.newWorktree.branch}: ${p.title}`
-            : `Start a new thread: ${p.title}`;
+          : `Start a new thread${p.newWorktree ? ` in a new worktree on ${p.newWorktree.branch}` : ''}${p.groupName ? ` in the project ${p.groupName}` : ''}: ${p.title}`;
   if (p.domain === 'bot')
     return p.action === 'create'
       ? `Make a new bot: ${p.name}`
