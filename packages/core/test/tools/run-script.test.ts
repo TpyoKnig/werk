@@ -1392,6 +1392,37 @@ test('run_script withdraws an open approval card when the script ends, so a late
   }
 });
 
+test('a card closed because the user stopped the turn is not marked as withdrawn by its script', async () => {
+  const {dir, sandbox} = tempSandbox();
+  const events: CoreEvent[] = [];
+
+  const session = approvalSession(
+    sandbox,
+    {title: 'push', code: `await sh('echo pushed > pushed.txt');`},
+    (ev, s) => {
+      events.push(ev);
+      if (ev.type === 'approval.request') void s.cancel();
+    },
+  );
+
+  try {
+    await session.run('Push it');
+    const request = events.find(e => e.type === 'approval.request');
+    assert.ok(request?.type === 'approval.request');
+
+    const resolved = events.find(
+      e => e.type === 'approval.resolved' && e.requestId === request.requestId,
+    );
+
+    assert.ok(resolved?.type === 'approval.resolved', 'the card was closed');
+    assert.equal(resolved.approved, false);
+    assert.equal(resolved.cancelled, undefined);
+    assert.equal(existsSync(path.join(dir, 'pushed.txt')), false);
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
 test('run_script does not count the wait for approval of a catalog call against its timeout', async () => {
   const {dir, sandbox} = tempSandbox();
   const ns = makeNamespace(() => {});
@@ -1525,6 +1556,60 @@ test('run_script counts approval waits against its timeout once a card has gone 
     assert.ok(asked < 6, `asked ${asked} times`);
     assert.ok((parsed.meta.approvalWaitMs ?? 0) < 1000);
     assert.match(res.summary, /timed out after 1000ms/);
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('run_script stops its clock for one expiry period at most when cards overlap', async () => {
+  const {dir, sandbox} = tempSandbox();
+
+  try {
+    const res = await runScriptTool().run(
+      {
+        title: 'push both',
+        timeout_ms: 1000,
+        code: `
+          const a = sh('echo a').catch(() => {});
+          await new Promise(resolve => setTimeout(resolve, 1000));
+          const b = sh('echo b').catch(() => {});
+          await a;
+          await b;
+          await new Promise(resolve => setTimeout(resolve, 600));
+          return 'done';
+        `,
+      },
+      {
+        sandbox,
+        signal: new AbortController().signal,
+        onOutput: () => {},
+        // The second card opens while the first is still waiting; each expires unanswered.
+        authorizeTool: async () => {
+          await new Promise(resolve => setTimeout(resolve, 1200));
+
+          return {
+            refused: {
+              summary: 'Skipped, nobody answered',
+              reason: 'Nobody answered in time; skipped.',
+              expired: true,
+            },
+          };
+        },
+      },
+    );
+
+    const parsed = JSON.parse(res.output) as {
+      timedOut?: boolean;
+      meta: {approvalWaitMs?: number};
+    };
+
+    assert.equal(parsed.timedOut, true, res.output);
+    const waited = parsed.meta.approvalWaitMs ?? 0;
+    assert.ok(waited >= 1000 && waited < 1800, `waited ${waited}ms`);
+    assert.match(
+      res.summary,
+      /timed out after 1000ms plus \d+ms waiting for approval/,
+    );
   } finally {
     rmSync(dir, {recursive: true, force: true});
   }

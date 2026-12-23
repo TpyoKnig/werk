@@ -510,19 +510,29 @@ export function runScriptTool(options: RunScriptOptions = {}) {
 
         // Asks about a nested call. The script's timeout stands still while the user decides, and the card closes
         // unanswered when the script ends first, so a late answer never starts the call. Once a card has gone
-        // unanswered nobody is watching, so later waits count against the timeout and expiries can't add up.
+        // unanswered nobody is watching, so the clock runs again for every wait, open or later, and expiries can't
+        // add up: it stands still for one expiry period at most.
         const authorizeTool = ctx.authorizeTool;
         let unanswered = false;
+        const waits = new Set<() => void>();
         const authorize =
           authorizeTool &&
           (async (tool: Tool, input: unknown, name: string) => {
             const resume = unanswered ? undefined : clock?.pause();
+            if (resume) waits.add(resume);
 
             try {
               const auth = await authorizeTool(tool, input, name, scriptSignal);
-              if ('refused' in auth && auth.refused.expired) unanswered = true;
+
+              if ('refused' in auth && auth.refused.expired) {
+                unanswered = true;
+                for (const wait of waits) wait();
+                waits.clear();
+              }
+
               return auth;
             } finally {
+              if (resume) waits.delete(resume);
               resume?.();
               checkAborted();
             }

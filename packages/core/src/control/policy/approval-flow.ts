@@ -435,6 +435,7 @@ export class ApprovalFlow {
     const emit = (event: CoreEventInput) => this.host.emit(event);
 
     const expireAfter = this.host.expireAfterMs?.();
+    const turn = this.host.signal();
 
     return new Promise(resolve => {
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -444,11 +445,13 @@ export class ApprovalFlow {
         clearTimeout(timer);
         this.questions.delete(requestId);
         if (!this.waiting.delete(requestId)) return;
+
+        // Only a card withdrawn because the script that asked ended is marked: a stopped turn closes its cards as before.
         emit({
           type: 'approval.resolved',
           requestId,
           approved: false,
-          cancelled: true,
+          ...(!turn?.aborted && {cancelled: true as const}),
         });
 
         resolve({approved: false, note: 'Cancelled'});

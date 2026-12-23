@@ -720,7 +720,7 @@ export const CoreEvent = z.discriminatedUnion('type', [
     action: PendingAction.optional(),
     /** Nobody answered in time while nobody was watching the run (a bot's routine): the call was skipped, not refused. */
     expired: z.literal(true).optional(),
-    /** The card closed unanswered because what asked ended first (the turn stopped, or the script that asked finished). */
+    /** The card closed unanswered because the script that asked ended first, while its turn went on. */
     cancelled: z.literal(true).optional(),
   }),
   /**
