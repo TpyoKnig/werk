@@ -27,6 +27,7 @@ import {relativeTime} from '@/lib/relative-time';
 
 import {closeImport, listenForImports, useBundleState} from './bundle-store';
 import {compareSettings, exporterApp, repoAt, repoLine} from './compare';
+import {matchingProject} from './match-project';
 import {NoteQuote, Row, Rows, Section} from './parts';
 
 /** The folder an imported thread's `$project` paths would point at: the project's first folder on this computer. */
@@ -36,11 +37,9 @@ const folderOf = (p: Project) =>
 /** Import thread: what the picked file is, which project it runs against, and how their setup differs from ours. */
 export function ImportDialog({
   projects,
-  activeProjectId,
   settings,
 }: {
   projects: Project[];
-  activeProjectId: string | null;
   settings: AppSettings | null | undefined;
 }) {
   const {importing} = useBundleState();
@@ -53,7 +52,6 @@ export function ImportDialog({
           key={importing.token}
           preview={importing}
           projects={projects}
-          activeProjectId={activeProjectId}
           settings={settings}
         />
       )}
@@ -64,18 +62,17 @@ export function ImportDialog({
 function ImportContent({
   preview,
   projects,
-  activeProjectId,
   settings,
 }: {
   preview: ThreadImportPreview;
   projects: Project[];
-  activeProjectId: string | null;
   settings: AppSettings | null | undefined;
 }) {
   // Imports go into a project's Local checkout, so it needs a folder on this computer.
   const choices = projects.filter(p => folderOf(p));
+  // Only a checkout of their repository is chosen for the user; otherwise they pick, so it never lands in the wrong one.
   const [projectId, setProjectId] = useState(
-    choices.find(p => p.id === activeProjectId)?.id ?? choices[0]?.id ?? '',
+    () => matchingProject(choices, preview.repos) ?? '',
   );
 
   const [pending, setPending] = useState(false);
@@ -135,18 +132,28 @@ function ImportContent({
         {preview.note && <NoteQuote note={preview.note} />}
 
         <Section title="Workspace">
-          {project ? (
+          {choices.length > 0 ? (
             <div className="flex items-center justify-between gap-3 rounded-(--radius-control) border border-hairline-soft bg-surface-card px-2.5 py-2">
               <div className="min-w-0 type-small">
                 <div className="text-ink">Run it against</div>
                 <div className="type-caption break-words text-muted-soft">
-                  File tools read and change {folder}. Their{' '}
-                  <code>$project</code> paths point there.
+                  {project ? (
+                    <>
+                      File tools read and change {folder}. Their{' '}
+                      <code>$project</code> paths point there.
+                    </>
+                  ) : (
+                    <>
+                      Choose the workspace with your checkout of their code.
+                      File tools and their <code>$project</code> paths point at
+                      its folder.
+                    </>
+                  )}
                 </div>
               </div>
               <SettingsSelect
-                label={project.name}
-                value={project.id}
+                label={project?.name ?? 'Choose…'}
+                value={projectId}
                 options={choices.map(p => ({
                   value: p.id,
                   label: p.name,

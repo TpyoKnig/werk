@@ -68,7 +68,10 @@ async function samsThread() {
   return {home, repo, store, settings, thread, key};
 }
 
-async function exportIt(sam: Awaited<ReturnType<typeof samsThread>>) {
+async function exportIt(
+  sam: Awaited<ReturnType<typeof samsThread>>,
+  remote?: string,
+) {
   const {buildThreadExport, finishExport} =
     await import('../src/thread-bundle/export.ts');
 
@@ -83,7 +86,7 @@ async function exportIt(sam: Awaited<ReturnType<typeof samsThread>>) {
       dataDir: path.join(sam.home, 'data'),
       app: {version: '0.1.5', os: 'darwin', arch: 'arm64'},
       context: async () => ({system: `cwd ${sam.repo}`}) as never,
-      repo: async () => ({branch: 'main', commit: 'abc1234'}),
+      repo: async () => ({branch: 'main', commit: 'abc1234', remote}),
     },
     sam.thread.id,
   );
@@ -143,6 +146,29 @@ test('an export hides folders, redacts secrets, keeps binaries and flags persona
   );
 
   assert.equal(JSON.parse(context).system, 'cwd $project');
+});
+
+test("an export records its repository's remote, so an import can find the same repository", async () => {
+  const sam = await samsThread();
+  const {bytes} = await exportIt(sam, 'github.com/acme/shop');
+  const {readThreadBundle, importPreview} =
+    await import('../src/thread-bundle/import.ts');
+
+  const bundle = readThreadBundle(bytes);
+  const repos = [
+    {
+      folder: '$project',
+      branch: 'main',
+      commit: 'abc1234',
+      remote: 'github.com/acme/shop',
+    },
+  ];
+
+  assert.deepEqual(bundle.manifest.repos, repos);
+  assert.deepEqual(
+    importPreview((await myApp()).settings, bundle, 't').repos,
+    repos,
+  );
 });
 
 test('an import is a new thread of mine, on my folders, with their turns kept out of my usage', async () => {

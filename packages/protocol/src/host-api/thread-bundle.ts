@@ -30,6 +30,11 @@ export const BundleRepo = z.object({
   folder: z.string(),
   branch: z.string().nullable(),
   commit: z.string().nullable(),
+  /**
+   * Its `origin` remote, canonicalised (e.g. `github.com/acme/api`), so the importer can pick their checkout of the same
+   * repository. Absent without a remote on a server, and in bundles from before it was recorded.
+   */
+  remote: z.string().optional(),
 });
 export type BundleRepo = z.infer<typeof BundleRepo>;
 

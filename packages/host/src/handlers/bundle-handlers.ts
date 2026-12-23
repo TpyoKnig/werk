@@ -8,6 +8,7 @@ import type {AppContext} from '../app-context';
 import type {Handlers} from '../dispatcher';
 import {type DesktopShell, requireDesktop} from '../env';
 import {currentBranch, git} from '../git/git';
+import {serverRemote} from '../git/repo-identity';
 import {
   buildThreadExport,
   finishExport,
@@ -187,14 +188,20 @@ class Held<T> {
 /** Where a folder's repository stands, or null when it isn't one. */
 async function repoState(
   dir: string,
-): Promise<{branch: string | null; commit: string} | null> {
+): Promise<{branch: string | null; commit: string; remote?: string} | null> {
   // Resolving HEAD also tells us whether there's a repository with a commit to export.
-  const [commit, branch] = await Promise.all([
+  const [commit, branch, url] = await Promise.all([
     git(dir, ['rev-parse', '--verify', 'HEAD']).catch(() => null),
     currentBranch(dir),
+    git(dir, ['remote', 'get-url', 'origin']).catch(() => ''),
   ]);
 
-  return commit ? {branch, commit: commit.trim()} : null;
+  // Only a remote on a server: a local path would name a folder on this computer in a file that's shared.
+  const remote = url.trim() ? serverRemote(url) : null;
+
+  return commit
+    ? {branch, commit: commit.trim(), ...(remote && {remote})}
+    : null;
 }
 
 /** The thread's title as a file name: no separators or characters Finder or Explorer refuse. */

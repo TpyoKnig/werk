@@ -35,10 +35,10 @@ export interface ExportDeps {
   app: BundleApp;
   /** What the thread's Context page shows; may throw, e.g. when an MCP server is down. */
   context: () => Promise<ThreadContext>;
-  /** Where a folder's repository stands, or null when it isn't one. */
+  /** Where a folder's repository stands, and its remote when it's on a server; null when it isn't one. */
   repo: (
     dir: string,
-  ) => Promise<{branch: string | null; commit: string} | null>;
+  ) => Promise<{branch: string | null; commit: string; remote?: string} | null>;
 }
 
 /** A bundle ready to save, held while the user reviews it; `finishExport` adds their note and zips it. */
@@ -95,6 +95,7 @@ export async function buildThreadExport(
           folder: i === 0 ? '$project' : `$project${i + 1}`,
           branch: state?.branch ?? null,
           commit: state?.commit ?? null,
+          ...(state?.remote && {remote: state.remote}),
         })),
     ),
   );

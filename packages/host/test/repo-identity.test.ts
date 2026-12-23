@@ -8,6 +8,7 @@ import {test} from 'node:test';
 import {
   canonicalRemote,
   refreshRepoIdentities,
+  serverRemote,
 } from '../src/git/repo-identity.ts';
 import {fromPortable, toPortable} from '../src/stores/portable-paths.ts';
 import {WorkspaceStore} from '../src/stores/workspace-store.ts';
@@ -27,6 +28,27 @@ test('remotes get one name however they were cloned, without credentials', () =>
 
   assert.equal(canonicalRemote('/srv/repos/api'), '/srv/repos/api');
   assert.equal(canonicalRemote('file:///srv/api'), 'file:///srv/api');
+});
+
+test('only a remote on a server names the same repository on another machine', () => {
+  assert.equal(
+    serverRemote('git@github.com:acme/api.git'),
+    'github.com/acme/api',
+  );
+
+  assert.equal(
+    serverRemote('https://user:tok3n@GitHub.com/acme/api'),
+    'github.com/acme/api',
+  );
+
+  for (const url of [
+    '/srv/repos/api',
+    '../api',
+    'file:///srv/api',
+    'C:\\repos\\api',
+  ]) {
+    assert.equal(serverRemote(url), null, url);
+  }
 });
 
 test('paths in the data folder are saved relative to it; others stay as they are', () => {

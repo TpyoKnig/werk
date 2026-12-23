@@ -6904,11 +6904,7 @@ export function App() {
                 thread && canExport() ? () => openExport(thread.id) : undefined
               }
             />
-            <ImportDialog
-              projects={workspace.projects}
-              activeProjectId={workspace.activeProjectId}
-              settings={settings}
-            />
+            <ImportDialog projects={workspace.projects} settings={settings} />
             <UnexpectedSignOutDialog />
           </MentionDirectoryContext.Provider>
         </OpenMcpSettingsContext.Provider>
