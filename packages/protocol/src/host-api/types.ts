@@ -889,8 +889,24 @@ export interface PullRequestChoice {
 
 export type PrReviewEvent = 'COMMENT' | 'APPROVE' | 'REQUEST_CHANGES';
 
+/** The signed-in user's own unsubmitted review on a pull request: GitHub keeps one per user per PR, and takes no
+ * other review from them while it's there. */
+export interface GitHubReviewDraft {
+  /** GitHub's node id for the review. */
+  id: string;
+  /** How many comments it holds. */
+  comments: number;
+  /** Where to finish it on GitHub. */
+  url: string;
+  /** The commit it was started on; comments can only be added to it at the PR's head. */
+  commit: string;
+}
+
 export interface PostPrReviewResult {
   url?: string;
+  /** Set when nothing was posted because the user has a draft review on the PR: they pick what to do with it, then
+   * post again with `pendingReview`. */
+  draft?: GitHubReviewDraft;
 }
 
 /** Optional scope for diffs and review: compares the branch's commits against `base`. */

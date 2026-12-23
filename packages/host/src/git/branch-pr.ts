@@ -3,6 +3,7 @@ import {execFile, spawn} from 'node:child_process';
 import type {PostPrReviewInput} from '@n8n-werk/protocol/host-api/inputs';
 import type {
   BranchPr,
+  GitHubReviewDraft,
   PostPrReviewResult,
   PullRequestChoice,
 } from '@n8n-werk/protocol/host-api/types';
@@ -924,6 +925,23 @@ export async function postPullRequestReview(
 
   if (outside) throw new Error(outside);
 
+  // GitHub takes no review from a user who has a draft on the PR, so the user says what becomes of it first. When
+  // it can't be asked, the post goes ahead and GitHub's refusal, if any, says why.
+  const draft = await viewerDraft(root, slug, input.prNumber);
+  let discarded = false;
+
+  if (draft) {
+    const chosen =
+      input.pendingReview?.id === draft.id
+        ? input.pendingReview.action
+        : undefined;
+
+    if (!chosen) return {draft};
+    if (chosen === 'merge') return postWithDraft(root, input, draft);
+    await discardDraft(root, draft);
+    discarded = true;
+  }
+
   const payload = {
     commit_id: input.headSha,
     event: input.event,
@@ -958,8 +976,11 @@ export async function postPullRequestReview(
   );
 
   if (!res.ok) {
-    const detail = res.stderr.trim() || res.stdout.trim() || 'gh api failed.';
-    throw new Error(`Could not post review to GitHub: ${detail}`);
+    throw new Error(
+      discarded
+        ? `Your draft review on GitHub was discarded, but this review couldn't be posted: ${gitHubError(res)}`
+        : `Could not post review to GitHub: ${gitHubError(res)}`,
+    );
   }
 
   try {
@@ -971,6 +992,331 @@ export async function postPullRequestReview(
   } catch {
     return {};
   }
+}
+
+/** GitHub's generic summaries of a refusal, which say nothing the errors under them don't. */
+const GENERIC_REFUSAL = /^(unprocessable entity|validation failed)$/i;
+
+function errorText(error: unknown): string {
+  if (typeof error === 'string') return error.trim();
+  if (!error || typeof error !== 'object') return '';
+  const {message, resource, field, code} = error as Record<string, unknown>;
+  if (typeof message === 'string' && message.trim()) return message.trim();
+
+  return [resource, field, code]
+    .filter(part => typeof part === 'string' && part)
+    .join(' ');
+}
+
+/**
+ * What GitHub said when a `gh api` call failed: the response's message and each of its errors, with the HTTP status,
+ * rather than gh's bare status line. gh prints the response to stdout and only its own summary to stderr.
+ */
+function gitHubError(res: {stdout: string; stderr: string}): string {
+  const status = /\(HTTP (\d{3})\)/.exec(res.stderr)?.[1];
+  let said: string[] = [];
+
+  try {
+    const body = JSON.parse(res.stdout) as {
+      message?: unknown;
+      errors?: unknown;
+    };
+
+    const errors = Array.isArray(body.errors)
+      ? body.errors.map(errorText).filter(Boolean)
+      : [];
+
+    const message = typeof body.message === 'string' ? body.message.trim() : '';
+
+    said = [
+      ...(message && !(errors.length > 0 && GENERIC_REFUSAL.test(message))
+        ? [message]
+        : []),
+      ...errors,
+    ];
+  } catch {
+    // Not a GitHub response: gh's own words are all there is.
+  }
+
+  const text =
+    [...new Set(said)].join('; ') ||
+    res.stderr.trim().replace(/^gh: /, '') ||
+    'gh api failed.';
+
+  return status && !text.includes(`HTTP ${status}`)
+    ? `${text} (HTTP ${status})`
+    : text;
+}
+
+/**
+ * Runs a GraphQL query or mutation with `gh api graphql`. `answered` is whether GitHub replied at all, so a failure
+ * is known to have changed nothing it didn't report; `data` is its answer, part of it when some fields failed.
+ */
+async function graphql(
+  root: string,
+  query: string,
+  variables: Record<string, unknown>,
+): Promise<{
+  res: {ok: boolean; stdout: string; stderr: string};
+  answered: boolean;
+  data: Record<string, unknown> | undefined;
+}> {
+  const res = await runGh(
+    root,
+    ['api', 'graphql', '--input', '-'],
+    JSON.stringify({query, variables}),
+  );
+
+  try {
+    const body = JSON.parse(res.stdout) as {data?: unknown} | null;
+    const data = body?.data;
+
+    return {
+      res,
+      answered: Boolean(body && typeof body === 'object'),
+      data:
+        data && typeof data === 'object'
+          ? (data as Record<string, unknown>)
+          : undefined,
+    };
+  } catch {
+    return {res, answered: false, data: undefined};
+  }
+}
+
+/** `text` as a sentence, ending in a full stop unless it ends otherwise. */
+const sentence = (text: string) => (/[.!?)]$/.test(text) ? text : `${text}.`);
+
+const DRAFT_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      url
+      reviews(states: [PENDING], first: 20) {
+        nodes { id url author { login } commit { oid } comments { totalCount } }
+      }
+    }
+  }
+}`;
+
+interface DraftAnswer {
+  viewer?: {login?: unknown};
+  repository?: {
+    pullRequest?: {
+      url?: unknown;
+      reviews?: {
+        nodes?: ({
+          id?: unknown;
+          url?: unknown;
+          author?: {login?: unknown} | null;
+          commit?: {oid?: unknown} | null;
+          comments?: {totalCount?: unknown};
+        } | null)[];
+      };
+    } | null;
+  } | null;
+}
+
+/** The signed-in user's draft review on the PR; null when they have none, undefined when GitHub couldn't be asked. */
+async function viewerDraft(
+  root: string,
+  slug: string,
+  prNumber: number,
+): Promise<GitHubReviewDraft | null | undefined> {
+  const [owner, name] = slug.split('/');
+  const {res, data} = await graphql(root, DRAFT_QUERY, {
+    owner,
+    name,
+    number: prNumber,
+  });
+
+  const answer = data as DraftAnswer | undefined;
+  const viewer = answer?.viewer?.login;
+  const pr = answer?.repository?.pullRequest;
+  const nodes = pr?.reviews?.nodes;
+
+  if (!res.ok || typeof viewer !== 'string' || !Array.isArray(nodes)) {
+    return undefined;
+  }
+
+  const mine = nodes.find(
+    node =>
+      typeof node?.author?.login === 'string' &&
+      node.author.login.toLowerCase() === viewer.toLowerCase(),
+  );
+
+  if (!mine || typeof mine.id !== 'string') return null;
+  const count = mine.comments?.totalCount;
+  const prUrl =
+    typeof pr?.url === 'string'
+      ? pr.url
+      : `https://github.com/${slug}/pull/${prNumber}`;
+
+  return {
+    id: mine.id,
+    comments: typeof count === 'number' ? count : 0,
+    url: typeof mine.url === 'string' ? mine.url : prUrl,
+    commit:
+      typeof mine.commit?.oid === 'string' ? mine.commit.oid.toLowerCase() : '',
+  };
+}
+
+/** Deletes the user's draft review, on their say-so; throws when GitHub wouldn't, so nothing else is posted. */
+async function discardDraft(
+  root: string,
+  draft: GitHubReviewDraft,
+): Promise<void> {
+  const {res} = await graphql(
+    root,
+    'mutation($id: ID!) { deletePullRequestReview(input: {pullRequestReviewId: $id}) { clientMutationId } }',
+    {id: draft.id},
+  );
+
+  if (!res.ok) {
+    throw new Error(
+      `Could not discard your draft review on GitHub, so nothing was posted: ${gitHubError(res)}`,
+    );
+  }
+}
+
+/**
+ * Takes back the comments just added to the user's draft when the rest couldn't be done, so it's as it was; `why`
+ * with what became of them. `added` is undefined when GitHub didn't say which were added.
+ */
+async function undoAdded(
+  root: string,
+  added: string[] | undefined,
+  why: string,
+): Promise<string> {
+  if (!added) {
+    return `${why} GitHub didn't say which comments it added, so check your draft review on GitHub before posting again.`;
+  }
+
+  if (added.length === 0) return `${why} Nothing was posted.`;
+  const vars = Object.fromEntries(added.map((id, i) => [`d${i}`, id]));
+  const {data} = await graphql(
+    root,
+    `mutation(${added.map((_, i) => `$d${i}: ID!`).join(', ')}) {\n${added
+      .map(
+        (_, i) =>
+          `  d${i}: deletePullRequestReviewComment(input: {id: $d${i}}) { clientMutationId }`,
+      )
+      .join('\n')}\n}`,
+    vars,
+  );
+
+  const left = added.filter((_, i) => !data?.[`d${i}`]).length;
+
+  if (left === 0) {
+    return `${why} Nothing was posted, and your draft review is as it was.`;
+  }
+
+  return left === 1
+    ? `${why} 1 of these comments is still in your draft review on GitHub; remove it there before posting again.`
+    : `${why} ${left} of these comments are still in your draft review on GitHub; remove them there before posting again.`;
+}
+
+/**
+ * Adds the review's comments to the user's draft review and submits it with the review's verdict and summary: the
+ * draft's own comments go out with them. Only at the PR's head, the commit the comments were written on; when any
+ * part fails, the comments added are taken back out, leaving the draft as it was.
+ */
+async function postWithDraft(
+  root: string,
+  input: PostPrReviewInput,
+  draft: GitHubReviewDraft,
+): Promise<PostPrReviewResult> {
+  if (draft.commit !== input.headSha) {
+    const was = draft.commit ? shortSha(draft.commit) : 'another commit';
+    throw new Error(
+      `Your draft review on GitHub was started on ${was}, not the PR's head ${shortSha(input.headSha)}, so these ` +
+        "comments can't be added to it. Nothing was posted; finish the draft on GitHub, or discard it and post.",
+    );
+  }
+
+  const comments = input.comments;
+  const added: string[] = [];
+
+  if (comments.length > 0) {
+    const vars = Object.fromEntries(
+      comments.map((c, i) => [
+        `t${i}`,
+        {
+          pullRequestReviewId: draft.id,
+          path: c.path,
+          body: c.body,
+          line: c.line,
+          side: c.side,
+          ...(c.startLine !== undefined && {
+            startLine: c.startLine,
+            startSide: c.side,
+          }),
+        },
+      ]),
+    );
+
+    const {res, answered, data} = await graphql(
+      root,
+      `mutation(${comments.map((_, i) => `$t${i}: AddPullRequestReviewThreadInput!`).join(', ')}) {\n${comments
+        .map(
+          (_, i) =>
+            `  t${i}: addPullRequestReviewThread(input: $t${i}) { thread { comments(first: 1) { nodes { id } } } }`,
+        )
+        .join('\n')}\n}`,
+      vars,
+    );
+
+    for (const [i] of comments.entries()) {
+      const thread = data?.[`t${i}`] as
+        | {thread?: {comments?: {nodes?: {id?: unknown}[]}}}
+        | null
+        | undefined;
+
+      const id = thread?.thread?.comments?.nodes?.[0]?.id;
+      if (typeof id === 'string') added.push(id);
+    }
+
+    if (!res.ok || added.length !== comments.length) {
+      throw new Error(
+        await undoAdded(
+          root,
+          answered ? added : undefined,
+          `Could not add the comments to your draft review on GitHub: ${sentence(gitHubError(res))}`,
+        ),
+      );
+    }
+  }
+
+  const {res, answered, data} = await graphql(
+    root,
+    'mutation($input: SubmitPullRequestReviewInput!) { submitPullRequestReview(input: $input) { pullRequestReview { url } } }',
+    {
+      input: {
+        pullRequestReviewId: draft.id,
+        event: input.event,
+        ...(input.body.trim() && {body: input.body}),
+      },
+    },
+  );
+
+  if (!res.ok) {
+    const why = `Could not submit your draft review on GitHub: ${sentence(gitHubError(res))}`;
+
+    // Without an answer it may have gone through, and the comments taken back would be posted ones.
+    throw new Error(
+      answered
+        ? await undoAdded(root, added, why)
+        : `${why} GitHub didn't answer, so check PR #${input.prNumber} on GitHub before posting again.`,
+    );
+  }
+
+  const url = (
+    data?.submitPullRequestReview as
+      | {pullRequestReview?: {url?: unknown}}
+      | undefined
+  )?.pullRequestReview?.url;
+
+  return typeof url === 'string' ? {url} : {};
 }
 
 /** The lines of a file's PR patch on each side: the only lines GitHub takes a review comment on. */

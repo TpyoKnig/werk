@@ -343,6 +343,15 @@ export const PostPrReviewInput = z.strictObject({
         }),
     )
     .max(200),
+  /** What to do with the user's own unsubmitted review on the PR, which GitHub allows one of per user and posting
+   * reported: add this review's comments to it and submit them together, or delete it and post this one. `id` is the
+   * draft that was reported, so no other draft is ever touched. */
+  pendingReview: z
+    .strictObject({
+      id: z.string().min(1).max(200),
+      action: z.enum(['merge', 'discard']),
+    })
+    .optional(),
 });
 export type PostPrReviewInput = z.infer<typeof PostPrReviewInput>;
 

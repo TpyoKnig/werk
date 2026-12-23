@@ -394,14 +394,41 @@ const ghLog = join(ghDir, 'gh-calls.jsonl');
 /**
  * A stand-in for `gh` on PATH: it writes down each call and what was piped to it, and answers as GitHub would for
  * `acme/app`, with the pull request's head at FAKE_GH_HEAD (none when it's empty, as if GitHub couldn't be asked) and
- * its changed files at FAKE_GH_FILES.
+ * its changed files at FAKE_GH_FILES. GraphQL: the signed-in user is `me`, the PR's pending reviews are FAKE_GH_DRAFTS
+ * (a JSON array), adding the thread numbered FAKE_GH_FAIL_THREAD or submitting with FAKE_GH_FAIL_SUBMIT set is refused,
+ * and FAKE_GH_SILENT makes a mutation of that name go unanswered. FAKE_GH_POST_ERROR is the body of a 422 to a POST.
  */
 writeFileSync(
   join(ghDir, 'gh.mjs'),
   `import {appendFileSync, readFileSync} from 'node:fs';
 const args = process.argv.slice(2);
-appendFileSync(${JSON.stringify(ghLog)}, JSON.stringify({args, stdin: readFileSync(0, 'utf8')}) + '\\n');
-if (args[0] === 'repo') process.stdout.write('acme/app\\n');
+const stdin = readFileSync(0, 'utf8');
+appendFileSync(${JSON.stringify(ghLog)}, JSON.stringify({args, stdin}) + '\\n');
+const env = process.env;
+const refuse = (body, message) => { process.stdout.write(JSON.stringify(body)); process.stderr.write('gh: ' + message + '\\n'); process.exit(1); };
+if (args[1] === 'graphql') {
+  const {query, variables} = JSON.parse(stdin);
+  const name = (/^mutation[^{]*{\\s*\\w+: (\\w+)/.exec(query) ?? /^mutation[^{]*{\\s*(\\w+)/.exec(query))?.[1];
+  if (name && env.FAKE_GH_SILENT === name) { process.stderr.write('context deadline exceeded\\n'); process.exit(1); }
+  if (!name) process.stdout.write(JSON.stringify({data: {viewer: {login: 'me'}, repository: {pullRequest: {url: 'https://github.com/acme/app/pull/7', reviews: {nodes: JSON.parse(env.FAKE_GH_DRAFTS || '[]')}}}}}));
+  else if (name === 'addPullRequestReviewThread') {
+    const data = {}; const errors = [];
+    for (const key of Object.keys(variables)) {
+      if (key === 't' + env.FAKE_GH_FAIL_THREAD) { data[key] = null; errors.push({path: [key], message: 'Line could not be resolved'}); }
+      else data[key] = {thread: {comments: {nodes: [{id: 'C_' + key}]}}};
+    }
+    if (errors.length) refuse({data, errors}, errors[0].message);
+    process.stdout.write(JSON.stringify({data}));
+  } else if (name === 'submitPullRequestReview') {
+    if (env.FAKE_GH_FAIL_SUBMIT) refuse({data: {submitPullRequestReview: null}, errors: [{type: 'UNPROCESSABLE', message: 'Can not approve your own pull request'}]}, 'Can not approve your own pull request');
+    process.stdout.write(JSON.stringify({data: {submitPullRequestReview: {pullRequestReview: {url: 'https://github.com/acme/app/pull/7#pullrequestreview-2'}}}}));
+  } else {
+    const data = {}; for (const key of Object.keys(variables)) data[key] = {clientMutationId: null};
+    process.stdout.write(JSON.stringify({data: name === 'deletePullRequestReview' ? {deletePullRequestReview: {clientMutationId: null}} : data}));
+  }
+}
+else if (args[0] === 'repo') process.stdout.write('acme/app\\n');
+else if (args.includes('POST') && env.FAKE_GH_POST_ERROR) refuse(JSON.parse(env.FAKE_GH_POST_ERROR), 'Unprocessable Entity (HTTP 422)');
 else if (args.includes('POST')) process.stdout.write('{"html_url":"https://github.com/acme/app/pull/7#pullrequestreview-1"}');
 else if (args.some(a => a.includes('/files'))) { if (process.env.FAKE_GH_FILES) process.stdout.write(process.env.FAKE_GH_FILES + '\\n'); else { process.stderr.write('HTTP 502\\n'); process.exit(1); } }
 else if (process.env.FAKE_GH_HEAD) process.stdout.write(process.env.FAKE_GH_HEAD + '\\n');
@@ -428,6 +455,23 @@ function ghCalls(): {args: string[]; stdin: string}[] {
 
 const posts = (calls: {args: string[]; stdin: string}[]) =>
   calls.filter(c => c.args.includes('POST'));
+
+/** The GraphQL mutations among `calls`, by the first field each runs, with their variables. */
+const mutations = (calls: {args: string[]; stdin: string}[]) =>
+  calls
+    .filter(c => c.args[1] === 'graphql')
+    .map(
+      c =>
+        JSON.parse(c.stdin) as {
+          query: string;
+          variables: Record<string, unknown>;
+        },
+    )
+    .filter(m => m.query.startsWith('mutation'))
+    .map(m => ({
+      name: /^mutation[^{]*{\s*(?:\w+: )?(\w+)/.exec(m.query)?.[1],
+      variables: m.variables,
+    }));
 
 const reviewed = 'a'.repeat(40);
 
@@ -735,4 +779,389 @@ test('a review without the full commit it was written for is rejected', () => {
   );
 
   assert.equal(PostPrReviewInput.safeParse(review()).success, true);
+});
+
+const draftAt = (commit: string, over: Record<string, unknown> = {}) => ({
+  id: 'PRR_draft',
+  url: 'https://github.com/acme/app/pull/7#pullrequestreview-9',
+  author: {login: 'me'},
+  commit: {oid: commit},
+  comments: {totalCount: 2},
+  ...over,
+});
+
+/** Runs `body` with the fake `gh`'s settings in `env`, then puts them back. */
+async function withGh<T>(
+  env: Record<string, string>,
+  body: () => Promise<T>,
+): Promise<T> {
+  const saved = Object.fromEntries(
+    Object.keys(env).map(key => [key, process.env[key]]),
+  );
+
+  Object.assign(process.env, env);
+  process.env.FAKE_GH_HEAD = reviewed;
+  ghCalls();
+
+  try {
+    return await body();
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+test("reports the user's own draft review on the PR instead of sending a post GitHub would refuse", async () => {
+  const someoneElse = draftAt(reviewed, {
+    id: 'PRR_theirs',
+    author: {login: 'them'},
+  });
+
+  const res = await withGh(
+    {FAKE_GH_DRAFTS: JSON.stringify([someoneElse, draftAt(reviewed)])},
+    () => postPullRequestReview(ghDir, review()),
+  );
+
+  assert.deepEqual(res, {
+    draft: {
+      id: 'PRR_draft',
+      comments: 2,
+      url: 'https://github.com/acme/app/pull/7#pullrequestreview-9',
+      commit: reviewed,
+    },
+  });
+
+  const calls = ghCalls();
+  assert.equal(posts(calls).length, 0);
+  assert.deepEqual(mutations(calls), []);
+});
+
+test("another user's pending review doesn't hold up posting", async () => {
+  const res = await withGh(
+    {
+      FAKE_GH_DRAFTS: JSON.stringify([
+        draftAt(reviewed, {author: {login: 'them'}}),
+      ]),
+    },
+    () => postPullRequestReview(ghDir, review()),
+  );
+
+  assert.equal(
+    res.url,
+    'https://github.com/acme/app/pull/7#pullrequestreview-1',
+  );
+
+  assert.equal(posts(ghCalls()).length, 1);
+});
+
+test('a choice made for one draft is never applied to another', async () => {
+  const res = await withGh(
+    {FAKE_GH_DRAFTS: JSON.stringify([draftAt(reviewed, {id: 'PRR_newer'})])},
+    () =>
+      postPullRequestReview(
+        ghDir,
+        review({pendingReview: {id: 'PRR_draft', action: 'discard'}}),
+      ),
+  );
+
+  assert.equal(res.draft?.id, 'PRR_newer');
+  const calls = ghCalls();
+  assert.equal(posts(calls).length, 0);
+  assert.deepEqual(mutations(calls), []);
+});
+
+test("posting together adds the comments to the user's draft and submits it with the verdict and summary", async () => {
+  const res = await withGh(
+    {FAKE_GH_DRAFTS: JSON.stringify([draftAt(reviewed)])},
+    () =>
+      postPullRequestReview(
+        ghDir,
+        review({
+          event: 'REQUEST_CHANGES',
+          comments: [
+            {path: 'src/a.ts', line: 3, side: 'RIGHT', body: 'nit'},
+            {path: 'src/a.ts', startLine: 2, line: 4, side: 'LEFT', body: 'x'},
+          ],
+          pendingReview: {id: 'PRR_draft', action: 'merge'},
+        }),
+      ),
+  );
+
+  assert.equal(
+    res.url,
+    'https://github.com/acme/app/pull/7#pullrequestreview-2',
+  );
+
+  const calls = ghCalls();
+  assert.equal(posts(calls).length, 0);
+  assert.deepEqual(mutations(calls), [
+    {
+      name: 'addPullRequestReviewThread',
+      variables: {
+        t0: {
+          pullRequestReviewId: 'PRR_draft',
+          path: 'src/a.ts',
+          body: 'nit',
+          line: 3,
+          side: 'RIGHT',
+        },
+        t1: {
+          pullRequestReviewId: 'PRR_draft',
+          path: 'src/a.ts',
+          body: 'x',
+          line: 4,
+          side: 'LEFT',
+          startLine: 2,
+          startSide: 'LEFT',
+        },
+      },
+    },
+    {
+      name: 'submitPullRequestReview',
+      variables: {
+        input: {
+          pullRequestReviewId: 'PRR_draft',
+          event: 'REQUEST_CHANGES',
+          body: 'Looks good',
+        },
+      },
+    },
+  ]);
+});
+
+test('posting together keeps the head checks: a moved PR or a draft on an older commit gets nothing added', async () => {
+  const {app, pushed, pushElsewhere} = prCheckout();
+  const live = pushElsewhere('theirs');
+
+  await withGh({FAKE_GH_DRAFTS: JSON.stringify([draftAt(live)])}, async () => {
+    process.env.FAKE_GH_HEAD = live;
+    await assert.rejects(
+      postPullRequestReview(
+        app,
+        review({
+          headSha: pushed,
+          pendingReview: {id: 'PRR_draft', action: 'merge'},
+        }),
+      ),
+      {message: /^This PR moved since the review/},
+    );
+  });
+
+  assert.deepEqual(mutations(ghCalls()), []);
+
+  const older = 'c'.repeat(40);
+  await withGh({FAKE_GH_DRAFTS: JSON.stringify([draftAt(older)])}, () =>
+    assert.rejects(
+      postPullRequestReview(
+        ghDir,
+        review({pendingReview: {id: 'PRR_draft', action: 'merge'}}),
+      ),
+      {
+        message:
+          "Your draft review on GitHub was started on ccccccc, not the PR's head aaaaaaa, so these comments can't be " +
+          'added to it. Nothing was posted; finish the draft on GitHub, or discard it and post.',
+      },
+    ),
+  );
+
+  const calls = ghCalls();
+  assert.equal(posts(calls).length, 0);
+  assert.deepEqual(mutations(calls), []);
+});
+
+test("when GitHub refuses one of the comments, the ones added are taken back out of the user's draft", async () => {
+  await withGh(
+    {
+      FAKE_GH_DRAFTS: JSON.stringify([draftAt(reviewed)]),
+      FAKE_GH_FAIL_THREAD: '1',
+    },
+    () =>
+      assert.rejects(
+        postPullRequestReview(
+          ghDir,
+          review({
+            comments: [
+              {path: 'src/a.ts', line: 3, side: 'RIGHT', body: 'a'},
+              {path: 'src/a.ts', line: 4, side: 'RIGHT', body: 'b'},
+            ],
+            pendingReview: {id: 'PRR_draft', action: 'merge'},
+          }),
+        ),
+        {
+          message:
+            'Could not add the comments to your draft review on GitHub: Line could not be resolved. Nothing was ' +
+            'posted, and your draft review is as it was.',
+        },
+      ),
+  );
+
+  const done = mutations(ghCalls());
+  assert.deepEqual(
+    done.map(m => m.name),
+    ['addPullRequestReviewThread', 'deletePullRequestReviewComment'],
+  );
+
+  assert.deepEqual(done[1]?.variables, {d0: 'C_t0'});
+});
+
+test('when the draft is refused on submit, the comments added are taken back and GitHub says why', async () => {
+  await withGh(
+    {
+      FAKE_GH_DRAFTS: JSON.stringify([draftAt(reviewed)]),
+      FAKE_GH_FAIL_SUBMIT: '1',
+    },
+    () =>
+      assert.rejects(
+        postPullRequestReview(
+          ghDir,
+          review({
+            event: 'APPROVE',
+            pendingReview: {id: 'PRR_draft', action: 'merge'},
+          }),
+        ),
+        {
+          message:
+            'Could not submit your draft review on GitHub: Can not approve your own pull request. Nothing was ' +
+            'posted, and your draft review is as it was.',
+        },
+      ),
+  );
+
+  assert.deepEqual(
+    mutations(ghCalls()).map(m => m.name),
+    [
+      'addPullRequestReviewThread',
+      'submitPullRequestReview',
+      'deletePullRequestReviewComment',
+    ],
+  );
+});
+
+test("a submit GitHub never answered isn't undone, since it may have gone through", async () => {
+  await withGh(
+    {
+      FAKE_GH_DRAFTS: JSON.stringify([draftAt(reviewed)]),
+      FAKE_GH_SILENT: 'submitPullRequestReview',
+    },
+    () =>
+      assert.rejects(
+        postPullRequestReview(
+          ghDir,
+          review({pendingReview: {id: 'PRR_draft', action: 'merge'}}),
+        ),
+        {
+          message:
+            /GitHub didn't answer, so check PR #7 on GitHub before posting again\.$/,
+        },
+      ),
+  );
+
+  assert.deepEqual(
+    mutations(ghCalls()).map(m => m.name),
+    ['addPullRequestReviewThread', 'submitPullRequestReview'],
+  );
+});
+
+test("discarding deletes the user's draft, then posts the review as usual", async () => {
+  const res = await withGh(
+    {FAKE_GH_DRAFTS: JSON.stringify([draftAt(reviewed)])},
+    () =>
+      postPullRequestReview(
+        ghDir,
+        review({pendingReview: {id: 'PRR_draft', action: 'discard'}}),
+      ),
+  );
+
+  assert.equal(
+    res.url,
+    'https://github.com/acme/app/pull/7#pullrequestreview-1',
+  );
+
+  const calls = ghCalls();
+  assert.deepEqual(mutations(calls), [
+    {name: 'deletePullRequestReview', variables: {id: 'PRR_draft'}},
+  ]);
+
+  const [post] = posts(calls);
+  assert.equal(JSON.parse(post?.stdin ?? '{}').commit_id, reviewed);
+  // Deleted before posting, as GitHub would refuse the post while it's there.
+  assert.ok(
+    calls.findIndex(
+      c =>
+        c.args[1] === 'graphql' && c.stdin.includes('deletePullRequestReview('),
+    ) < calls.findIndex(c => c.args.includes('POST')),
+  );
+});
+
+test('a choice made for a draft that has since gone posts the review as usual', async () => {
+  const res = await withGh({FAKE_GH_DRAFTS: '[]'}, () =>
+    postPullRequestReview(
+      ghDir,
+      review({pendingReview: {id: 'PRR_draft', action: 'merge'}}),
+    ),
+  );
+
+  assert.equal(
+    res.url,
+    'https://github.com/acme/app/pull/7#pullrequestreview-1',
+  );
+
+  const calls = ghCalls();
+  assert.equal(posts(calls).length, 1);
+  assert.deepEqual(mutations(calls), []);
+});
+
+test("GitHub's own reasons are shown when it refuses a review, not just the status", async () => {
+  const body = {
+    message: 'Unprocessable Entity',
+    errors: [
+      'User can only have one pending review per pull request',
+      {
+        resource: 'PullRequestReviewComment',
+        code: 'custom',
+        field: 'line',
+        message: 'Line must be part of the diff',
+      },
+      {resource: 'PullRequestReview', field: 'event', code: 'invalid'},
+    ],
+    status: '422',
+  };
+
+  await withGh({FAKE_GH_POST_ERROR: JSON.stringify(body)}, () =>
+    assert.rejects(postPullRequestReview(ghDir, review()), {
+      message:
+        'Could not post review to GitHub: User can only have one pending review per pull request; Line must be part ' +
+        'of the diff; PullRequestReview event invalid (HTTP 422)',
+    }),
+  );
+
+  await withGh(
+    {
+      FAKE_GH_DRAFTS: JSON.stringify([draftAt(reviewed)]),
+      FAKE_GH_POST_ERROR: JSON.stringify({message: 'Validation Failed'}),
+    },
+    () =>
+      assert.rejects(
+        postPullRequestReview(
+          ghDir,
+          review({pendingReview: {id: 'PRR_draft', action: 'discard'}}),
+        ),
+        {
+          message:
+            "Your draft review on GitHub was discarded, but this review couldn't be posted: Validation Failed (HTTP 422)",
+        },
+      ),
+  );
+});
+
+test('a draft review choice is only taken in its known shapes', () => {
+  const parses = (pendingReview: unknown) =>
+    PostPrReviewInput.safeParse({...review(), pendingReview}).success;
+
+  assert.equal(parses({id: 'PRR_draft', action: 'merge'}), true);
+  assert.equal(parses({id: 'PRR_draft', action: 'discard'}), true);
+  assert.equal(parses({id: 'PRR_draft', action: 'delete'}), false);
+  assert.equal(parses({id: '', action: 'merge'}), false);
 });
