@@ -786,7 +786,7 @@ describe('notion todo sync', () => {
     ) =>
       calls
         .filter(c => c.tool === 'notion-update-page')
-        .map(c => (c.args.data as {properties: unknown}).properties);
+        .map(c => c.args.data as {page_id: string; properties: unknown});
 
     const stage = await syncSource({Stage: 'select'}, [
       {url: pageUrl(1), Name: 'Staged', Assignee: mine, Stage: 'In progress'},
@@ -804,14 +804,12 @@ describe('notion todo sync', () => {
       completed: true,
     });
 
-    assert.deepEqual(updates(stage.calls), [{Stage: 'Done'}, {Status: 'Done'}]);
-    assert.equal(
-      (
-        stage.calls.find(c => c.tool === 'notion-update-page')?.args.data as {
-          page_id: string;
-        }
-      ).page_id,
-      '1'.repeat(32),
+    assert.deepEqual(
+      updates(stage.calls).map(d => [d.page_id, d.properties]),
+      [
+        ['1'.repeat(32), {Stage: 'Done'}],
+        ['1'.repeat(32), {Status: 'Done'}],
+      ],
     );
 
     const box = await syncSource({Resolved: 'checkbox'}, [
@@ -833,10 +831,10 @@ describe('notion todo sync', () => {
       statusId: 'in-progress',
     });
 
-    assert.deepEqual(updates(box.calls), [
-      {Resolved: '__YES__'},
-      {Resolved: '__NO__'},
-    ]);
+    assert.deepEqual(
+      updates(box.calls).map(d => d.properties),
+      [{Resolved: '__YES__'}, {Resolved: '__NO__'}],
+    );
 
     assert.deepEqual(
       [done, started].map(p => [p?.remoteStatus?.id, p?.completed]),
