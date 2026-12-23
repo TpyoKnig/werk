@@ -238,19 +238,44 @@ function stripSignedOptions<T extends OptionsMap | undefined>(
   };
 }
 
+export type SignedThinkingScope = 'anthropic' | 'all';
+
 /**
- * Takes provider-signed thinking out of the assistant messages from `from` on: Anthropic thinking blocks, Gemini
- * `thoughtSignature` metadata (on reasoning, text, and tool-call parts), and OpenRouter `reasoning_details`. Those
- * signatures bind each block to the model and prompt prefix that produced it, and providers refuse requests that send
- * them back after the prefix or model changes. Messages stay where they are, so the indexes the memory marks hold remain
- * right. Returns the index of the first message it changed, or -1 when there was nothing to take out.
+ * Takes provider-signed thinking out of the assistant messages from `from` on.
+ * - `scope: 'anthropic'` (default, used during memory compaction/resume): removes only Anthropic thinking blocks whose
+ *   signature binds them to the prompt prefix that compaction replaced, preserving Gemini `thoughtSignature` and
+ *   OpenRouter `reasoning_details` needed by active turns.
+ * - `scope: 'all'` (used after a provider rejects a stale signature, e.g. on model switch): also removes Gemini
+ *   `thoughtSignature` (on reasoning, text, and tool-call parts) and OpenRouter `reasoning_details`.
+ * Messages stay where they are, so the indexes the memory marks hold remain right. Returns the index of the first
+ * message it changed, or -1 when there was nothing to take out.
  */
-export function dropSignedThinking(messages: ModelMessage[], from = 0): number {
+export function dropSignedThinking(
+  messages: ModelMessage[],
+  from = 0,
+  scope: SignedThinkingScope = 'anthropic',
+): number {
   let first = -1;
 
   for (let i = Math.max(0, from); i < messages.length; i++) {
     const message = messages[i]!;
     if (message.role !== ROLE.assistant) continue;
+
+    if (scope === 'anthropic') {
+      if (typeof message.content === 'string') continue;
+      const kept = message.content.filter(
+        p => !(p.type === PART.reasoning && p.providerOptions?.anthropic),
+      );
+
+      if (kept.length === message.content.length) continue;
+      messages[i] = {
+        ...message,
+        content: kept.length ? kept : [{type: PART.text, text: ONLY_THOUGHT}],
+      };
+
+      if (first === -1) first = i;
+      continue;
+    }
 
     const msgOpts = stripSignedOptions(
       message.providerOptions as OptionsMap | undefined,

@@ -128,7 +128,7 @@ export interface ModelStepContext {
     names: Record<string, string>;
   }>;
   currentDeferred: () => readonly ToolNamespace[];
-  dropThinking: (from: number) => boolean;
+  dropThinking: (from: number, scope?: 'anthropic' | 'all') => boolean;
   changedFrom: (index: number) => void;
   lowerImageLimits: (err: unknown) => void;
 }
@@ -633,7 +633,7 @@ export async function runModelStep(
       !accumulated &&
       calls.length === 0 &&
       staleThinking(streamError) &&
-      ctx.dropThinking(0)
+      ctx.dropThinking(0, 'all')
     ) {
       ctx.budget.unmeasure();
 

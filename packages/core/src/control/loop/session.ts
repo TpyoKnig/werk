@@ -641,8 +641,11 @@ export class Session {
    * Takes the thinking out of the history from `from` on, once what it was signed against is no longer what the model
    * is sent; the next checkpoint covers it. Returns whether there was any.
    */
-  private dropThinking(from: number): boolean {
-    const changed = dropSignedThinking(this.messages, from);
+  private dropThinking(
+    from: number,
+    scope: 'anthropic' | 'all' = 'anthropic',
+  ): boolean {
+    const changed = dropSignedThinking(this.messages, from, scope);
     if (changed === -1) return false;
     this.changedFrom(changed);
 
@@ -1704,7 +1707,7 @@ export class Session {
         emit: event => this.emit(event),
         request: (s, hint, partial) => this.request(s, hint, partial),
         currentDeferred: () => this.currentDeferred(),
-        dropThinking: from => this.dropThinking(from),
+        dropThinking: (from, scope) => this.dropThinking(from, scope),
         changedFrom: index => this.changedFrom(index),
         lowerImageLimits: err => this.lowerImageLimits(err),
       },

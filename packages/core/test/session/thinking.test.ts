@@ -402,8 +402,11 @@ test('dropSignedThinking strips Google, Vertex, and OpenRouter thought signature
     },
   ];
 
+  // Default ('anthropic') compaction scope preserves Gemini and OpenRouter signatures.
+  assert.equal(dropSignedThinking(messages, 0), -1);
+
   const untouched = messages[1];
-  assert.equal(dropSignedThinking(messages, 0), 1);
+  assert.equal(dropSignedThinking(messages, 0, 'all'), 1);
 
   const cleaned = messages[1]!;
   assert.equal(cleaned.providerOptions, undefined);
@@ -420,7 +423,7 @@ test('dropSignedThinking strips Google, Vertex, and OpenRouter thought signature
 
   // Original message object was not mutated; calling again is a no-op.
   assert.equal((untouched!.content as unknown[]).length, 5);
-  assert.equal(dropSignedThinking(messages, 0), -1);
+  assert.equal(dropSignedThinking(messages, 0, 'all'), -1);
 });
 
 test('staleThinking recognizes Gemini and OpenRouter thought-signature errors (HTTP 400 and streamed)', () => {
