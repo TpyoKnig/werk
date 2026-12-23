@@ -14,6 +14,7 @@ import {
   type SessionOptions,
   type ThreadHistoryReader,
 } from '@n8n-werk/core';
+import {dropSignedThinking} from '@n8n-werk/core/history';
 import {
   type Attachment,
   type CoreEvent,
@@ -808,6 +809,13 @@ export class ThreadRegistry {
       (meta.policy ?? this.deps.settings.policy) === 'read-only';
 
     const history = [...(await this.ensureHistory(threadId, t))];
+    const lastModelId = lastTurnRuntime(t.events)?.model.id;
+
+    // Strip provider-signed thinking when resuming a thread on a different model so the first turn doesn't fail.
+    if (lastModelId && lastModelId !== harness.modelId) {
+      dropSignedThinking(history, 0, 'all');
+    }
+
     const initialContextTokens = lastMeasuredContextTokens(
       t.events,
       history,

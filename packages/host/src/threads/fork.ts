@@ -1,3 +1,4 @@
+import {dropSignedThinking} from '@n8n-werk/core/history';
 import {type CoreEvent, isSteered} from '@n8n-werk/protocol';
 
 import type {History, ThreadData} from '../stores/workspace-store';
@@ -14,9 +15,13 @@ export function forkThreadData(
   if (!Number.isInteger(turns) || turns < 1)
     throw new Error('Pick a message to fork from.');
 
+  const history = forkHistory(data.history, data.events, turns);
+  // Thinking signatures are bound to the source conversation's prefix and cannot be replayed in a fork.
+  dropSignedThinking(history, 0, 'all');
+
   return {
     events: forkEvents(data.events, turns, forkId),
-    history: forkHistory(data.history, data.events, turns),
+    history,
   };
 }
 

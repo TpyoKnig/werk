@@ -867,9 +867,29 @@ test('discoverChatGptSubscriptionModels matches /v1/models against catalog and r
           releaseDate: '2026-12-11',
         },
         {
-          id: 'gpt-5.5',
+          id: 'gpt-5.4',
           providerId: 'openai',
-          name: 'GPT-5.5',
+          name: 'GPT-5.4',
+          contextWindow: 1_050_000,
+          maxOutput: 128_000,
+          input: ['text'],
+          reasoning: {via: 'effort', levels: ['low', 'medium', 'high']},
+          releaseDate: '2026-03-05',
+        },
+        {
+          id: 'gpt-5.3-codex',
+          providerId: 'openai',
+          name: 'GPT-5.3 Codex',
+          contextWindow: 400_000,
+          maxOutput: 128_000,
+          input: ['text'],
+          reasoning: {via: 'effort', levels: ['low', 'medium', 'high']},
+          releaseDate: '2026-02-05',
+        },
+        {
+          id: 'gpt-5.6-luna',
+          providerId: 'openai',
+          name: 'GPT-5.6 Luna',
           contextWindow: 1_050_000,
           maxOutput: 128_000,
           input: ['text'],
@@ -889,7 +909,13 @@ test('discoverChatGptSubscriptionModels matches /v1/models against catalog and r
 
         return new Response(
           JSON.stringify({
-            data: [{id: 'gpt-6.3-astra'}, {id: 'unknown-model'}],
+            data: [
+              {id: 'gpt-6.3-astra'},
+              {id: 'gpt-5.4'},
+              {id: 'gpt-5.3-codex'},
+              {id: 'gpt-5.6-luna'},
+              {id: 'unknown-model'},
+            ],
           }),
           {status: 200, headers: {'content-type': 'application/json'}},
         );
@@ -899,7 +925,7 @@ test('discoverChatGptSubscriptionModels matches /v1/models against catalog and r
 
   assert.deepEqual(
     matched?.map(m => m.id),
-    ['gpt-6.3-astra'],
+    ['gpt-5.4', 'gpt-5.3-codex'],
   );
 
   const denied = await discoverChatGptSubscriptionModels(

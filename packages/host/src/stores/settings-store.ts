@@ -20,6 +20,7 @@ import {
   findApiKey,
   HARNESS_DEFAULTS,
   isBifrostAdapterSupported,
+  isChatGptSubscriptionModel,
   listProviders,
   type ModelConfig,
   type ModelKeys,
@@ -77,11 +78,7 @@ export const PRESET_PROVIDERS = [
   'google-vertex',
 ] as const;
 
-const CHATGPT_SUBSCRIPTION_EXCLUDED_VARIANT =
-  /mini|nano|pro|audio|realtime|image|tts|search|preview|latest|chat|oss|healthcare|-\d{8}$/i;
-
-const CHATGPT_SUBSCRIPTION_SUPPORTED_FAMILY =
-  /^gpt-(?:(?:[6-9]|\d{2,})(?:\.\d+)?(?:-[a-z]+)?|5\.6-[a-z]+)$/i;
+export {isChatGptSubscriptionModel};
 
 /** Whether a settings model id is one of a subscription plan's (Claude / ChatGPT), e.g. `claude-subscription/claude-haiku-5-5`. */
 export function isPlanModelId(id: string | null | undefined): boolean {
@@ -93,20 +90,9 @@ export function isPlanModelId(id: string | null | undefined): boolean {
 }
 
 /**
- * Whether an OpenAI catalog model ID is supported when authenticating via a ChatGPT subscription.
- * Excludes healthcare/pro/mini/media side variants and legacy bare GPT-5.x models that the
- * ChatGPT Codex backend rejects with HTTP 400.
- */
-export function isChatGptSubscriptionModel(modelId: string): boolean {
-  return (
-    CHATGPT_SUBSCRIPTION_SUPPORTED_FAMILY.test(modelId) &&
-    !CHATGPT_SUBSCRIPTION_EXCLUDED_VARIANT.test(modelId)
-  );
-}
-
-/**
  * Latest supported OpenAI models from the catalog for ChatGPT/Codex subscription connection checks.
- * Picks dynamically from the catalog so probes stay current and avoid unsupported defaults like `gpt-5.5`.
+ * Prefers Codex-compatible models supported by ChatGPT accounts and avoids unsupported defaults like `gpt-5.5` or
+ * `gpt-6.x-astra`.
  */
 export function chatgptSubscriptionProbeModels(catalog: Catalog): string[] {
   const models = catalog.openai?.models ?? [];
@@ -781,7 +767,15 @@ export class SettingsStore {
       c.subscriptionModelIds &&
       c.subscriptionModelIds.length > 0
     ) {
-      return c.subscriptionModelIds;
+      if (c.authKind === 'chatgpt-subscription') {
+        const filtered = c.subscriptionModelIds.filter(id =>
+          isChatGptSubscriptionModel(id),
+        );
+
+        if (filtered.length > 0) return filtered;
+      } else {
+        return c.subscriptionModelIds;
+      }
     }
 
     const provider = this.catalog[c.providerId];
@@ -837,10 +831,6 @@ export class SettingsStore {
     }
 
     if (this.isSubscriptionCredential(c)) {
-      if (c.subscriptionModelIds && c.subscriptionModelIds.length > 0) {
-        return !c.subscriptionModelIds.includes(m.modelId);
-      }
-
       if (
         c.authKind === 'chatgpt-subscription' &&
         !isChatGptSubscriptionModel(m.modelId) &&
@@ -850,6 +840,19 @@ export class SettingsStore {
           false)
       ) {
         return true;
+      }
+
+      if (c.subscriptionModelIds && c.subscriptionModelIds.length > 0) {
+        const effective =
+          c.authKind === 'chatgpt-subscription'
+            ? c.subscriptionModelIds.filter(id =>
+                isChatGptSubscriptionModel(id),
+              )
+            : c.subscriptionModelIds;
+
+        if (effective.length > 0) {
+          return !effective.includes(m.modelId);
+        }
       }
     }
 

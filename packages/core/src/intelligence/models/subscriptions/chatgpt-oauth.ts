@@ -1303,6 +1303,24 @@ export function createChatGptFetch(options: {
   };
 }
 
+const CHATGPT_SUBSCRIPTION_EXCLUDED_VARIANT =
+  /mini|nano|pro|audio|realtime|image|tts|search|preview|latest|chat|oss|healthcare|-(?:astra|sol|terra|luna)(?:-|$)|-\d{8}$/i;
+
+const CHATGPT_SUBSCRIPTION_SUPPORTED_FAMILY =
+  /^gpt-(?:5\.[1-4](?:-codex)?|(?:[6-9]|\d{2,})(?:\.\d+)?-codex)$/i;
+
+/**
+ * Whether an OpenAI catalog model ID is supported when routing through Codex with a ChatGPT account.
+ * Excludes healthcare/pro/mini/media side variants, unsupported GPT-5.5/5.6 models, and codename variants
+ * (astra/sol/terra/luna) that Codex rejects with HTTP 400.
+ */
+export function isChatGptSubscriptionModel(modelId: string): boolean {
+  return (
+    CHATGPT_SUBSCRIPTION_SUPPORTED_FAMILY.test(modelId) &&
+    !CHATGPT_SUBSCRIPTION_EXCLUDED_VARIANT.test(modelId)
+  );
+}
+
 const chatGptModelsListSchema = z.object({
   data: z.array(z.object({id: z.string().min(1)})),
 });
@@ -1335,7 +1353,9 @@ export async function discoverChatGptSubscriptionModels(
     if (!parsed.success) return undefined;
 
     const ids = new Set(parsed.data.data.map(model => model.id));
-    const matched = local.filter(model => ids.has(model.id));
+    const matched = local.filter(
+      model => ids.has(model.id) && isChatGptSubscriptionModel(model.id),
+    );
 
     return matched.length ? matched : undefined;
   } catch {

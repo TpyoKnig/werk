@@ -352,7 +352,7 @@ export class Session {
     // Thinking signed against a compacted prompt can't be replayed against the full transcript.
     const first = this.messages.find(m => marksOf(m).resume);
     const resume = marksOf(first).resume;
-    if (resume) dropSignedThinking(messages, resume.from - at);
+    if (resume) dropSignedThinking(messages, resume.from - at, 'all');
 
     return messages.map(withoutCompaction);
   }

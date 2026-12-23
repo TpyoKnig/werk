@@ -272,7 +272,7 @@ test("coming back to the app after the refresh interval finds new models, a subs
   await host.handlers.discoverCredentialModels(id);
   assert.deepEqual(settings.subscriptionModelIds(id), ['gpt-5.4']);
 
-  released = ['gpt-5.4', 'gpt-5.5'];
+  released = ['gpt-5.4', 'gpt-6-codex'];
   const realNow = Date.now;
   let ahead = 0;
   t.mock.method(Date, 'now', () => realNow() + ahead);
@@ -301,7 +301,7 @@ test("coming back to the app after the refresh interval finds new models, a subs
   await until(() => settings.subscriptionModelIds(id)?.length === 2);
   // Not counted exactly: the cache file has the real time, so it looks old to the clock set ahead here.
   assert.ok(downloads > before + 1);
-  assert.ok(settings.models.some(m => m.modelId === 'gpt-5.5'));
+  assert.ok(settings.models.some(m => m.modelId === 'gpt-6-codex'));
 });
 
 test("launching finds a Claude subscription's new models, even when the cached catalog is fresh", async t => {

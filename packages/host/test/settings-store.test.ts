@@ -2682,7 +2682,7 @@ test('credentialProbe picks the latest everyday OpenAI model instead of gpt-5.5 
 
     const probe = store.credentialProbe(chatgptId, catalog);
     assert.ok(probe);
-    assert.equal(probe.config.modelId, 'gpt-6.3-astra');
+    assert.equal(probe.config.modelId, 'gpt-5.4');
   } finally {
     rmSync(tmp, {recursive: true, force: true});
   }
@@ -2734,14 +2734,11 @@ test('subscription and API-key models stay separate for both Anthropic and OpenA
     );
 
     assert.equal(
-      store.model('chatgpt-subscription/gpt-6.3-astra')?.credentialId,
+      store.model('chatgpt-subscription/gpt-5.4')?.credentialId,
       chatgptId,
     );
 
-    assert.equal(
-      store.model('openai/gpt-6.3-astra')?.credentialId,
-      openaiKeyId,
-    );
+    assert.equal(store.model('openai/gpt-5.4')?.credentialId, openaiKeyId);
 
     assert.equal(
       store.model('claude-subscription/claude-sonnet-4-6')?.credentialId,
@@ -2754,10 +2751,10 @@ test('subscription and API-key models stay separate for both Anthropic and OpenA
     );
 
     // Updating one doesn't affect the other.
-    store.updateModel('openai/gpt-6.3-astra', {effort: 'high'});
-    assert.equal(store.model('openai/gpt-6.3-astra')?.effort, 'high');
+    store.updateModel('openai/gpt-5.4', {effort: 'high'});
+    assert.equal(store.model('openai/gpt-5.4')?.effort, 'high');
     assert.notEqual(
-      store.model('chatgpt-subscription/gpt-6.3-astra')?.effort,
+      store.model('chatgpt-subscription/gpt-5.4')?.effort,
       'high',
     );
   } finally {
@@ -2772,15 +2769,20 @@ test('chatgpt-subscription filters unsupported OpenAI catalog models while API k
   const {snapshotCatalog, listProviders} = await import('@n8n-werk/core');
 
   // Direct predicate checks for supported vs unsupported Codex models.
-  assert.equal(isChatGptSubscriptionModel('gpt-6.3-astra'), true);
-  assert.equal(isChatGptSubscriptionModel('gpt-6-sol'), true);
-  assert.equal(isChatGptSubscriptionModel('gpt-5.6-luna'), true);
+  assert.equal(isChatGptSubscriptionModel('gpt-5.4'), true);
+  assert.equal(isChatGptSubscriptionModel('gpt-5.3-codex'), true);
+  assert.equal(isChatGptSubscriptionModel('gpt-5.2'), true);
+  assert.equal(isChatGptSubscriptionModel('gpt-6.3-astra'), false);
+  assert.equal(isChatGptSubscriptionModel('gpt-6.2-astra'), false);
+  assert.equal(isChatGptSubscriptionModel('gpt-6.2-sol'), false);
+  assert.equal(isChatGptSubscriptionModel('gpt-6.1-terra'), false);
+  assert.equal(isChatGptSubscriptionModel('gpt-6-sol'), false);
+  assert.equal(isChatGptSubscriptionModel('gpt-5.6-luna'), false);
   assert.equal(isChatGptSubscriptionModel('gpt-6.3-astra-healthcare'), false);
   assert.equal(isChatGptSubscriptionModel('gpt-5.6'), false);
   assert.equal(isChatGptSubscriptionModel('gpt-5.5'), false);
   assert.equal(isChatGptSubscriptionModel('gpt-5.5-pro'), false);
   assert.equal(isChatGptSubscriptionModel('gpt-5.4-mini'), false);
-  assert.equal(isChatGptSubscriptionModel('gpt-5.2'), false);
 
   const tmp = mkdtempSync(path.join(tmpdir(), 'loop-chatgpt-filter-'));
 
@@ -2818,13 +2820,16 @@ test('chatgpt-subscription filters unsupported OpenAI catalog models while API k
       .filter(m => m.credentialId === openaiKeyId)
       .map(m => m.modelId);
 
-    assert.ok(chatgptModels.includes('gpt-6.3-astra'));
-    assert.ok(chatgptModels.includes('gpt-5.6-luna'));
+    assert.ok(chatgptModels.includes('gpt-5.4'));
+    assert.ok(chatgptModels.includes('gpt-5.2'));
+    assert.equal(chatgptModels.includes('gpt-6.3-astra'), false);
+    assert.equal(chatgptModels.includes('gpt-6.2-astra'), false);
+    assert.equal(chatgptModels.includes('gpt-6.2-sol'), false);
+    assert.equal(chatgptModels.includes('gpt-6.1-terra'), false);
     assert.equal(chatgptModels.includes('gpt-6.3-astra-healthcare'), false);
     assert.equal(chatgptModels.includes('gpt-5.6'), false);
     assert.equal(chatgptModels.includes('gpt-5.5'), false);
     assert.equal(chatgptModels.includes('gpt-5.4-mini'), false);
-    assert.equal(chatgptModels.includes('gpt-5.2'), false);
 
     // OpenAI API key still exposes all catalog models including healthcare and GPT-5.x.
     assert.ok(apiKeyModels.includes('gpt-6.3-astra-healthcare'));

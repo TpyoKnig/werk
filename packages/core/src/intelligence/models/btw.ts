@@ -37,7 +37,7 @@ export function buildBtwMessages(
   ) as ModelMessage[];
 
   closeUnansweredCalls(messages, () => 'not-run');
-  dropSignedThinking(messages);
+  dropSignedThinking(messages, 0, 'all');
   messages.push({
     role: ROLE.user,
     content: `${BTW_USER_PREFIX}${question}`,

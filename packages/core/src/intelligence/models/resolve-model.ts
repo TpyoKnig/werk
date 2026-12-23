@@ -20,6 +20,7 @@ import {
   type ResolvedModel,
   SUBSCRIPTION_CAPABILITIES,
 } from './model-config.ts';
+import {requestNormalizationMiddleware} from './request-middleware.ts';
 import {meteringMiddleware, type UsageTags} from './usage/meter.ts';
 
 /**
@@ -120,10 +121,13 @@ export function resolveModel(
       extraBody,
       providerName: effectiveConfig.providerName,
     }),
-    middleware: meteringMiddleware(effectiveConfig, {
-      ...tags,
-      ...(subscription ? {subscription: true} : {}),
-    }),
+    middleware: [
+      requestNormalizationMiddleware(effectiveConfig),
+      meteringMiddleware(effectiveConfig, {
+        ...tags,
+        ...(subscription ? {subscription: true} : {}),
+      }),
+    ],
   });
 
   if (subscription) {

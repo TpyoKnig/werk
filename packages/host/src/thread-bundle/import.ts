@@ -1,6 +1,7 @@
 import {mkdirSync, writeFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 
+import {dropSignedThinking} from '@n8n-werk/core/history';
 import type {CoreEvent} from '@n8n-werk/protocol';
 import {
   BUNDLE_FORMAT,
@@ -157,6 +158,9 @@ export async function importThreadBundle(
       {history: saved.history, events: saved.events},
       journal,
     );
+
+    // Imported threads replay under a new conversation context; strip signed thinking from the source session.
+    dropSignedThinking(recovered.history, 0, 'all');
 
     const events = recovered.events.map((e): CoreEvent => ({
       ...e,

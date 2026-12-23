@@ -424,7 +424,11 @@ for (const renewal of ['expired', 'rejected'] as const)
     dirs.push(dir);
     const settings = await SettingsStore.open(testEnv(dir));
     settings.setCatalog(catalog);
-    const offered = catalog.openai!.models.slice(0, 2).map(m => m.id);
+    const {isChatGptSubscriptionModel} = await import('@n8n-werk/core');
+    const offered = catalog
+      .openai!.models.filter(m => isChatGptSubscriptionModel(m.id))
+      .slice(0, 2)
+      .map(m => m.id);
 
     const id = settings.saveSubscriptionCredential({
       providerId: 'openai',

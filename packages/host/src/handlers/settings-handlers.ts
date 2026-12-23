@@ -549,10 +549,16 @@ export function settingsHandlers(
           isChatGptSubscriptionModel(m.id),
         );
 
+        const filteredSaved = savedIds
+          ? catalogModels.filter(
+              m => savedIds.includes(m.id) && isChatGptSubscriptionModel(m.id),
+            )
+          : [];
+
         const models =
           discovered ??
-          (savedIds
-            ? catalogModels.filter(m => savedIds.includes(m.id))
+          (filteredSaved.length > 0
+            ? filteredSaved
             : filteredCatalog.length > 0
               ? filteredCatalog
               : catalogModels);

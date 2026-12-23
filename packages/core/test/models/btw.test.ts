@@ -162,3 +162,36 @@ test("a side question stands alone, so it asks for no cache points on the thread
     );
   }
 });
+
+test('buildBtwMessages strips Gemini thoughtSignature and OpenRouter reasoning_details in addition to Anthropic thinking', () => {
+  const history: ModelMessage[] = [
+    {role: 'user', content: 'Explain this'},
+    {
+      role: 'assistant',
+      content: [
+        {
+          type: 'reasoning',
+          text: 'gemini internal thought',
+          providerOptions: {google: {thoughtSignature: 'gem-sig-1'}},
+        },
+        {
+          type: 'text',
+          text: 'Here is the explanation.',
+          providerOptions: {google: {thoughtSignature: 'gem-sig-2'}},
+        },
+      ],
+      providerOptions: {
+        openrouter: {reasoning_details: [{type: 'reasoning.text'}]},
+      },
+    },
+  ];
+
+  const messages = buildBtwMessages(history, 'What did you mean?');
+  const assistant = messages.find(m => m.role === 'assistant');
+  assert.ok(assistant && assistant.role === 'assistant');
+  assert.equal(assistant.providerOptions, undefined);
+  assert.ok(Array.isArray(assistant.content));
+  assert.equal(assistant.content.length, 1);
+  assert.equal(assistant.content[0]?.type, 'text');
+  assert.equal(assistant.content[0]?.providerOptions, undefined);
+});

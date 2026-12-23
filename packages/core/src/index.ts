@@ -99,6 +99,7 @@ export {
   chatgptSignIn,
   createChatGptFetch,
   discoverChatGptSubscriptionModels,
+  isChatGptSubscriptionModel,
   parseChatGptOAuth,
 } from './intelligence/models/subscriptions/chatgpt-oauth.ts';
 export {

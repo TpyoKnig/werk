@@ -150,3 +150,42 @@ test('rewindThreadData rejects negative or unfinished turn counts', () => {
     ),
   );
 });
+
+test('forkThreadData strips provider-signed thinking blocks bound to the source conversation', () => {
+  const signedHistory: History = [
+    {role: 'user', content: 'one'},
+    {
+      role: 'assistant',
+      content: [
+        {
+          type: 'reasoning',
+          text: 'thought',
+          providerOptions: {anthropic: {signature: 'ant-sig'}},
+        },
+        {
+          type: 'text',
+          text: 'done',
+          providerOptions: {google: {thoughtSignature: 'gem-sig'}},
+        },
+      ],
+    },
+  ];
+
+  const singleTurnEvents = [
+    ev({type: 'turn.started', text: 'one'}),
+    ev({type: 'turn.finished'}),
+  ];
+
+  const forked = forkThreadData(
+    {history: signedHistory, events: singleTurnEvents},
+    1,
+    'fork-1',
+  );
+
+  const assistant = forked.history[1]!;
+  assert.equal(assistant.role, 'assistant');
+  assert.ok(Array.isArray(assistant.content));
+  assert.equal(assistant.content.length, 1);
+  assert.equal(assistant.content[0]?.type, 'text');
+  assert.equal(assistant.content[0]?.providerOptions, undefined);
+});
