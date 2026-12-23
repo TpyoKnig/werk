@@ -7,15 +7,13 @@ on:
 permissions:
   contents: read
 
-# Targeted follow-up: check the kernel knob only where present. Keep the
-# same pinned source, AppImage smoke test and Bubblewrap assertions.
+# Benchmark the same application code with the branch toolchain and cache changes.
 jobs:
   mixed-check:
     runs-on: blacksmith-4vcpu-bmi-node
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: e8ff9fa41f62981b13e7ff6165a3f03ef6f1d705
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/setup
@@ -26,13 +24,7 @@ jobs:
       - run: node --test scripts/release*.test.mjs
       - run: pnpm lint
       - run: pnpm boundaries
-      - name: Cache Turborepo outputs
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .turbo/cache
-          key: turbo-${{ runner.os }}-${{ github.sha }}
-          restore-keys: |
-            turbo-${{ runner.os }}-
+      # Blacksmith provides the remote Turbo cache.
       - name: Typecheck and build workspaces
         env:
           NODE_OPTIONS: --max-old-space-size=5120
@@ -44,7 +36,6 @@ jobs:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: e8ff9fa41f62981b13e7ff6165a3f03ef6f1d705
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
@@ -101,3 +92,65 @@ jobs:
           fi
       - name: Run sandbox test suite with Bubblewrap isolation
         run: pnpm --filter @n8n-werk/sandbox test
+
+  mixed-test-host-shard:
+    runs-on: blacksmith-2vcpu-bmi-node
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - *checkout
+      - uses: ./.github/actions/setup
+        with:
+          workspace: '@n8n-werk/host'
+      - &ripgrep
+        name: Use the host's bundled ripgrep for search tests
+        working-directory: packages/host
+        run: node -p "require('node:path').dirname(require('@vscode/ripgrep').rgPath)" >> "$GITHUB_PATH"
+      - name: Run host tests (shard ${{ matrix.shard }}/3)
+        working-directory: packages/host
+        run: node --import tsx --import ./raw-loader.mjs --test --test-shard=${{ matrix.shard }}/3 'test/**/*.test.ts'
+
+  mixed-test-host:
+    needs: mixed-test-host-shard
+    if: always() && !cancelled()
+    runs-on: blacksmith-2vcpu-bmi-node
+    steps:
+      - name: Require all host test shards to pass
+        env:
+          SHARDS_RESULT: ${{ needs.mixed-test-host-shard.result }}
+        run: test "$SHARDS_RESULT" = "success"
+
+  mixed-test-core-shard:
+    runs-on: blacksmith-2vcpu-bmi-node
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - *checkout
+      - uses: ./.github/actions/setup
+      - *ripgrep
+      - name: Run core tests (shard ${{ matrix.shard }}/2)
+        working-directory: packages/core
+        run: node --import tsx --test --test-shard=${{ matrix.shard }}/2 'test/**/*.test.ts'
+
+  mixed-test-workspaces-rest:
+    runs-on: blacksmith-2vcpu-bmi-node
+    steps:
+      - *checkout
+      - uses: ./.github/actions/setup
+      - *ripgrep
+      - run: pnpm --filter './packages/*' --filter './apps/*' --filter '!@n8n-werk/host' --filter '!@n8n-werk/sandbox' --filter '!@n8n-werk/core' -r --if-present --no-sort --workspace-concurrency=4 test
+
+  mixed-test-workspaces:
+    needs: [mixed-test-core-shard, mixed-test-workspaces-rest]
+    if: always() && !cancelled()
+    runs-on: blacksmith-2vcpu-bmi-node
+    steps:
+      - name: Require all workspace test shards to pass
+        env:
+          CORE_RESULT: ${{ needs.mixed-test-core-shard.result }}
+          REST_RESULT: ${{ needs.mixed-test-workspaces-rest.result }}
+        run: test "$CORE_RESULT" = "success" && test "$REST_RESULT" = "success"

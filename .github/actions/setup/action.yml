@@ -7,11 +7,40 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
     - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
-        node-version: 24.23.0
-        cache: pnpm
+        node-version: 24.21.0
+        package-manager-cache: false
+    - name: Check the image's pnpm outside the workspace
+      id: image
+      shell: bash
+      run: |
+        expected=$(node -p "require('./package.json').packageManager.split('@')[1]")
+        echo "expected=$expected" >> "$GITHUB_OUTPUT"
+        cd "$RUNNER_TEMP"
+        if [[ "$(pnpm --version 2>/dev/null || true)" == "$expected" ]]; then
+          echo 'matched=true' >> "$GITHUB_OUTPUT"
+        fi
+    - if: steps.image.outputs.matched != 'true'
+      uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+    - name: Verify toolchain and locate store
+      id: store
+      shell: bash
+      env:
+        EXPECTED: ${{ steps.image.outputs.expected }}
+        WORKSPACE: ${{ inputs.workspace }}
+      run: |
+        echo "Node $(node -v), pnpm $(pnpm -v) at $(command -v pnpm)"
+        test "$(pnpm -v)" = "$EXPECTED"
+        echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+        echo "scope=${WORKSPACE##*/}" >> "$GITHUB_OUTPUT"
+    - name: Cache pnpm store by install scope
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.store.outputs.path }}
+        key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ steps.store.outputs.scope || 'full' }}
+        restore-keys: |
+          pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}-full
     - name: Install dependencies
       shell: bash
       env:
