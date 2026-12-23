@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import {mkdtempSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {test} from 'node:test';
 
 import {
@@ -9,6 +12,7 @@ import {
 
 import {AppContext} from '../src/app-context.ts';
 import {sessionTools} from '../src/composition/tools.ts';
+import {projectOrchestratorContext} from '../src/issues/orchestrator-context.ts';
 import {resolveRuntime} from '../src/runtime.ts';
 import {orchestratorHost} from './orchestrator-host.ts';
 
@@ -46,7 +50,7 @@ function fixture() {
   return {ctx, catalog};
 }
 
-test('an orchestrator never opens a checkout, even with a null worktree id', async () => {
+test('an orchestrator whose project has no folder on this computer has no files or shell', async () => {
   const {ctx, catalog} = fixture();
   const {sandbox} = resolveRuntime(
     ctx.settings,
@@ -64,26 +68,96 @@ test('an orchestrator never opens a checkout, even with a null worktree id', asy
   await assert.rejects(sandbox.writeFile('README.md', ''), /no filesystem/);
 });
 
-test('orchestrator offers scoped reads and coordination without general execution', async t => {
+test("an orchestrator reads its project's folders and writes none of them", async t => {
+  const {ctx, project, orchestrator} = await orchestratorHost(t);
+  const [source] = ctx.store.project(project.id)!.sources;
+  assert.ok(source?.kind === 'folder');
+  const main = source.path;
+  const inProject = mkdtempSync(join(tmpdir(), 'orchestrator-tree-'));
+  const elsewhere = mkdtempSync(join(tmpdir(), 'orchestrator-tree-'));
+  t.after(() => {
+    rmSync(inProject, {recursive: true, force: true});
+    rmSync(elsewhere, {recursive: true, force: true});
+  });
+
+  for (const [id, path] of [
+    ['mine', inProject],
+    ['theirs', elsewhere],
+  ] as const)
+    ctx.store.addWorktree(
+      project.id,
+      {
+        id,
+        createdAt: 1,
+        repos: [
+          {repoRoot: realpathSync(main), path, branch: `feat/${id}`},
+        ] as never,
+      },
+      'agent',
+    );
+
+  ctx.store.moveWorktreesToGroup(project.id, 'release', ['mine']);
+  writeFileSync(join(main, 'README.md'), 'hello');
+
+  // The main checkout and its own project's worktree, not another project's.
+  const {sandbox} = ctx.runtime(project.id, orchestrator.id);
+  assert.deepEqual(
+    sandbox.mounts.map(m => m.path),
+    [main, inProject].map(dir => realpathSync(dir)),
+  );
+
+  assert.equal(
+    await sandbox.readFile(`${sandbox.mounts[0]!.name}/README.md`),
+    'hello',
+  );
+
+  await assert.rejects(
+    sandbox.writeFile(`${sandbox.mounts[0]!.name}/README.md`, 'changed'),
+    /read-only/,
+  );
+
+  // No way out of the sandbox, under any policy; and this test host has no OS isolation, so no commands either.
+  assert.equal(sandbox.canEscalate, false);
+  await assert.rejects(sandbox.exec('true'), /Commands are unavailable/);
+
+  // The core tools that read and run, without the ones that edit.
+  const session = await ctx.threads.session(orchestrator.id);
+  const {opts} = session as unknown as {
+    opts: {tools: object; sandbox: typeof sandbox};
+  };
+
+  const core = Object.keys(opts.tools);
+
+  for (const name of ['read_file', 'search', 'run_command'])
+    assert.ok(core.includes(name), name);
+  for (const name of ['edit_file', 'multi_edit', 'write_file'])
+    assert.ok(!core.includes(name), name);
+
+  // Its folders follow project membership, from the turn after a worktree comes in: each under its own name.
+  ctx.store.moveWorktreesToGroup(project.id, 'release', ['theirs']);
+  await projectOrchestratorContext(ctx, orchestrator.id);
+  assert.deepEqual(
+    opts.sandbox.mounts.map(m => m.name),
+    ['project', 'project@feat-mine', 'project@feat-theirs'],
+  );
+});
+
+test('orchestrator keeps its coordination tools, and loses them with its project', async t => {
   const {ctx, project, orchestrator} = await orchestratorHost(t);
   const provider = await sessionTools(ctx)(project.id, orchestrator.id);
-  assert.equal(provider.omitBuiltins, true);
   const direct = Object.keys(provider.tools);
 
+  for (const name of ['project_brief', 'remember_in_project', 'run_script'])
+    assert.ok(direct.includes(name), name);
+
+  // The readers it had of its own went when it got a thread's.
   for (const name of [
-    'project_brief',
     'project_files',
     'project_threads',
     'read_project_thread',
-    'remember_in_project',
     'search_workspace_memory',
   ])
-    assert.ok(direct.includes(name), name);
-
-  // Nothing that runs commands, reads files, or reads memory and history beyond the project.
-  for (const name of ['run_script', 'memory', 'query_memory', 'read_history'])
     assert.ok(!direct.includes(name), name);
-  assert.ok(!provider.deferred?.some(ns => ns.name === 'mem'));
 
   const werk = provider.deferred?.filter(ns => ns.name === 'werk');
   assert.deepEqual(
@@ -96,20 +170,9 @@ test('orchestrator offers scoped reads and coordination without general executio
   const item = {title: 'Test', branch: 'test', prompt: 'Do it'};
   assert.ok(parse({action: 'plan', items: [item]}).ok);
   assert.ok(!parse({action: 'plan', items: Array(6).fill(item)}).ok);
-  assert.ok(parse({action: 'message', thread: 'child', message: 'Status?'}).ok);
-  assert.ok(parse({action: 'message', thread: 'other', message: 'Status?'}).ok);
-
-  assert.ok(!parse({action: 'update', archived: true}).ok);
-  assert.ok(!parse({action: 'list'}).ok);
-  // A reminder goes on the Orchestrator's own conversation, never on another thread.
-  const remind = {
-    action: 'schedule',
-    prompt: 'Do it',
-    schedule: {kind: 'once', inMinutes: 5},
-  };
-
-  assert.ok(parse(remind).ok);
-  assert.ok(!parse({...remind, thread: 'other'}).ok);
+  assert.ok(parse({action: 'list'}).ok);
+  // A thread that isn't in the project, here one that doesn't exist, is not its to message.
+  assert.ok(!parse({action: 'message', thread: 'other', message: 'Hi'}).ok);
 
   // Once the project is gone, nothing is.
   ctx.store.updateThread(orchestrator.id, {archivedAt: Date.now()});

@@ -1,10 +1,34 @@
 import {usesProjectThreads} from '@n8n-werk/protocol/host-api/types';
 
 import type {AppContext} from '../app-context';
+import {orchestratorMounts} from '../runtime';
 import {reportBack} from '../threads/report-back';
 import {threadStarterHost} from '../threads/thread-starter';
 import {projectLinear} from './linear-cache';
 import {isProjectMember} from './project-members';
+
+/**
+ * Points a live Orchestrator's sandbox at its project's folders as they are now. They follow project membership (a
+ * worktree moved in or out, a child started in a new one), which changes without its session being rebuilt.
+ */
+export function refreshOrchestratorFolders(
+  ctx: Pick<AppContext, 'store' | 'threads'>,
+  threadId: string,
+): void {
+  const thread = ctx.store.thread(threadId);
+  const groupId = thread?.orchestratorGroupId;
+  const project = groupId ? ctx.store.project(thread.projectId) : undefined;
+  if (!groupId || !project) return;
+  const mounts = orchestratorMounts(project, groupId);
+
+  try {
+    // Unrelated: a worktree that left is no copy of one that stays.
+    if (mounts.length)
+      ctx.threads.retarget(threadId, mounts, {unrelated: true});
+  } catch {
+    // A folder that vanished meanwhile: the sandbox keeps the folders it had.
+  }
+}
 
 /** How much of a child's answer its report carries; the rest is read in the child thread, which the report links. */
 const REPORT_CHARS = 4000;
@@ -21,10 +45,18 @@ export async function projectOrchestratorContext(
 
   if (!project || !group || thread?.archivedAt)
     return 'This project is no longer active. Do not delegate.';
+  // Each turn starts with the project's folders as they are now.
+  refreshOrchestratorFolders(ctx, threadId);
   const members = new Set(group.worktreeIds);
   const worktrees = (project.worktrees ?? [])
     .filter(w => members.has(w.id))
-    .map(w => ({id: w.id, branch: w.repos[0]?.branch}));
+    .map(w => ({
+      id: w.id,
+      branch: w.repos[0]?.branch,
+      // Where to read it, when it is on this computer.
+      ...(w.placement !== 'cloud' &&
+        w.repos[0]?.path && {path: w.repos[0].path}),
+    }));
 
   const threads = ctx.store.threads
     .filter(t =>

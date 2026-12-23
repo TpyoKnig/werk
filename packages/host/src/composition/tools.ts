@@ -14,7 +14,6 @@ import {
   type Tool,
   type ToolNamespace,
   type ToolProvider,
-  type Tools,
 } from '@n8n-werk/core';
 import {mcpAppTool} from '@n8n-werk/mcp';
 import {APP_TOOLS} from '@n8n-werk/protocol';
@@ -32,9 +31,9 @@ import {viewTools} from '../canvas/view-tools';
 import {sandboxBrowser} from '../cloud/sandbox-browser';
 import {isPgStorage} from '../data/pg/pg-storage';
 import {projectOrchestratorContext} from '../issues/orchestrator-context';
-import {orchestratorFileTools} from '../issues/orchestrator-files';
-import {orchestratorHistoryTools} from '../issues/orchestrator-history';
+import {orchestratorMemoryTools} from '../issues/orchestrator-memory';
 import {projectBriefTools} from '../issues/project-brief';
+import {isProjectMember, orchestratorGroup} from '../issues/project-members';
 import {projectsEnabled, requireProjects} from '../issues/projects-flag';
 import {
   memoryOn,
@@ -83,15 +82,14 @@ const UNATTENDED: ToolProvider = {
 
 /**
  * What a project Orchestrator does NOT get of a normal thread's tools. It is built by the same code as any thread
- * (`sessionTools`), so a tool added there reaches it unless it is named here. Besides these, it has no core file,
- * command or read_history tools (`omitBuiltins` here; `tools` and `loadThreadHistory` in thread-registry.ts), and
- * werk_threads, werk_mcp and werk_worktree are narrowed to the actions below.
+ * (`sessionTools`), so a tool added there reaches it unless it is named here. It reads what a thread reads (files,
+ * commands, memory, past threads), and the one hard limit is elsewhere: its sandbox is read-only (`orchestratorSandbox`
+ * in runtime.ts) and it has no edit tools (thread-registry.ts), so it writes in no checkout. That it coordinates
+ * rather than does the work itself is its role text, not code.
  */
 export const ORCHESTRATOR_DENIED = {
-  /** Files and shell (its sandbox refuses both), memory across projects, and writing learned skills. */
-  tools: ['run_script', APP_TOOLS.memory, 'query_memory', 'skill'],
-  /** Org memory and other threads' history; and no MCP server may stand in for a namespace of the host's. */
-  namespaces: ['mem'],
+  /** Writing learned skills: it changes no code, so it has none of its own to learn. */
+  tools: ['skill'],
   /**
    * Setup of the app and the workspace; and the board, which takes any workspace or thread id and so could start,
    * move and remove threads outside the project.
@@ -103,19 +101,24 @@ export const ORCHESTRATOR_DENIED = {
     APP_TOOLS.board,
     'werk_mods',
   ],
-  /** A code guide reads the checkout, which it doesn't have, so the tool could only fail. */
-  display: ['show_code_guide'],
-  /** Of werk_threads, werk_mcp and werk_worktree, every action but these is refused. */
-  threadActions: ['plan', 'start', 'check', 'message'],
-  ownScheduleActions: ['schedule', 'schedules', 'unschedule'],
+  /** Of werk_threads, the actions that change a thread: on another thread, only one in its own project. */
+  projectThreadActions: [
+    'message',
+    'update',
+    'queue_update',
+    'queue_remove',
+    'schedule',
+    'unschedule',
+  ],
+  /** Of werk_mcp, every action but these is refused. */
   mcpActions: ['status', 'sign_in', 'events', 'follow', 'follows', 'unfollow'],
   /**
    * What those actions may put before the user. Looking at a server can turn into a card that trusts a repository's
    * MCP config or re-saves a broken server: both are setup, so they are refused whatever action asked.
    */
   mcpProposals: ['mcp.signIn', 'mcp.follow', 'mcp.unfollow'],
-  /** It has no checkout to move itself to; the host lets it move worktrees only into or out of its own project. */
-  worktreeActions: ['move_to_project'],
+  /** Of werk_worktree, the actions that move the calling thread into a checkout: it has none of its own. */
+  worktreeActions: ['create', 'switch'],
 } as const;
 
 /** The host's own catalog namespaces, which no MCP server of the same name may replace for an Orchestrator. */
@@ -145,27 +148,43 @@ function refusing(
   };
 }
 
-/** Keep the regular thread tool's approval flow, but don't expose arbitrary starts, messages, edits or schedules. */
+/**
+ * The regular thread tool with its approval flow. It reads threads across the workspace as any thread does, and
+ * changes another thread only when that one is in its own project.
+ */
 function orchestratorThreadTool(ctx: AppContext, threadId: string): Tool {
   const host = threadStarterHost(ctx, threadId);
-  const allowed: readonly string[] = ORCHESTRATOR_DENIED.threadActions;
-  const own: readonly string[] = ORCHESTRATOR_DENIED.ownScheduleActions;
+  const tool = threadAppTool(host);
+  const changes: readonly string[] = ORCHESTRATOR_DENIED.projectThreadActions;
+
+  const inProject = (id: string, archivedToo: boolean) => {
+    const live = orchestratorGroup(ctx, threadId);
+    const t = ctx.store.thread(id);
+
+    return Boolean(
+      live &&
+      t &&
+      isProjectMember(ctx, archivedToo ? {...t, archivedAt: undefined} : t, {
+        projectId: live.project.id,
+        groupId: live.group.id,
+        worktreeIds: new Set(live.group.worktreeIds),
+      }),
+    );
+  };
 
   return refusing(
-    threadAppTool(host),
-    'Plan up to five child threads (plan with items), start one (start with title and prompt; include a fresh branch only in Git workspaces), check status (check with a project thread id, or omit for direct children), or message an existing project thread by id. Only direct children can report back automatically. To come back to something later, put a reminder on this conversation: schedule with prompt and schedule, schedules to list them, unschedule with schedule_id; leave thread out.',
+    tool,
+    `${tool.spec.description}\nOn another thread, message, update, queue_update, queue_remove, schedule and unschedule work only when that thread is in this project; on this conversation itself (leave thread out) they work as for any thread.`,
     ({action, thread}) => {
       if (!host.orchestration?.())
         return 'This project orchestrator is no longer active.';
-      if (allowed.includes(action) && (action !== 'message' || thread)) return;
-      // A reminder for itself only: another thread's schedules are that thread's.
-      if (
-        own.includes(action) &&
-        (!thread?.trim() || thread.trim() === threadId)
-      )
-        return;
+      const target = thread?.trim();
+      if (!changes.includes(action) || !target || target === threadId) return;
 
-      return 'Only plan, start, check and message within the project are available, and schedules on this conversation itself (leave thread out).';
+      // An update may be what brings an archived thread of the project back.
+      return inProject(target, action === 'update')
+        ? undefined
+        : `Thread ${target} is not in this project, so a project orchestrator cannot ${action} it. Check the id against the project status, or ask the user to do it.`;
     },
   );
 }
@@ -215,88 +234,75 @@ function orchestratorMcpTool(tool: Tool): Tool {
   );
 }
 
-/** Bringing an existing worktree into the project or letting one go, but no checkout of its own to create or switch. */
+/**
+ * Looking at the workspace's worktrees, and bringing an existing one into the project or letting one go, approved as
+ * any thread's worktree move is. No checkout of its own to create or switch to.
+ */
 function orchestratorWorktreeTool(ctx: AppContext, threadId: string): Tool {
-  const allowed: readonly string[] = ORCHESTRATOR_DENIED.worktreeActions;
+  const denied: readonly string[] = ORCHESTRATOR_DENIED.worktreeActions;
   const {orchestration} = threadStarterHost(ctx, threadId);
   const tool = worktreeAppTool(threadWorktreeHost(ctx, threadId), {
     projects: true,
+    // Read on each call, so a change applies at once.
+    autoApprove: () => ctx.settings.autoWorktrees,
   });
 
-  const {approval} = tool.policy;
-
-  // What it may read follows project membership, so a move widens its own access: the user sees every one on a card,
-  // whatever the thread's policy, a saved "always allow" rule or the setting that lets a thread move itself without
-  // asking.
-  const asking: Tool = {
-    ...tool,
-    policy: {
-      ...tool.policy,
-      ...(approval && {
-        async approval(input, policyCtx) {
-          const gate = await approval(input, policyCtx);
-
-          return (
-            gate && {
-              ...gate,
-              decision: 'ask',
-              needsUser: true,
-              noRemember: true,
-            }
-          );
-        },
-      }),
-    },
-  };
-
   return refusing(
-    asking,
-    "Moves a whole existing worktree into this project or out of it: action move_to_project with worktree (its name, branch or id, as project_brief lists them) and to (a project name or id in this workspace, or 'default' for No project). Only project membership changes: no Git, file or thread moves. The user approves each move on a card. No other action is available here: to start work in a new worktree, start a child thread with werk_threads and a branch.",
+    tool,
+    "Shows the workspace's projects and worktrees, and moves a whole existing worktree into this project or out of it.\n- show: every project and worktree in this workspace, with ids, branches and memberships. Runs right away.\n- move_to_project: with worktree (its name, branch or id, as show lists them) and to (a project name or id in this workspace, or 'default' for No project). One side of the move must be this project. Only project membership changes: no Git, file or thread moves. Shown to the user as a card, unless they chose to allow worktree moves without asking.\ncreate and switch are not available: they move the calling thread into a checkout, and a project orchestrator has none. To start work in a new worktree, start a child thread with werk_threads and a branch.",
     ({action}) => {
       if (!orchestration?.())
         return 'This project orchestrator is no longer active.';
 
-      return allowed.includes(action)
-        ? undefined
-        : 'Only move_to_project is available to a project orchestrator, with worktree and to. It has no checkout of its own: start a child thread with werk_threads and a branch for work in a new worktree.';
+      return denied.includes(action)
+        ? `${action} moves the calling thread into a checkout, and a project orchestrator has none. Use show and move_to_project here; for work in a new worktree, start a child thread with werk_threads and a branch.`
+        : undefined;
     },
   );
 }
 
-/** Applies `ORCHESTRATOR_DENIED` to the tools a normal thread would get. */
-function withoutDenied(
+/** Applies `ORCHESTRATOR_DENIED` to the app's own tools, before anything (the catalog, scripts) is given them. */
+function withoutDeniedApp(
   provider: ToolProvider,
   ctx: AppContext,
   threadId: string,
 ): ToolProvider {
-  const names: readonly string[] = ORCHESTRATOR_DENIED.tools;
-  const namespaces: readonly string[] = ORCHESTRATOR_DENIED.namespaces;
   const setup: readonly string[] = ORCHESTRATOR_DENIED.werk;
-  const display: readonly string[] = ORCHESTRATOR_DENIED.display;
-
-  const without = (tools: Tools, denied: readonly string[]): Tools =>
-    Object.fromEntries(
-      Object.entries(tools).filter(([name]) => !denied.includes(name)),
-    );
 
   return {
     ...provider,
-    omitBuiltins: true,
-    tools: without(provider.tools, names),
-    deferred: (provider.deferred ?? []).flatMap(ns => {
-      if (namespaces.includes(ns.name)) return [];
-      if (ns.name === DISPLAY_NAMESPACE)
-        return [{...ns, tools: without(ns.tools, display)}];
-      if (ns.name !== 'werk') return [ns];
-      const tools = without(ns.tools, setup);
+    deferred: (provider.deferred ?? []).map(ns => {
+      if (ns.name !== 'werk') return ns;
+      const tools = Object.fromEntries(
+        Object.entries(ns.tools).filter(([name]) => !setup.includes(name)),
+      );
 
       tools[APP_TOOLS.thread] = orchestratorThreadTool(ctx, threadId);
       tools[APP_TOOLS.worktree] = orchestratorWorktreeTool(ctx, threadId);
       const mcp = tools[APP_TOOLS.mcp];
       if (mcp) tools[APP_TOOLS.mcp] = orchestratorMcpTool(mcp);
 
-      return [{...ns, tools}];
+      return {...ns, tools};
     }),
+  };
+}
+
+/**
+ * Applies `ORCHESTRATOR_DENIED` to the tools offered by name. Without a folder on this computer the core file and
+ * command tools go too: its sandbox would refuse every one.
+ */
+function withoutDenied(
+  provider: ToolProvider,
+  checkout: boolean,
+): ToolProvider {
+  const names: readonly string[] = ORCHESTRATOR_DENIED.tools;
+
+  return {
+    ...provider,
+    ...(!checkout && {omitBuiltins: true}),
+    tools: Object.fromEntries(
+      Object.entries(provider.tools).filter(([name]) => !names.includes(name)),
+    ),
   };
 }
 
@@ -314,23 +320,19 @@ function withoutHostNamespaces(mcp: ToolProvider): ToolProvider {
   };
 }
 
-/** What only an Orchestrator has: readers that stay inside its project, and the project's status in its context. */
+/** What only an Orchestrator has: saving what the user decides to its project's memory, and the project's status in its context. */
 function orchestratorProject(ctx: AppContext, threadId: string): ToolProvider {
-  return mergeProviders(
-    orchestratorHistoryTools(ctx, threadId),
-    orchestratorFileTools(ctx, threadId),
-    {
-      tools: {},
-      sections: [
-        {
-          slot: 'app',
-          title: 'Project status',
-          own: true,
-          refreshContext: () => projectOrchestratorContext(ctx, threadId),
-        },
-      ],
-    },
-  );
+  return mergeProviders(orchestratorMemoryTools(ctx, threadId), {
+    tools: {},
+    sections: [
+      {
+        slot: 'app',
+        title: 'Project status',
+        own: true,
+        refreshContext: () => projectOrchestratorContext(ctx, threadId),
+      },
+    ],
+  });
 }
 
 /**
@@ -342,7 +344,8 @@ export function sessionTools(ctx: AppContext): ExtraTools {
 
   return async (projectId, threadId, sessionSandbox, opts) => {
     // A project's Orchestrator gets what any thread gets, less ORCHESTRATOR_DENIED: each `!orchestrator` below leaves
-    // out one entry of that list, and nothing but orchestratorProject is offered to it by name.
+    // out one entry of that list or something that writes a checkout, and nothing but orchestratorProject is offered
+    // to it by name.
     const orchestrator = Boolean(store.thread(threadId)?.orchestratorGroupId);
     if (orchestrator) requireProjects(ctx);
 
@@ -417,9 +420,18 @@ export function sessionTools(ctx: AppContext): ExtraTools {
         ? ctx.follows?.forThread(threadId)
         : undefined;
 
-    // run_script is built around fs and sh, which an Orchestrator's sandbox refuses: it calls services through the
-    // tool catalog instead.
-    const scriptMode = settings.featureFlag('scriptMode') && !orchestrator;
+    // Subagents run on the model and effort picked for them, else the thread's, and save their progress with the
+    // thread so they can be resumed.
+    const runtime = ctx.runtime(projectId, threadId);
+    // One sandbox per thread: subagents and pages see the folders the session sees, including after it
+    // moves to a worktree mid-turn.
+    const sandbox = sessionSandbox ?? runtime.sandbox;
+    // An Orchestrator with no folder on this computer (a cloud-only host) has a sandbox that refuses everything.
+    const checkout = !orchestrator || sandbox.mounts.length > 0;
+
+    // run_script is built around fs and sh: without a checkout an Orchestrator calls services through the tool
+    // catalog instead.
+    const scriptMode = settings.featureFlag('scriptMode') && checkout;
 
     const [services, memory] = await Promise.all([
       // A bot's conversation gets only the apps it was given.
@@ -429,8 +441,7 @@ export function sessionTools(ctx: AppContext): ExtraTools {
         follows?.beforeCall ?? ctx.botEvents?.beforeCall(threadId),
         mcpProject,
       ),
-      // Memory and past threads cross projects; an Orchestrator has project-scoped readers (orchestratorProject).
-      memoryOn(store, projectId) && !reviewer && !orchestrator
+      memoryOn(store, projectId) && !reviewer
         ? memoryTools({
             store: ctx.memory,
             threadId,
@@ -457,7 +468,8 @@ export function sessionTools(ctx: AppContext): ExtraTools {
               }
             },
             ...projectMemoryScopes(store, projectId),
-            // Asked on every call: the thread or its worktree can move to another named project.
+            // Asked on every call: the thread or its worktree can move to another named project. An Orchestrator's
+            // is the project it runs.
             group: () =>
               threadMemoryScopes(
                 store,
@@ -473,9 +485,6 @@ export function sessionTools(ctx: AppContext): ExtraTools {
 
     const mcp = orchestrator ? withoutHostNamespaces(services) : services;
 
-    // Subagents run on the model and effort picked for them, else the thread's, and save their progress with the
-    // thread so they can be resumed.
-    const runtime = ctx.runtime(projectId, threadId);
     const custom = resolveSubagentModel(settings, store.thread(threadId));
     const {
       model,
@@ -485,10 +494,6 @@ export function sessionTools(ctx: AppContext): ExtraTools {
       modelHarness,
       contextWindow,
     } = custom ?? runtime;
-
-    // One sandbox per thread: subagents and pages see the folders the session sees, including after it
-    // moves to a worktree mid-turn.
-    const sandbox = sessionSandbox ?? runtime.sandbox;
 
     // When the agent asks for one subagent on another model, effort or context limit, the rest stays the thread's.
     const chooseModel = (request: SubagentModelRequest) => {
@@ -623,7 +628,7 @@ export function sessionTools(ctx: AppContext): ExtraTools {
         : undefined;
 
     // An Orchestrator coordinates through werk_threads wherever it runs.
-    const appProvider =
+    const allAppTools: ToolProvider =
       headless || (!orchestrator && (env.appTools === false || !ctx.mcpService))
         ? {tools: {}}
         : appTools({
@@ -636,7 +641,7 @@ export function sessionTools(ctx: AppContext): ExtraTools {
               }),
             }),
             // An Orchestrator has no setup of its own to change, and no checkout to move: its werk_worktree is the
-            // narrowed one withoutDenied gives it, so the prompt here says nothing about moving this thread.
+            // narrowed one withoutDeniedApp gives it, so the prompt here says nothing about moving this thread.
             ...(!orchestrator && {
               settings: {host: ctx.settingsHost, threadId},
               worktree: threadWorktreeHost(ctx, threadId),
@@ -672,6 +677,11 @@ export function sessionTools(ctx: AppContext): ExtraTools {
             },
           });
 
+    // Narrowed here, not at the end: run_script calls these tools too, and must get the same ones.
+    const appProvider = orchestrator
+      ? withoutDeniedApp(allAppTools, ctx, threadId)
+      : allAppTools;
+
     // The same subagents, skills, services and script mode the CLI gets (see core's harnessTools).
     const harness = await harnessTools({
       subagents: {
@@ -684,7 +694,7 @@ export function sessionTools(ctx: AppContext): ExtraTools {
         chooseModel,
         sandbox,
         // A change rebuilds the session, so it applies from the thread's next message. An Orchestrator's subagents
-        // read connected services; like it, they have no checkout to work in.
+        // read, files and connected services alike: like it, they change no checkout.
         fullAgents:
           !readOnlyHeadless &&
           !orchestrator &&
@@ -791,8 +801,8 @@ export function sessionTools(ctx: AppContext): ExtraTools {
           ctx.telemetry.track('scratchpad_used', {action, source: 'agent'}),
       }),
       displayTools({
-        // A code guide reads the checkout, which an Orchestrator doesn't have.
-        guide: orchestrator
+        // A code guide reads the checkout, which an Orchestrator on a cloud-only host doesn't have.
+        guide: !checkout
           ? {tools: {}}
           : codeGuideTools({
               threadId,
@@ -825,6 +835,8 @@ export function sessionTools(ctx: AppContext): ExtraTools {
           choices: ctx.themeChoices,
           inspect: env.desktop?.inspectPage,
           blobs: ctx.storage.blobs,
+          // A built page is written into the checkout, which an Orchestrator only reads: its pages are html.
+          pagesFolder: !orchestrator,
           deferred: true,
           onShown: kind =>
             ctx.telemetry.track('artifact_shown', {
@@ -896,7 +908,7 @@ export function sessionTools(ctx: AppContext): ExtraTools {
 
     return orchestrator
       ? mergeProviders(
-          withoutDenied(tools, ctx, threadId),
+          withoutDenied(tools, checkout),
           orchestratorProject(ctx, threadId),
         )
       : tools;

@@ -149,7 +149,7 @@ function memoryScope(
 }
 
 /**
- * The threads a review may read, newest first: those the Orchestrator's `project_threads` lists (no archived,
+ * The threads a review may read, newest first: the project's members as `isProjectMember` has them (no archived,
  * private, review, automation, bot or cloud-hidden thread, none of another project), and the project's own
  * Orchestrator conversation.
  */

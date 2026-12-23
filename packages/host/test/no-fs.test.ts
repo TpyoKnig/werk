@@ -60,8 +60,6 @@ const ALLOWED: Record<string, string> = {
   'git/thread-git/local.ts': 'git',
   'triggers/git-commit-watch.ts':
     'git: watches local .git refs for commit triggers',
-  'issues/orchestrator-files.ts':
-    "read-only access to the user's project files and checkout metadata, not host records",
   'worktrees/place-machine.ts': 'worktrees',
   'worktrees/thread-project.ts': 'worktrees',
   'worktrees/worktree-service.ts': 'worktrees',

@@ -4,16 +4,11 @@ import {test} from 'node:test';
 import type {Tool, ToolProvider} from '@n8n-werk/core';
 
 import {ORCHESTRATOR_DENIED, sessionTools} from '../src/composition/tools.ts';
+import {threadMemoryScopes} from '../src/memory/long-term-memory.ts';
 import {offered, orchestratorHost} from './orchestrator-host.ts';
 
-/** What only an Orchestrator is offered: its readers, which stay inside the project. */
-const PROJECT_TOOLS = [
-  'project_files',
-  'project_threads',
-  'read_project_thread',
-  'remember_in_project',
-  'search_workspace_memory',
-];
+/** What only an Orchestrator is offered: saving what the user decides straight to its project's memory. */
+const PROJECT_TOOLS = ['remember_in_project'];
 
 const inCatalog = (p: ToolProvider, namespace: string, tool: string): Tool => {
   const found = p.deferred?.find(ns => ns.name === namespace)?.tools[tool];
@@ -39,14 +34,13 @@ test('an Orchestrator is offered what a normal thread is, less the deny list', a
   const {thread, own} = await both(t);
   const mine = new Set(offered(own));
   const theirs = new Set(offered(thread));
-  const {tools, namespaces, werk, display} = ORCHESTRATOR_DENIED;
-  // The fixture's server named mem stands for the org-memory namespace, which only a Postgres host builds.
+  const {tools, werk} = ORCHESTRATOR_DENIED;
+  // The fixture's server named mem took a host namespace's name: the host's own mem is built on a Postgres host only.
   const denied = [
     ...tools,
-    ...namespaces,
-    ...namespaces.map(ns => `${ns}.query`),
+    'mem',
+    'mem.query',
     ...werk.map(tool => `werk.${tool}`),
-    ...display.map(tool => `display.${tool}`),
   ];
 
   // The fixture offers a normal thread everything on the list that this host can: without them the test says little.
@@ -70,13 +64,27 @@ test('an Orchestrator is offered what a normal thread is, less the deny list', a
   assert.deepEqual(
     [...mine].filter(name => !theirs.has(name)),
     PROJECT_TOOLS,
-    'only the project readers are added',
+    'only its own memory tool is added',
   );
 
   // A tool nobody named here, added to what every thread gets, reaches the Orchestrator.
   assert.ok(mine.has('brand_new_tool'));
-  // Nor any of the core file and command tools, which its sandbox would refuse.
-  assert.equal(own.omitBuiltins, true);
+  // What a thread reads with, it reads with: files and commands, memory, and a code guide of the checkout.
+  for (const name of ['run_script', 'memory', 'display.show_code_guide'])
+    assert.ok(mine.has(name), name);
+});
+
+test('an Orchestrator saves to its own project with the normal memory tool', async t => {
+  const {own, ctx, project, orchestrator} = await both(t);
+  assert.ok(own.tools.memory);
+  // Its named project is its group scope, though it works in no worktree of it.
+  assert.deepEqual(
+    threadMemoryScopes(ctx.store, project.id, orchestrator.id, true).group,
+    {kind: 'group', projectId: project.id, groupId: 'release'},
+  );
+
+  const titles = own.sections?.map(s => s.title) ?? [];
+  assert.ok(titles.includes('Long-term memory'));
 });
 
 test('an Orchestrator researches, shows and writes to services itself', async t => {
@@ -105,9 +113,6 @@ test('an Orchestrator researches, shows and writes to services itself', async t 
   const titles = own.sections?.map(s => s.title) ?? [];
   for (const title of ['Browser', 'Pages', 'Views', 'Project status'])
     assert.ok(titles.includes(title), title);
-  // Nothing in the prompt about what it doesn't have.
-  for (const title of ['Script mode', 'Long-term memory', 'Code guides'])
-    assert.ok(!titles.includes(title), title);
   assert.doesNotMatch(
     own.sections?.find(s => s.title === "n8n Werk's own setup")?.body ?? '',
     /werk_settings|werk_worktree|werk_bots|werk_workspace/,
@@ -117,7 +122,7 @@ test('an Orchestrator researches, shows and writes to services itself', async t 
   const write = inCatalog(own, 'tracker', 'create_issue');
   assert.ok(!write.policy.readOnly);
 
-  // Its subagents read: there is no checkout for them to work in.
+  // Its subagents read, whatever the setting: nothing of its changes a checkout.
   assert.match(
     own.tools.spawn_agent?.spec.description ?? '',
     /read-only subagent/,
@@ -125,7 +130,7 @@ test('an Orchestrator researches, shows and writes to services itself', async t 
 
   assert.equal(own.tools.skill, undefined);
 
-  // A page it writes itself is shown; one built in a folder needs a checkout, and says so.
+  // A page it writes itself is shown; one built in a folder needs a checkout it can write, and says so.
   const page = inCatalog(own, 'display', 'show_page');
 
   const run = async (tool: Tool, raw: unknown) => {
@@ -149,45 +154,59 @@ test('an Orchestrator researches, shows and writes to services itself', async t 
   assert.ok(!built.ok);
   assert.match(built.output, /no project folder.*Use html/);
 
-  // A code guide reads the checkout, so it isn't offered, named in the catalog or described in the prompt; nor is
-  // the board, which reaches threads in any workspace.
-  const shown = own.deferred?.find(ns => ns.name === 'display');
-  assert.deepEqual(Object.keys(shown?.tools ?? {}).sort(), [
-    'show_page',
-    'show_view',
-  ]);
-
+  // The board reaches threads in any workspace, so it is neither offered nor described in the prompt.
   const said = [
     ...(own.deferred ?? []).map(ns => ns.summary),
     ...(own.sections ?? []).map(s => s.body ?? ''),
   ].join('\n');
 
-  assert.doesNotMatch(said, /show_code_guide|werk_board/);
+  assert.doesNotMatch(said, /werk_board/);
 });
 
-test('an Orchestrator keeps to its project, its own reminders and no setup', async t => {
+test("an Orchestrator reads threads anywhere, changes only its project's, and sets nothing up", async t => {
   const {own, orchestrator, normal, ctx, project} = await both(t);
   const threads = inCatalog(own, 'werk', 'werk_threads').spec.parse;
   const item = {title: 'Test', branch: 'test', prompt: 'Do it'};
   assert.ok(threads({action: 'plan', items: [item]}).ok);
   assert.ok(threads({action: 'check'}).ok);
-  assert.ok(threads({action: 'message', thread: normal.id, message: 'Hi'}).ok);
+
+  // `normal` is in the workspace but in no project; `member` is in the Orchestrator's.
+  const member = ctx.store.createThread(
+    project.id,
+    'Member',
+    undefined,
+    undefined,
+    'local',
+    {workspaceGroupId: 'release'},
+  );
 
   const once = {kind: 'once', inMinutes: 30};
   const remind = {action: 'schedule', prompt: 'Check CI', schedule: once};
+  const writes = [
+    {action: 'message', message: 'Hi'},
+    {action: 'update', archived: true},
+    {action: 'queue_update', message_id: 'm1', message: 'Hi'},
+    {action: 'queue_remove', message_id: 'm1'},
+    remind,
+    {action: 'unschedule', schedule_id: 'r1'},
+  ];
+
+  for (const write of writes) {
+    assert.ok(threads({...write, thread: member.id}).ok, write.action);
+    const outside = threads({...write, thread: normal.id});
+    assert.ok(!outside.ok, write.action);
+    assert.match(outside.error, /not in this project/);
+  }
+
+  // On its own conversation they work as for any thread.
   assert.ok(threads(remind).ok);
   assert.ok(threads({...remind, thread: orchestrator.id}).ok);
-  assert.ok(threads({action: 'schedules'}).ok);
   assert.ok(threads({action: 'unschedule', schedule_id: 'r1'}).ok);
-  // Another thread's schedules are not its to set, read or remove.
-  assert.ok(!threads({...remind, thread: normal.id}).ok);
-  assert.ok(!threads({action: 'schedules', thread: normal.id}).ok);
-  assert.ok(
-    !threads({action: 'unschedule', schedule_id: 'r1', thread: normal.id}).ok,
-  );
+  assert.ok(threads({action: 'update', title: 'Release week'}).ok);
 
-  for (const action of ['list', 'update', 'queue_list', 'queue_update'])
-    assert.ok(!threads({action, thread: normal.id, archived: true}).ok, action);
+  // Reading is not walled: any thread in the workspace.
+  for (const action of ['list', 'schedules', 'queue_list', 'check'])
+    assert.ok(threads({action, thread: normal.id}).ok, action);
 
   const mcp = inCatalog(own, 'werk', 'werk_mcp').spec.parse;
   const setup = /Only status, sign_in/;
@@ -273,31 +292,35 @@ test('an Orchestrator keeps to its project, its own reminders and no setup', asy
   assert.ok(signIn.gate.action.proposal.domain === 'mcp');
   assert.equal(signIn.gate.action.proposal.request.type, 'mcp.signIn');
 
-  // Of werk_worktree, only a move between projects: it has no checkout to create or switch to.
-  const worktree = inCatalog(own, 'werk', 'werk_worktree').spec.parse;
-  assert.ok(
-    worktree({action: 'move_to_project', worktree: 'api', to: 'Release'}).ok,
-  );
-
-  // A move widens what it may read, so the user is asked even where threads move themselves without asking.
-  assert.equal(ctx.settings.autoWorktrees, true);
-  const tree = {id: 'api', name: 'api', repos: []};
-  ctx.store.project(project.id)!.worktrees = [tree as never];
+  // Of werk_worktree, looking and a move between projects: it has no checkout to create or switch to.
   const moving = inCatalog(own, 'werk', 'werk_worktree');
-  const asked = await moving.policy.approval!(
-    {action: 'move_to_project', worktree: 'api', to: 'Release'},
-    {} as never,
-  );
+  const worktree = moving.spec.parse;
+  const move = {action: 'move_to_project', worktree: 'api', to: 'Release'};
+  assert.ok(worktree(move).ok);
+  assert.ok(worktree({action: 'show'}).ok);
 
-  assert.equal(asked?.decision, 'ask');
-  assert.equal(asked?.needsUser, true);
-  assert.equal(asked?.noRemember, true);
-
-  for (const action of ['show', 'create', 'switch']) {
+  for (const action of ['create', 'switch']) {
     const refused = worktree({action, branch: 'x', to: 'main'});
     assert.ok(!refused.ok, action);
-    assert.match(refused.error, /Only move_to_project/);
+    assert.match(refused.error, /has none.*start a child thread/);
   }
+
+  const tree = {id: 'api', name: 'api', repos: []};
+  ctx.store.project(project.id)!.worktrees = [tree as never];
+  const shown = await moving.run({action: 'show'}, {} as never);
+  assert.match(shown.output, /Release \(id release\)/);
+  assert.match(shown.output, /- api \(id api, .*\) in No project/);
+
+  // A move is approved as any thread's is: without a card where the user allows worktree moves, else on one that
+  // the thread's policy and saved rules can answer.
+  assert.equal(ctx.settings.autoWorktrees, true);
+  const allowed = await moving.policy.approval!(move, {} as never);
+  assert.equal(allowed?.decision, 'allow');
+  await ctx.settings.update({autoWorktrees: false});
+  const asked = await moving.policy.approval!(move, {} as never);
+  assert.equal(asked?.decision, 'ask');
+  assert.ok(!asked?.needsUser);
+  assert.ok(!asked?.noRemember);
 
   // The host's own namespaces stay the host's: a server named werk or mem is not offered, at the start or live.
   const werk = own.deferred?.filter(ns => ns.name === 'werk') ?? [];

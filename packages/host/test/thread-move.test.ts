@@ -27,8 +27,11 @@ function fixture(projects = true) {
   };
 
   const writes: unknown[] = [];
+  const retargets: string[] = [];
   const host = threadWorktreeHost(
     {
+      // Only an Orchestrator's live sandbox follows a move between projects.
+      threads: {retarget: (id: string) => retargets.push(id)},
       store: {
         thread: () => thread,
         project: () => project,
@@ -49,7 +52,7 @@ function fixture(projects = true) {
     appTools({worktree: host, projects, autoApprove: {worktree: () => auto}})
       .deferred![0]!.tools.werk_worktree!;
 
-  return {project, thread, writes, host, tool};
+  return {project, thread, writes, retargets, host, tool};
 }
 
 const move = {
@@ -148,7 +151,7 @@ test('approval cannot follow a thread to another workspace or overwrite a newer 
 });
 
 test('a project orchestrator moves worktrees only into or out of its own project, and has no checkout to move to', async () => {
-  const {host, thread, project, writes} = fixture();
+  const {host, thread, project, writes, retargets} = fixture();
   thread.worktreeId = null;
   thread.orchestratorGroupId = 'g';
   project.groups.push({id: 'g2', name: 'Other', worktreeIds: []});
@@ -159,6 +162,8 @@ test('a project orchestrator moves worktrees only into or out of its own project
   await host.apply({...into, domain: 'worktree'});
   assert.deepEqual(writes, [['ws', 'g', ['two']], 'broadcast']);
   assert.ok(await host.plan({...move, worktree: 'Search', to: 'Other'}));
+  // No folder of the fixture's is on this computer, so there was nothing to point its sandbox at.
+  assert.deepEqual(retargets, []);
 
   // Between two projects that are not its own.
   await assert.rejects(
@@ -190,5 +195,13 @@ test('a project orchestrator moves worktrees only into or out of its own project
     /cannot move to a checkout/,
   );
 
-  await assert.rejects(host.show(), /cannot move to a checkout/);
+  // It sees every project's worktrees, with nothing said of a checkout of its own.
+  const shown = await host.show();
+  assert.match(
+    shown,
+    /Projects in workspace Product: No project .*Launch \(id g\)/,
+  );
+
+  assert.match(shown, /- Search \(id one, .*\) in Launch/);
+  assert.doesNotMatch(shown, /This thread works in|current/);
 });
