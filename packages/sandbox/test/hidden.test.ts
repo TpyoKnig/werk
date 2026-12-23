@@ -202,3 +202,30 @@ test(
     assert.match(r.output, /^ok$/m);
   },
 );
+
+test(
+  'a read-only sandbox, as the Orchestrator has, keeps hidden paths closed too',
+  macos,
+  async () => {
+    const {data, hidden} = dataFolder();
+    const sandbox = new LocalSandbox({
+      root: data,
+      isolation: 'seatbelt',
+      readOnlyMounts: true,
+      hidden,
+    });
+
+    assert.throws(() => sandbox.resolve('auth.json'), /n8n Werk's own secrets/);
+
+    // Asking to run outside the sandbox changes nothing in a read-only one.
+    for (const unsandboxed of [false, true]) {
+      const r = await sandbox.exec(
+        `cat auth.json database/pg; grep -r sk-secret . ; cat worktrees/repo/feature/README.md`,
+        {unsandboxed},
+      );
+
+      assert.doesNotMatch(r.output, /sk-secret/);
+      assert.match(r.output, /hello/);
+    }
+  },
+);
