@@ -25,7 +25,7 @@ export interface Insets {
   left: number;
 }
 
-export const FIT_PAD = 24;
+const FIT_PAD = 24;
 
 /** `pad` on every side. */
 export function insetsOf(pad = FIT_PAD): Insets {
@@ -91,7 +91,7 @@ export function panBy(v: View, dx: number, dy: number): View {
 }
 
 /** The least zoom a diagram opens at: 12px labels still read at about 7px. Fit may go lower when asked. */
-export const READABLE_K = 0.6;
+const READABLE_K = 0.6;
 /** The most zoom a diagram opens at when it doesn't fit readably. */
 const OPEN_MAX = 1;
 

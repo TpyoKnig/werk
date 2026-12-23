@@ -371,7 +371,7 @@ export function reviewHandlers(
 
       // Keep only real paths, each once; files the model skipped go in a last step so none go missing.
       const left = new Set(paths);
-      const steps: ReviewGuide['steps'] = proposed.steps.flatMap((s, i) => {
+      const steps: ReviewGuide['steps'] = proposed.flatMap((s, i) => {
         const files = s.files.filter(f => left.delete(f.path));
 
         return files.length
@@ -396,8 +396,7 @@ export function reviewHandlers(
           files: [...left].map(path => ({path, note: ''})),
         });
 
-      const guide: ReviewGuide = {fingerprint, steps};
-
+      const guide = {fingerprint, steps};
       await save(threadId, prev => ({...prev, guide}));
 
       return guide;

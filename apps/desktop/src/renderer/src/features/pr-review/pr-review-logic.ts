@@ -353,9 +353,7 @@ export function toPostComments(
 }
 
 /** The guide's files in reading order: the core steps, then the supporting ones, each file once. */
-export function guideFiles(
-  steps: ReviewGuideStep[],
-): {path: string; note: string}[] {
+function guideFiles(steps: ReviewGuideStep[]): {path: string; note: string}[] {
   const seen = new Set<string>();
 
   return [
@@ -415,13 +413,8 @@ export function guideView(
 /** PR Review's tabs. */
 export type PrTab = 'overview' | 'diagram' | 'code-review';
 
-/**
- * A tab by its value: Architecture, the Diagram tab's old name, opens Diagram; one from before the three tabs
- * (Understand) or unknown opens on Overview.
- */
+/** A tab by its value; an unknown one opens on Overview. */
 export function prTab(value: string): PrTab {
-  if (value === 'architecture') return 'diagram';
-
   return value === 'diagram' || value === 'code-review' ? value : 'overview';
 }
 

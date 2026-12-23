@@ -30,20 +30,17 @@ export async function generateReviewGuideSteps(opts: {
   conversation: string;
   diff: string;
   paths: string[];
-}): Promise<{steps: ReviewGuideSteps}> {
+}): Promise<ReviewGuideSteps> {
   const {output} = await review({
     model: opts.model,
     providerOptions: opts.providerOptions,
     system: GUIDE_SYSTEM,
     prompt: `<conversation>\n${opts.conversation}\n</conversation>\n\n<diff>\n${opts.diff}\n</diff>\n\nChanged files:\n${opts.paths.join('\n')}`,
-    output: Output.object({
-      name: 'review_guide',
-      schema: GuideOutput,
-    }),
+    output: Output.object({name: 'review_guide', schema: GuideOutput}),
     abortSignal: AbortSignal.timeout(180_000),
   });
 
-  return {steps: output.steps};
+  return output.steps;
 }
 
 const FindingsOutput = z.object({

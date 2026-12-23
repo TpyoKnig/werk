@@ -204,14 +204,6 @@ export const PrDiagramInput = z.object({
 export type PrDiagramInput = z.input<typeof PrDiagramInput>;
 
 /**
- * True for a diagram this build can draw; false for anything else, such as one an older build saved as files and
- * imports (v1, without `version`).
- */
-export function isDiagramV2(x: unknown): x is PrDiagram {
-  return PrDiagram.safeParse(x).success;
-}
-
-/**
  * A repo-relative path made tidy (leading `./`, `.` and empty segments removed), or `undefined` when it is empty,
  * absolute, has a backslash, a NUL or a `..` segment.
  */

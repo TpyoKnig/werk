@@ -604,12 +604,8 @@ test('Code review’s file notes: writing while the guide is made, why when it f
     kind: 'writing',
   });
 
-  // Made: the notes are on the files, with nothing above them, whatever an older build saved as a summary.
+  // Made: the notes are on the files, with nothing above them.
   assert.equal(guideView({...idle, guide}, false), null);
-  assert.equal(
-    guideView({...idle, guide: {...guide, summary: 'Old.'}}, false),
-    null,
-  );
 
   // A failed guide says why, once nothing is making one; a guide made since wins.
   assert.deepEqual(guideView({...idle, guideError: 'Rate limited.'}, false), {
@@ -629,9 +625,7 @@ test('Code review’s file notes: writing while the guide is made, why when it f
   assert.equal(guideView({...idle, guide, guideError: 'Old.'}, false), null);
 });
 
-test('a tab from before the three tabs opens on Overview, and Architecture opens Diagram', () => {
-  assert.equal(prTab('understand'), 'overview');
-  assert.equal(prTab('architecture'), 'diagram');
+test('a tab opens by its value, and an unknown one on Overview', () => {
   assert.equal(prTab('diagram'), 'diagram');
   assert.equal(prTab('code-review'), 'code-review');
   assert.equal(prTab('overview'), 'overview');

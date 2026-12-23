@@ -37,7 +37,7 @@ export function reviewCheckoutPaths(store: {
 }
 
 /** Where an update fetches the PR's head to: the worktree has `werk-review/pr-N` checked out, so it can't go there. */
-export const reviewRemoteRef = (prNumber: number): string =>
+const reviewRemoteRef = (prNumber: number): string =>
   `refs/remotes/${reviewBranch(prNumber)}`;
 
 const log = logger('pr-review');
@@ -51,7 +51,7 @@ export {isHiddenThread} from './hidden-thread';
  * Fetches into the review's refs. `protocol.file.allow=never` would refuse an origin that's a local path, so instead
  * nothing recurses into submodules (the way a file:// URL would be reached).
  */
-export const REVIEW_FETCH_GIT = [
+const REVIEW_FETCH_GIT = [
   ...REVIEW_SAFE_GIT,
   '-c',
   'fetch.recurseSubmodules=false',

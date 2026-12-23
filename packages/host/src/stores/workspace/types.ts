@@ -110,8 +110,7 @@ export interface ThreadMeta {
    */
   reviewMode?: 'pr' | 'pr-fork' | 'slots';
   /**
-   * Which slot a slot runner fills, and whether its PR is a fork's (so nothing of the PR runs). Threads an older build
-   * saved may name another kind (its video runner's): they run as the diagram runner does, and are removed at startup.
+   * Which slot a slot runner fills, and whether its PR is a fork's (so nothing of the PR runs).
    */
   prSlot?: {kind: 'diagram'; isFork: boolean};
   /**

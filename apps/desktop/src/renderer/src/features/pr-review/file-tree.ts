@@ -14,7 +14,7 @@ export interface TreeFile {
  * A folder in the tree. A chain of folders that each hold only one folder is one node (`packages/cli/src`), so the tree
  * doesn't step through folders with nothing else in them.
  */
-export interface TreeFolder {
+interface TreeFolder {
   kind: 'folder';
   /** The full folder path: what it's known by when folded. */
   path: string;

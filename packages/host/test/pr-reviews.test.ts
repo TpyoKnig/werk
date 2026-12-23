@@ -12,7 +12,7 @@ import path from 'node:path';
 import {after, test} from 'node:test';
 
 import {tools as builtinTools} from '@n8n-werk/core';
-import {isDiagramV2} from '@n8n-werk/protocol/host-api/pr-diagram';
+import {PrDiagram} from '@n8n-werk/protocol/host-api/pr-diagram';
 import type {PrDetails} from '@n8n-werk/protocol/host-api/pr-review';
 import type {DiffScope} from '@n8n-werk/protocol/host-api/types';
 
@@ -499,56 +499,6 @@ test('slot runners are hidden, held to their policy, with no MCP servers, under 
   await assert.rejects(h.prReviews.retrySlot(a.threadId, 'diagram'), /still/);
 });
 
-test('runners an older build started for the e2e video are removed at startup and never resumed', async () => {
-  const h = prHarness();
-  const a = await h.prReviews.open('p1', 1);
-  h.finishSlots();
-  // As an older build left it: a video runner, and its slot in the saved review.
-  h.threads.set('old-video', {
-    id: 'old-video',
-    projectId: 'p1',
-    reviewOf: a.threadId,
-    reviewMode: 'slots',
-    prSlot: {kind: 'video', isFork: false},
-  });
-
-  await updateReview(h.ctx.store.attachmentsDir(a.threadId), p => ({
-    ...p,
-    prSlots: {
-      ...p.prSlots,
-      video: {state: 'working', sha: 'aaa'},
-    } as never,
-  }));
-
-  // The session's runs stop when another is put in front: the old runner goes with them, whatever it did.
-  await h.prReviews.open('p1', 2);
-  assert.equal(h.threads.has('old-video'), false);
-  assert.equal(
-    ((await h.review(a.threadId)).prSlots as Record<string, unknown>).video,
-    undefined,
-  );
-
-  // Resume starts only what this build makes.
-  await h.prReviews.resume(a.threadId);
-  assert.equal(
-    h.started(a.threadId).some(kind => kind === 'video'),
-    false,
-  );
-
-  // A fresh start sweeps one left under a session nobody opens.
-  const fresh = prHarness();
-  fresh.threads.set('left', {
-    id: 'left',
-    projectId: 'p1',
-    reviewOf: 'gone',
-    reviewMode: 'slots',
-    prSlot: {kind: 'video', isFork: true},
-  });
-
-  await fresh.prReviews.list('p1');
-  assert.equal(fresh.threads.has('left'), false);
-});
-
 test('update marks comments from the old head for re-check', async () => {
   const h = prHarness();
   const a = await h.prReviews.open('p1', 1);
@@ -753,7 +703,7 @@ test('report_pr_diagram stores a sanitized diagram at the session head, its sour
 
   const r = await h.review(s.threadId);
   assert.equal(r.prDiagram?.sha, s.pr.headSha);
-  assert.ok(isDiagramV2(r.prDiagram?.diagram));
+  assert.ok(PrDiagram.safeParse(r.prDiagram?.diagram).success);
   assert.deepEqual(
     r.prDiagram.diagram.components.map(c => c.sources.map(x => x.path)),
     [['src/a.ts'], ['src/db.ts']],
@@ -853,7 +803,8 @@ test("the old head's diagram stays until a new one lands", async () => {
 
   const {prDiagram, prSlots} = await h.review(a.threadId);
   assert.equal(prDiagram?.sha, 'bbb');
-  assert.ok(isDiagramV2(prDiagram?.diagram));
+  assert.ok(prDiagram);
+  assert.ok(PrDiagram.safeParse(prDiagram.diagram).success);
   assert.deepEqual(
     prDiagram.diagram.components.map(c => c.id),
     ['x'],

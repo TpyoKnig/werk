@@ -147,8 +147,7 @@ export function DiagramTab({
       );
 
     case 'done': {
-      // Made before diagrams were kept as data (an older page), or in a shape this build can't draw, which reads as no
-      // diagram: drawing it again is the way to see it here.
+      // Saved in a shape this build can't draw, which reads as no diagram: drawing it again is the way to see it here.
       if (!drawn)
         return (
           <Empty>

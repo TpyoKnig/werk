@@ -105,7 +105,7 @@ export interface PrReviewDeps {
   ): Promise<Set<string>>;
 }
 
-export const defaultPrReviewDeps: PrReviewDeps = {
+const defaultPrReviewDeps: PrReviewDeps = {
   roots: async (ctx, projectId) => {
     const p = ctx.store.project(projectId);
     if (!p) throw new Error('Project not found.');
@@ -132,7 +132,7 @@ export interface PrReviewWiring {
   /** The files the PR changed against `base`, as the diff calls name them. */
   changedPaths(threadId: string, base: string): Promise<string[]>;
   diffs: Diffs;
-  /** Makes the guide (summary and steps) and saves it in the thread's review. */
+  /** Makes the guide (its steps) and saves it in the thread's review. */
   generateGuide(
     threadId: string,
     paths: string[],
@@ -190,7 +190,7 @@ const slotFinished = (slot: PrSlot | undefined) =>
   !!slot && slot.state !== 'working';
 
 /** The diff scope of a PR review: the PR's base as GitHub names it, never the repository's default branch. */
-export const prScope = (pr: Pick<PrDetails, 'baseRefName'>): DiffScope => ({
+const prScope = (pr: Pick<PrDetails, 'baseRefName'>): DiffScope => ({
   stage: 'branch',
   base: `origin/${pr.baseRefName}`,
 });
@@ -319,12 +319,6 @@ export class PrReviews {
   private async sweepNow(): Promise<void> {
     const {store} = this.ctx;
     const sessions = () => store.threads.filter(t => t.prReview && !t.reviewOf);
-
-    // Runners an older build started for a slot there is no more (the e2e video): never started again, so they go.
-    for (const t of store.threads.filter(
-      t => t.reviewMode === 'slots' && t.prSlot && t.prSlot.kind !== 'diagram',
-    ))
-      await this.dropRunner(t.id);
 
     for (const t of sessions()) {
       const s = await readSession(this.dir(t.id));
@@ -1015,7 +1009,7 @@ export class PrReviews {
     if (changed) this.ctx.events.push('reviewChanged', {threadId, review});
   }
 
-  /** The session's slot runner threads: its diagram's, and any an older build started for another slot. */
+  /** The session's slot runner threads: its diagram's. */
   private slotRunners(threadId: string) {
     return this.ctx.store.threads.filter(
       t => t.reviewOf === threadId && t.reviewMode === 'slots',
@@ -1026,7 +1020,7 @@ export class PrReviews {
     return this.slotRunners(threadId).some(t => this.ctx.threads.running(t.id));
   }
 
-  /** Stops a slot runner if it runs, and deletes its thread (and the pages it made). */
+  /** Stops a slot runner if it runs, and deletes its thread. */
   private async dropRunner(runnerId: string): Promise<void> {
     if (this.ctx.threads.running(runnerId))
       this.ctx.threads.liveSession(runnerId)?.cancel();
@@ -1278,7 +1272,7 @@ export class PrReviews {
 
   /**
    * Stops what the session has running: its agent review, and its slot runs, whose threads go (a finished one's
-   * result, and the pages it made, stay).
+   * result stays).
    */
   private async cancelRuns(threadId: string): Promise<void> {
     await this.ctx.agentReviews
@@ -1288,10 +1282,7 @@ export class PrReviews {
     const review = await readReview(this.dir(threadId));
 
     for (const t of this.slotRunners(threadId)) {
-      // One an older build started for a slot there is no more (the video) goes whatever it did.
-      const legacy = t.prSlot?.kind !== 'diagram';
       if (
-        legacy ||
         this.ctx.threads.running(t.id) ||
         !slotFinished(review.prSlots?.diagram)
       )
@@ -1469,8 +1460,6 @@ export class PrReviews {
     const meta = this.ctx.store.thread(threadId);
     if (meta?.reviewMode !== 'slots' || !meta.reviewOf || !meta.prSlot) return;
     if (event.status === 'cancelled' || event.status === 'interrupted') return;
-    // A runner an older build started for another slot (the video) has nothing to end.
-    if (meta.prSlot.kind !== 'diagram') return;
     const sessionId = meta.reviewOf;
     // Asked right before the write: Done may be closing it (see `accepting`).
     if (!this.live(sessionId)) return;

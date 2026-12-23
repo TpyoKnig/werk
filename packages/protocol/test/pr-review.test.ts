@@ -57,32 +57,16 @@ test('PostPrReviewInput takes a multi-line comment on the head it was written fo
   assert.ok(r.success);
 });
 
-test("a review saved with the e2e video's slot still parses, without it", () => {
-  const saved = {
+test('a review saved with keys this build does not know still parses, without them', () => {
+  const parsed = ReviewState.parse({
     ...EMPTY_REVIEW,
     prSlots: {
-      diagram: {state: 'done', sha: 'h1'},
-      video: {
-        state: 'done',
-        sha: 'h1',
-        page: '.n8n-werk/pages/r1/proof',
-        preview: {threadId: 'r1', callId: 'c1', file: 'index.html'},
-      },
-      visual: true,
-      hasVideo: false,
+      diagram: {state: 'done', sha: 'h1', page: 'x'},
+      other: {state: 'done', sha: 'h1'},
     },
-  };
-
-  const parsed = ReviewState.parse(saved);
-  assert.deepEqual(parsed.prSlots, {diagram: {state: 'done', sha: 'h1'}});
-
-  // A diagram slot an older build gave a page keeps only what the diagram uses.
-  const diagram = ReviewState.parse({
-    ...EMPTY_REVIEW,
-    prSlots: {diagram: {state: 'done', sha: 'h1', page: 'x'}},
   });
 
-  assert.deepEqual(diagram.prSlots, {diagram: {state: 'done', sha: 'h1'}});
+  assert.deepEqual(parsed.prSlots, {diagram: {state: 'done', sha: 'h1'}});
 });
 
 test('retry options take guidelines up to 4,000 characters a field, and nothing else', () => {

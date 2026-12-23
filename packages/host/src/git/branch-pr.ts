@@ -1051,10 +1051,7 @@ export const PR_FILES_OUTPUT_MAX = 2 * PR_PATCHES_TOTAL_MAX;
  * The files of a PR whose output ran past {@link PR_FILES_OUTPUT_MAX}: `cut` is what was read of it, and `all` every
  * file without its patch. The ones read keep their patches, when both were read at the same head.
  */
-export function mergeCutPatches(
-  cut: PrPatchFiles,
-  all: PrPatchFiles,
-): PrPatchFiles {
+function mergeCutPatches(cut: PrPatchFiles, all: PrPatchFiles): PrPatchFiles {
   if (!cut.headSha || cut.headSha !== all.headSha) return all;
   const patches = new Map(
     cut.files.flatMap(f => (f.patch ? [[f.filename, f.patch] as const] : [])),

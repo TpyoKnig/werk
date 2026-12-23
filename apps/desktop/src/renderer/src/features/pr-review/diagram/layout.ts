@@ -591,7 +591,7 @@ interface Topology {
 }
 
 /** How a drawn path travels: see `planLinks`. */
-export type Route = 'straight' | 'vertical' | 'side' | 'over' | 'around';
+type Route = 'straight' | 'vertical' | 'side' | 'over' | 'around';
 
 type Side = 'top' | 'bottom';
 

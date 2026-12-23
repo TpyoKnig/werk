@@ -187,8 +187,6 @@ async function openStore() {
 for (const [name, prSlot] of [
   ["a fork's diagram runner", {kind: 'diagram', isFork: true}],
   ["a same-repo PR's diagram runner", {kind: 'diagram', isFork: false}],
-  // One an older build saved for the e2e video, and its network, are held as the diagram's.
-  ['a video runner an older build saved', {kind: 'video', isFork: false}],
 ] as const) {
   test(`${name} reads and reports, with no command, write, page, agent, browser or MCP tool, and no network`, async () => {
     const {model, events} = await assembled(
@@ -342,15 +340,6 @@ test('the sandbox of a fork reviewer and of a diagram runner has no network, wha
   assert.equal(prRunNetworkOf(store, run({reviewMode: 'slots'})), 'off');
   // A reviewer of the session that lost its mode is taken for a fork's.
   assert.equal(prRunNetworkOf(store, run({})), 'off');
-  // A runner an older build saved for the video gets none either.
-  assert.equal(
-    prRunNetworkOf(
-      store,
-      run({reviewMode: 'slots', prSlot: {kind: 'video', isFork: true}}),
-    ),
-    'off',
-  );
-
   assert.equal(prRunNetworkOf(store, run({reviewMode: 'pr'})), undefined);
   assert.equal(prRunNetworkOf(store, session.id), undefined);
 });

@@ -10,7 +10,7 @@ export const ROW_H = 56;
 /** The lifeline headers' band at the top. */
 export const HEADER_H = 64;
 /** Room below the last row. */
-export const FOOT_H = 24;
+const FOOT_H = 24;
 /** Space a row keeps above its label and below its note. */
 const ROW_PAD = 6;
 
@@ -33,7 +33,7 @@ const HEADER_GAP = 8;
 
 export type StepKind = 'call' | 'return' | 'async';
 
-export interface SequenceLifeline {
+interface SequenceLifeline {
   id: string;
   /** The lifeline's x, the middle of its lane. */
   x: number;
@@ -62,7 +62,7 @@ export interface SequenceRow {
 }
 
 /** A call coming back that the flow left out: drawn muted, unlabelled and unnumbered, and not a step. */
-export interface ImpliedReturn {
+interface ImpliedReturn {
   /** The callee and the caller it returns to. */
   from: string;
   to: string;

@@ -96,7 +96,7 @@ const within = (path: string, folder: string) =>
   path === folder || path.startsWith(folder + sep);
 
 /** Whether `cwd` is in a PR review checkout. */
-export function inReviewCheckout(cwd: string): boolean {
+function inReviewCheckout(cwd: string): boolean {
   const asGiven = resolve(cwd);
   const real = realOf(asGiven);
 

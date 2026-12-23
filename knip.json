@@ -19,7 +19,6 @@
       "ignoreDependencies": [
         "@posthog/cli",
         "@vscode/ripgrep",
-        "elkjs",
         "mermaid",
         "playwright-core",
         "sharp"

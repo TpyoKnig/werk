@@ -38,7 +38,7 @@ export function shownHighlight<T extends Lit>({
 }
 
 /** The zoom from which every link label shows: they're readable from about here on. */
-export const LABEL_ZOOM = 0.9;
+const LABEL_ZOOM = 0.9;
 
 /**
  * Whether a link's label shows: when the link is under the pointer or next to the hovered component, when it's on the
@@ -272,7 +272,7 @@ export function linkDash(l: {async?: boolean}): string | undefined {
 /** The widest a link label wraps to when it has room; a narrower gap wraps it tighter. */
 export const LINK_LABEL_MAX = 220;
 /** Most lines a link label (each member's, for a bundle) wraps to; it widens past its room rather than take more. */
-export const LABEL_LINES = 3;
+const LABEL_LINES = 3;
 /** A link label's line height and its padding: one line is 18px tall. */
 export const LABEL_LINE_H = 13;
 const LABEL_PAD_Y = 5;

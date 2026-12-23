@@ -362,7 +362,7 @@ export function useExport(
 }
 
 /** The fit insets for `frame`: clear of the toolbar along the top and the overlays along the bottom. */
-export function clearOf(
+function clearOf(
   frame: Element,
   toolbar: Element | null,
   bottom: Element | null,

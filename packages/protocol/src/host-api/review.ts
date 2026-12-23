@@ -89,10 +89,6 @@ export const ReviewGuide = z.object({
   /** Of the diffs the guide was made from; another means the files changed since. */
   fingerprint: z.string().max(200),
   steps: z.array(ReviewGuideStep).max(100),
-  /**
-   * @deprecated No longer written or shown: kept so guides an older build saved with a summary still parse.
-   */
-  summary: z.string().max(4000).optional(),
 });
 export type ReviewGuide = z.infer<typeof ReviewGuide>;
 
@@ -211,10 +207,7 @@ export const PrSlot = z.object({
 });
 export type PrSlot = z.infer<typeof PrSlot>;
 
-/**
- * The generated results of a PR review: the diagram. Reviews an older build saved may also hold an e2e video's slot,
- * its page, and whether the PR was visual or had a video: parsing drops them, so those reviews still load.
- */
+/** The generated results of a PR review: the diagram. Unknown keys are dropped when parsing. */
 export const PrSlots = z.object({
   diagram: PrSlot.optional(),
 });
@@ -237,8 +230,8 @@ export const ReviewState = z.object({
   /** PR Review mode's generated results; absent outside it. */
   prSlots: PrSlots.optional(),
   /**
-   * The PR's diagram, with the head SHA it was made for; absent until the diagram run reports. One an older build saved
-   * in a shape this one can't draw (v1: files and imports) reads as absent, so the Diagram tab offers Retry.
+   * The PR's diagram, with the head SHA it was made for; absent until the diagram run reports. One saved in a shape
+   * this build can't draw reads as absent, so the Diagram tab offers Retry.
    */
   prDiagram: z
     .object({

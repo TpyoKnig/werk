@@ -193,7 +193,7 @@ export const slotPolicyOf = (
 
 /**
  * What a slot runner's session gets: the diagram runner reads and searches, and nothing else, for a fork's PR or not,
- * with nobody to approve anything. A runner an older build started for another slot (the video) gets the same.
+ * with nobody to approve anything.
  */
 export function slotRunnerSession() {
   return {

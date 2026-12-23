@@ -3,8 +3,8 @@ import {test} from 'node:test';
 
 import {
   DIAGRAM_LIMITS,
+  PrDiagram,
   PrDiagramInput,
-  isDiagramV2,
   lintDiagram,
   sanitizeDiagram,
 } from '../src/host-api/pr-diagram.ts';
@@ -174,7 +174,7 @@ test('a bad line range is mended, not refused: stored lines are positive and end
     {path: 'fine.ts', line: 2, endLine: 2},
   ]);
 
-  assert.equal(isDiagramV2(diagram), true);
+  assert.equal(PrDiagram.safeParse(diagram).success, true);
   assert.equal(
     dropped.filter(r => /zero\.ts|negative\.ts/.test(r) && /line/.test(r))
       .length,
@@ -286,18 +286,8 @@ test('everything is capped', () => {
   assert.equal(diagram.version, 2);
 });
 
-test('a v1 diagram is not v2', () => {
-  assert.equal(
-    isDiagramV2({kind: 'architecture', nodes: [], edges: []}),
-    false,
-  );
-
-  const {diagram} = sanitizeDiagram({components: []}, []);
-  assert.equal(isDiagramV2(diagram), true);
-});
-
-test('an old review with a v1 prDiagram still parses, with the diagram absent', () => {
-  const v1 = {
+test('a review with a diagram in a shape this build cannot draw still parses, with the diagram absent', () => {
+  const unknown = {
     kind: 'architecture',
     groups: [],
     nodes: [{id: 'a', label: 'A', type: 'module', change: 'changed'}],
@@ -306,7 +296,7 @@ test('an old review with a v1 prDiagram still parses, with the diagram absent', 
 
   const r = ReviewState.safeParse({
     ...EMPTY_REVIEW,
-    prDiagram: {sha: 'abc', diagram: v1},
+    prDiagram: {sha: 'abc', diagram: unknown},
   });
 
   assert.equal(r.success, true);
@@ -346,7 +336,7 @@ test('an async link keeps its flag; a sync one stores none', () => {
 
   assert.equal(diagram.links[0]?.async, true);
   assert.equal('async' in diagram.links[1]!, false);
-  assert.equal(isDiagramV2(diagram), true);
+  assert.equal(PrDiagram.safeParse(diagram).success, true);
 });
 
 test('flow steps carry kind and label: call is implied, return needs a reverse link', () => {
@@ -418,7 +408,7 @@ test('flow steps carry kind and label: call is implied, return needs a reverse l
   assert.equal('kind' in steps[3]!, false);
   assert.equal('label' in steps[3]!, false);
   assert.equal(dropped.filter(d => /return/.test(d)).length, 2);
-  assert.equal(isDiagramV2(diagram), true);
+  assert.equal(PrDiagram.safeParse(diagram).success, true);
 });
 
 test('a return step with no link back is dropped with a reason', () => {

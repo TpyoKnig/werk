@@ -11,7 +11,7 @@ import {
   tools,
   type Tools,
 } from '@n8n-werk/core';
-import {isDiagramV2} from '@n8n-werk/protocol/host-api/pr-diagram';
+import {PrDiagram} from '@n8n-werk/protocol/host-api/pr-diagram';
 import type {ReviewState} from '@n8n-werk/protocol/host-api/review';
 
 import type {AppContext} from '../src/app-context.ts';
@@ -182,14 +182,13 @@ test('the diagram runner can read and report, nothing else', () => {
   assert.equal(s.policy, 'read-only');
   assert.equal(s.askApproval, refuse);
   assert.equal(s.memory, false);
-  assert.doesNotMatch(JSON.stringify(s.role), /run_command|show_page|video/);
+  assert.doesNotMatch(JSON.stringify(s.role), /run_command|show_page/);
   assert.match(JSON.stringify(s.role), /report_pr_diagram/);
 
-  // Any slot runner, of a fork or not, and one an older build saved for the video, is held the same way.
+  // Any slot runner, of a fork or not, is held the same way.
   for (const prSlot of [
     {kind: 'diagram', isFork: true},
     {kind: 'diagram', isFork: false},
-    {kind: 'video', isFork: false},
     undefined,
   ]) {
     const held = reviewSessionFor({reviewMode: 'slots', prSlot} as never);
@@ -213,15 +212,6 @@ test('slot runners keep their policy; other threads have none pinned', () => {
   );
 
   assert.equal(slotPolicyOf({reviewMode: 'slots'}), 'read-only');
-  // A runner an older build saved for the video only reads too.
-  assert.equal(
-    slotPolicyOf({
-      reviewMode: 'slots',
-      prSlot: {kind: 'video', isFork: true},
-    } as never),
-    'read-only',
-  );
-
   assert.equal(slotPolicyOf({reviewMode: 'pr'}), undefined);
   assert.equal(slotPolicyOf({}), undefined);
 });
@@ -539,7 +529,7 @@ test('report_pr_diagram stores a sanitized diagram at the session head, and says
   const review = await readReview(dir('session'));
   assert.equal(review.prDiagram?.sha, 'def456');
   const diagram = review.prDiagram!.diagram;
-  assert.ok(isDiagramV2(diagram));
+  assert.ok(PrDiagram.safeParse(diagram).success);
   assert.deepEqual(
     diagram.components.map(c => [c.id, c.sources.map(x => x.path)]),
     [
@@ -656,7 +646,8 @@ test('report_pr_diagram keeps the diagram when the head check fails, dropping on
   assert.equal(result.ok, true, result.output);
   assert.match(result.output, /src\/routes\.ts.*couldn't be checked/);
   const {prDiagram} = await readReview(dir('session'));
-  assert.ok(isDiagramV2(prDiagram?.diagram));
+  assert.ok(prDiagram);
+  assert.ok(PrDiagram.safeParse(prDiagram.diagram).success);
   assert.deepEqual(
     prDiagram.diagram.components.map(c => c.sources.map(x => x.path)),
     [['src/a.ts'], [], []],
@@ -679,7 +670,8 @@ test('report_pr_diagram called again replaces the diagram', async () => {
   });
 
   const {prDiagram} = await readReview(dir('session'));
-  assert.ok(isDiagramV2(prDiagram?.diagram));
+  assert.ok(prDiagram);
+  assert.ok(PrDiagram.safeParse(prDiagram.diagram).success);
   assert.deepEqual(
     prDiagram.diagram.components.map(c => c.id),
     ['x'],
@@ -704,15 +696,11 @@ test('report_pr_diagram is only for a slot runner, and fails once the session is
   assert.equal((await readReview(dir('session'))).prDiagram, undefined);
 });
 
-test('report_pr_slot only ever marks the diagram failed, whatever else an older prompt asks for', async () => {
+test('report_pr_slot marks the diagram failed, with why', async () => {
   const {provider, dir} = diagramRunner();
 
   const reported = await runTool(provider as never, REPORT_PR_SLOT, {
-    slot: 'video',
-    state: 'not-needed',
     reason: 'Because.',
-    visual: false,
-    hasVideo: true,
   });
 
   assert.equal(reported.ok, true, reported.output);

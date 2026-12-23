@@ -35,8 +35,8 @@ beforeEach(() => {
   writeFileSync(join(root, 'README.md'), '# app\n');
 });
 
-/** The handlers over one local folder, "app", open in thread t1 (with `meta`, as its thread's). */
-function setup(meta: Record<string, unknown> = {}) {
+/** The handlers over one local folder, "app", open in thread t1. */
+function setup() {
   const userEdits = new UserEdits();
   const revealed: string[] = [];
   const browserOpened: string[] = [];
@@ -47,7 +47,7 @@ function setup(meta: Record<string, unknown> = {}) {
     project: () => ({id: 'p1'}),
     placement: () => 'local',
     mounts: () => [{name: 'app', path: root}],
-    thread: () => ({placement: 'local', ...meta}),
+    thread: () => ({placement: 'local'}),
     attachmentsDir: (threadId: string) => join(threadsDir, threadId),
   };
 
@@ -335,7 +335,7 @@ test('openPage opens a content-addressed show_page page as a standalone copy, no
     '<!doctype html><title>Diagram</title><p>boxes</p>',
   );
 
-  // What a PR review's diagram slot has: only manifest.json in its previews folder.
+  // A content-addressed preview keeps only manifest.json in its folder.
   await deduplicatePreviewDir(previewDir, dir);
 
   await handlers.openPage('t1', 'call_d', 'index.html', 'browser');
