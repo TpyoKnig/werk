@@ -494,6 +494,27 @@ describe('notion todo sync', () => {
     assert.equal(res.error, 'rate limited');
   });
 
+  it('reports a failed fallback lookup as an error when the other found no user', async () => {
+    const bot = () => json({user: {id: 'bot-id', type: 'bot'}});
+    const fail = () => ({ok: false, text: '', error: 'rate limited'});
+
+    for (const [self, users] of [
+      [bot, fail],
+      [fail, bot],
+    ]) {
+      const {mcp} = fakeMcp({
+        ...workspace,
+        'notion-get-self': self,
+        'notion-get-users': users,
+      });
+
+      const res = await TODO_ADAPTERS.notion.sync(mcp, config);
+
+      assert.equal(res.connectionState, 'error');
+      assert.equal(res.error, 'rate limited');
+    }
+  });
+
   it('reports a failed database fetch as an error, or needs-auth', async () => {
     for (const [reply, state] of [
       [{ok: false, text: '', error: 'rate limited'}, 'error'],

@@ -596,7 +596,6 @@ async function notionSelfId(
   ];
 
   let failure: AdapterSyncResult | null = null;
-  let answered = false;
 
   for (const [tool, args] of lookups) {
     if (!tool) continue;
@@ -608,7 +607,6 @@ async function notionSelfId(
       continue;
     }
 
-    answered = true;
     const parsed = asRecord(parseJsonLoose(res.text, res.structuredContent));
     const list = extractArray(parsed, ['results', 'users']);
     // A list is only the user when it holds one person; a workspace listing isn't.
@@ -619,7 +617,8 @@ async function notionSelfId(
     if (id && asString(user?.type) !== 'bot') return {id};
   }
 
-  return answered || !failure ? {id: null} : failure;
+  // Any failed lookup could have named the user, so it must not read as "no user".
+  return failure ?? {id: null};
 }
 
 /** Property name → type from every schema in a notion-fetch result, JSON or Notion-flavoured text. */
