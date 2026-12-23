@@ -179,6 +179,8 @@ interface ThreadsResponse {
             id: string;
             isResolved: boolean;
             path: string | null;
+            line?: number | null;
+            startLine?: number | null;
             comments?: {nodes?: CommentNode[]};
           }[];
         };
@@ -199,6 +201,7 @@ export function parseReviewThreads(json: string): PrThread[] {
         id: n.id,
         resolved: n.isResolved,
         path: n.path,
+        line: n.startLine ?? n.line ?? null,
         comments: (n.comments?.nodes ?? []).map(c => ({
           id: c.databaseId,
           author: c.author?.login ?? null,

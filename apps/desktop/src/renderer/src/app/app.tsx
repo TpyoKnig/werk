@@ -1295,6 +1295,7 @@ export function App() {
   }, [threadId]);
 
   const openFileTab = fileTabs.open;
+  const revealFileLine = fileTabs.revealLine;
   const openCommandTab = commandTabs.open;
   const revealPath = tabs.revealPath;
   const openInSplit = panes.openInSplit;
@@ -1465,8 +1466,9 @@ export function App() {
       // A project file opens shown in the file tree; a cloud thread has no tree, so its tab names the path as given. A
       // folder's tab says it's a folder and where its files are, and the right panel opens on the tree with it open.
       openFile: threadId
-        ? (path, split) => {
+        ? (path, split, line) => {
             const show = (id: string) => {
+              if (line) revealFileLine(id, line);
               if (split) openInSplit(id, split);
               else setActiveTabId(id);
             };
@@ -1523,6 +1525,7 @@ export function App() {
       commentsRevision,
       openArtifactTab,
       openFileTab,
+      revealFileLine,
       openCommandTab,
       openProjectFile,
       openInSplit,

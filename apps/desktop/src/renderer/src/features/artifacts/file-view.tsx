@@ -100,6 +100,8 @@ function blankFile(path: string): FileArtifact {
  */
 export function FileView({
   tab,
+  jump,
+  clearJump,
   at,
   version,
   scope,
@@ -115,6 +117,8 @@ export function FileView({
   onShowFolder,
 }: {
   tab: FileTab;
+  jump: {line: number} | null;
+  clearJump: () => void;
   /** The thread, or the checkout with no thread yet, whose folders a diff tab's file is in. */
   at: Checkout | null;
   /** Bumps when the app changed git's index or HEAD, so the tab reads its file or diff again. */
@@ -332,6 +336,18 @@ export function FileView({
       synced.current = {load, version, pulse, loaded: true, wasActive: true};
     });
   }, [active, load, version, pulse]);
+
+  const [lastJump, setLastJump] = useState<typeof jump>(null);
+
+  if (active && jump && jump !== lastJump) {
+    setLastJump(jump);
+    setView('source');
+    setFlash([{start: jump.line, end: jump.line}]);
+  }
+
+  useEffect(() => {
+    if (active && jump) clearJump();
+  }, [active, jump, clearJump]);
 
   // Unless something in the tab has it already (a new file's editor).
   useEffect(() => {

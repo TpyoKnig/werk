@@ -179,6 +179,8 @@ test('parseReviewThreads reads the reviewThreads GraphQL response into PrThread[
                   id: 'RT_1',
                   isResolved: false,
                   path: 'src/app.ts',
+                  line: 81,
+                  startLine: null,
                   comments: {
                     nodes: [
                       {
@@ -205,11 +207,36 @@ test('parseReviewThreads reads the reviewThreads GraphQL response into PrThread[
 
   assert.equal(threads.length, 1);
   assert.equal(threads[0]?.resolved, false);
+  assert.equal(threads[0]?.line, 81);
   assert.equal(threads[0]?.comments[0]?.id, 100);
   assert.equal(threads[0]?.comments[0]?.author, 'octocat');
   assert.equal(
     threads[0]?.comments[0]?.authorAvatarUrl,
     'https://avatars.githubusercontent.com/u/1',
+  );
+});
+
+test('parseReviewThreads targets the start of a range and leaves unanchored threads alone', () => {
+  const nodes = [
+    {id: 'range', isResolved: false, path: 'app.ts', startLine: 42, line: 48},
+    {
+      id: 'file',
+      isResolved: false,
+      path: 'app.ts',
+      startLine: null,
+      line: null,
+    },
+  ];
+
+  const threads = parseReviewThreads(
+    JSON.stringify({
+      data: {repository: {pullRequest: {reviewThreads: {nodes}}}},
+    }),
+  );
+
+  assert.deepEqual(
+    threads.map(t => t.line),
+    [42, null],
   );
 });
 
