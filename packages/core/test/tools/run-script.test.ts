@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
-import {mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
 import {test} from 'node:test';
 
@@ -1227,6 +1233,156 @@ test('run_script aborts in-flight sh() calls and stops streaming onOutput after 
     assert.equal(jobs.running().length, 0);
   } finally {
     jobs.stopAll();
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+/** A session that asks about every command, running one run_script call whose events the test reads. */
+function approvalSession(
+  sandbox: LocalSandbox,
+  script: {title: string; code: string; timeout_ms?: number},
+  onEvent: (ev: CoreEvent, session: Session) => void,
+  approvalTimeout?: number,
+) {
+  let step = 0;
+  const model = new MockLanguageModelV4({
+    doStream: async () =>
+      step++ === 0 ? callsStep(['run_script', script, 'c1']) : textStep('done'),
+  });
+
+  const session: Session = new Session({
+    model,
+    sandbox,
+    policy: 'ask',
+    watchWorkspace: false,
+    ...(approvalTimeout !== undefined && {
+      approvalTimeout: () => approvalTimeout,
+    }),
+    loadTools: async () => ({tools: {run_script: runScriptTool()}}),
+    onEvent: ev => onEvent(ev, session),
+  });
+
+  return session;
+}
+
+test('run_script does not count the wait for approval against its timeout', async () => {
+  const {dir, sandbox} = tempSandbox();
+  let finished: Extract<CoreEvent, {type: 'tool.finished'}> | undefined;
+  let asked = 0;
+
+  const session = approvalSession(
+    sandbox,
+    {
+      title: 'push',
+      timeout_ms: 1000,
+      code: `const r = await sh('echo pushed > pushed.txt && cat pushed.txt'); return r.output.trim();`,
+    },
+    (ev, s) => {
+      if (ev.type === 'approval.request') {
+        asked++;
+        // The user answers after longer than the script's whole timeout.
+        setTimeout(
+          () =>
+            void s.handle({
+              type: 'approval.respond',
+              requestId: ev.requestId,
+              decision: 'approve',
+            }),
+          1500,
+        );
+      } else if (ev.type === 'tool.finished' && ev.callId === 'c1') {
+        finished = ev;
+      }
+    },
+  );
+
+  try {
+    await session.run('Push it');
+    assert.equal(asked, 1);
+    assert.equal(finished?.ok, true, finished?.output);
+    const parsed = JSON.parse(finished?.output ?? '{}') as {
+      result?: unknown;
+      timedOut?: boolean;
+    };
+
+    assert.equal(parsed.timedOut, undefined);
+    assert.equal(parsed.result, 'pushed');
+    assert.deepEqual(
+      finished?.scriptSteps?.map(s => s.status),
+      ['ok'],
+    );
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('run_script says an approval nobody answered was skipped, not denied', async () => {
+  const {dir, sandbox} = tempSandbox();
+  let finished: Extract<CoreEvent, {type: 'tool.finished'}> | undefined;
+
+  const session = approvalSession(
+    sandbox,
+    {title: 'push', code: `await sh('echo pushed > pushed.txt');`},
+    ev => {
+      if (ev.type === 'tool.finished' && ev.callId === 'c1') finished = ev;
+    },
+    50,
+  );
+
+  try {
+    await session.run('Push it');
+    assert.equal(finished?.ok, false);
+    assert.match(finished?.output ?? '', /Nobody answered/);
+    assert.deepEqual(
+      finished?.scriptSteps?.map(s => s.status),
+      ['unanswered'],
+    );
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('run_script withdraws an open approval card when the script ends, so a late Allow runs nothing', async () => {
+  const {dir, sandbox} = tempSandbox();
+  const events: CoreEvent[] = [];
+
+  const session = approvalSession(
+    sandbox,
+    {
+      title: 'push',
+      code: `
+        const push = sh('echo pushed > pushed.txt');
+        await new Promise((_, reject) => setTimeout(() => reject(new Error('boom')), 100));
+        await push;
+      `,
+    },
+    ev => events.push(ev),
+  );
+
+  try {
+    await session.run('Push it');
+    const request = events.find(e => e.type === 'approval.request');
+    assert.ok(request?.type === 'approval.request');
+    const resolvedAt = events.findIndex(
+      e => e.type === 'approval.resolved' && e.requestId === request.requestId,
+    );
+
+    const finishedAt = events.findIndex(
+      e => e.type === 'tool.finished' && e.callId === 'c1',
+    );
+
+    assert.ok(resolvedAt !== -1, 'the card was closed');
+    assert.ok(resolvedAt < finishedAt, 'the card closed when the script ended');
+
+    await session.handle({
+      type: 'approval.respond',
+      requestId: request.requestId,
+      decision: 'approve',
+    });
+
+    await new Promise(resolve => setTimeout(resolve, 200));
+    assert.equal(existsSync(path.join(dir, 'pushed.txt')), false);
+  } finally {
     rmSync(dir, {recursive: true, force: true});
   }
 });
