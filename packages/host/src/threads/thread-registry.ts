@@ -43,28 +43,54 @@ import {INITIAL_EVENT_TAIL} from '../views/workspace';
 import {reviewerSession} from './agent-review';
 import {attachmentReader, saveAttachment} from './attachments';
 import {rewindThreadData} from './fork';
-import {changedTurnRuntime, turnRuntime} from './turn-runtime';
+import {changedTurnRuntime, lastTurnRuntime, turnRuntime} from './turn-runtime';
 
 /**
- * The provider-measured context size covering `history` when reopening a saved thread, or undefined when the thread
- * resumed from observations after its last model call or ended with unmeasured messages (e.g. an interrupted tool run).
+ * The provider-measured context size covering `history` when reopening a saved thread, or undefined when the latest
+ * turn did not complete with a measurement on `currentModelId` (e.g. a model switch, post-call resume, or cancelled
+ * partial reply).
  */
 export function lastMeasuredContextTokens(
   events: readonly CoreEvent[],
   history: readonly {role: string}[],
+  currentModelId?: string,
 ): number | undefined {
   if (history.length === 0 || history.at(-1)?.role !== ROLE.assistant) {
     return undefined;
   }
 
+  if (
+    currentModelId !== undefined &&
+    lastTurnRuntime(events)?.model.id !== currentModelId
+  ) {
+    return undefined;
+  }
+
+  let sawCompletedFinish = false;
+
   for (let i = events.length - 1; i >= 0; i--) {
     const event = events[i]!;
+
+    if (event.type === 'turn.finished') {
+      if (sawCompletedFinish) return undefined;
+      if (event.status !== 'completed') return undefined;
+      sawCompletedFinish = true;
+      continue;
+    }
+
+    if (event.type === 'turn.started') {
+      return undefined;
+    }
 
     if (event.type === 'memory.updated' && event.phase === 'resumed') {
       return undefined;
     }
 
-    if (event.type === 'context.updated' && event.contextTokens > 0) {
+    if (
+      sawCompletedFinish &&
+      event.type === 'context.updated' &&
+      event.contextTokens > 0
+    ) {
       return event.contextTokens;
     }
   }
@@ -797,7 +823,11 @@ export class ThreadRegistry {
       (meta.policy ?? this.deps.settings.policy) === 'read-only';
 
     const history = [...(await this.ensureHistory(threadId, t))];
-    const initialContextTokens = lastMeasuredContextTokens(t.events, history);
+    const initialContextTokens = lastMeasuredContextTokens(
+      t.events,
+      history,
+      harness.modelId,
+    );
 
     t.session = new Session({
       ...harness,

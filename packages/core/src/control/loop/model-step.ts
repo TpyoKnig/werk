@@ -447,8 +447,10 @@ export async function runModelStep(
           const reasoning =
             part.totalUsage.outputTokenDetails?.reasoningTokens ?? 0;
 
-          // Providers do not carry prior reasoning tokens into the next call's input, so only kept output joins context.
-          const keptOutput = Math.max(0, output - reasoning);
+          // Providers drop prior-turn reasoning on the next user turn, but can retain it during same-turn tool continuations.
+          const keptOutput =
+            calls.length > 0 ? output : Math.max(0, output - reasoning);
+
           usage.inputTokens += input;
           usage.outputTokens += output;
           ctx.state.lastCallAt = Date.now();
