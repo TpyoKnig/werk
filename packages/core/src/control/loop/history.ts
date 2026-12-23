@@ -181,26 +181,133 @@ export function closeUnansweredCalls(
 /** What a reply that held nothing but thinking is left with, as a message can't be empty. */
 const ONLY_THOUGHT = '(no reply)';
 
+type OptionsMap = Record<string, Record<string, unknown> | undefined>;
+
+/** Whether a reasoning part carries provider-signed thinking metadata that can become stale across turns or models. */
+function isSignedReasoning(options: OptionsMap | undefined): boolean {
+  if (!options) return false;
+
+  return Boolean(
+    options.anthropic ||
+    options.google?.thoughtSignature !== undefined ||
+    options.vertex?.thoughtSignature !== undefined ||
+    options.openrouter?.reasoning_details !== undefined,
+  );
+}
+
 /**
- * Takes Anthropic's thinking out of the assistant messages from `from` on. Its signature ties each block to everything
- * sent before it (system prompt, tools, earlier messages), and the provider refuses a request that sends one back after
- * any of that changed. Messages stay where they are, so the indexes the memory marks hold remain right. Returns the index
- * of the first message it changed, or -1 when there was nothing to take out.
+ * Removes provider-signed thinking fields (`google.thoughtSignature`, `vertex.thoughtSignature`,
+ * `openrouter.reasoning_details`) from a `providerOptions` bag. Returns the same reference when unchanged.
+ */
+function stripSignedOptions<T extends OptionsMap | undefined>(
+  options: T,
+): {value: T; changed: boolean} {
+  if (!options) return {value: options, changed: false};
+
+  const hasGoogle = options.google?.thoughtSignature !== undefined;
+  const hasVertex = options.vertex?.thoughtSignature !== undefined;
+  const hasOpenRouter = options.openrouter?.reasoning_details !== undefined;
+
+  if (!hasGoogle && !hasVertex && !hasOpenRouter) {
+    return {value: options, changed: false};
+  }
+
+  const next: OptionsMap = {...options};
+
+  if (hasGoogle && next.google) {
+    const {thoughtSignature: _drop, ...rest} = next.google;
+    if (Object.keys(rest).length > 0) next.google = rest;
+    else delete next.google;
+  }
+
+  if (hasVertex && next.vertex) {
+    const {thoughtSignature: _drop, ...rest} = next.vertex;
+    if (Object.keys(rest).length > 0) next.vertex = rest;
+    else delete next.vertex;
+  }
+
+  if (hasOpenRouter && next.openrouter) {
+    const {reasoning_details: _drop, ...rest} = next.openrouter;
+    if (Object.keys(rest).length > 0) next.openrouter = rest;
+    else delete next.openrouter;
+  }
+
+  return {
+    value: (Object.keys(next).length > 0 ? next : undefined) as T,
+    changed: true,
+  };
+}
+
+/**
+ * Takes provider-signed thinking out of the assistant messages from `from` on: Anthropic thinking blocks, Gemini
+ * `thoughtSignature` metadata (on reasoning, text, and tool-call parts), and OpenRouter `reasoning_details`. Those
+ * signatures bind each block to the model and prompt prefix that produced it, and providers refuse requests that send
+ * them back after the prefix or model changes. Messages stay where they are, so the indexes the memory marks hold remain
+ * right. Returns the index of the first message it changed, or -1 when there was nothing to take out.
  */
 export function dropSignedThinking(messages: ModelMessage[], from = 0): number {
   let first = -1;
 
   for (let i = Math.max(0, from); i < messages.length; i++) {
     const message = messages[i]!;
-    if (message.role !== ROLE.assistant || typeof message.content === 'string')
-      continue;
-    const kept = message.content.filter(
-      p => !(p.type === PART.reasoning && p.providerOptions?.anthropic),
+    if (message.role !== ROLE.assistant) continue;
+
+    const msgOpts = stripSignedOptions(
+      message.providerOptions as OptionsMap | undefined,
     );
 
-    if (kept.length === message.content.length) continue;
+    if (typeof message.content === 'string') {
+      if (!msgOpts.changed) continue;
+      const {providerOptions: _old, ...rest} = message;
+      messages[i] = msgOpts.value
+        ? {
+            ...rest,
+            providerOptions: msgOpts.value as typeof message.providerOptions,
+          }
+        : rest;
+
+      if (first === -1) first = i;
+      continue;
+    }
+
+    let contentChanged = false;
+    const kept: typeof message.content = [];
+
+    for (const part of message.content) {
+      if (!('providerOptions' in part)) {
+        kept.push(part);
+        continue;
+      }
+
+      const partOpts = part.providerOptions as OptionsMap | undefined;
+
+      if (part.type === PART.reasoning && isSignedReasoning(partOpts)) {
+        contentChanged = true;
+        continue;
+      }
+
+      const stripped = stripSignedOptions(partOpts);
+
+      if (stripped.changed) {
+        contentChanged = true;
+        const {providerOptions: _old, ...rest} = part;
+        kept.push(
+          (stripped.value
+            ? {...rest, providerOptions: stripped.value}
+            : rest) as (typeof message.content)[number],
+        );
+      } else {
+        kept.push(part);
+      }
+    }
+
+    if (!msgOpts.changed && !contentChanged) continue;
+    const {providerOptions: _old, ...rest} = message;
     messages[i] = {
-      ...message,
+      ...rest,
+      ...(msgOpts.value
+        ? {providerOptions: msgOpts.value as typeof message.providerOptions}
+        : {}),
       content: kept.length ? kept : [{type: PART.text, text: ONLY_THOUGHT}],
     };
 

@@ -1,7 +1,7 @@
 import {wrapLanguageModel} from 'ai';
 
 import {memoryLimits} from '../memory/observer.ts';
-import {adapters} from './adapters/registry.ts';
+import {adapterFor} from './adapters/registry.ts';
 import {
   BIFROST_PROVIDER_ID,
   bifrostAdapterForModel,
@@ -55,7 +55,7 @@ export function resolveModel(
       ? config
       : {...config, adapter: effectiveAdapter};
 
-  const adapter = adapters[effectiveAdapter];
+  const adapter = adapterFor(effectiveAdapter, effectiveConfig.providerId);
   const effort = validEffort(effectiveConfig.reasoning, effectiveConfig.effort);
   const rawBaseURL = keys.baseURL || effectiveConfig.baseURL;
   const baseURL =

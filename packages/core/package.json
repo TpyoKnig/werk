@@ -20,6 +20,7 @@
     "@ai-sdk/openai": "^4.0.123",
     "@ai-sdk/openai-compatible": "^3.0.94",
     "@n8n-werk/protocol": "workspace:*",
+    "@openrouter/ai-sdk-provider": "^3.1.0",
     "ai": "^7.0.181",
     "minisearch": "^7.2.0",
     "zod": "^4.6.5"
