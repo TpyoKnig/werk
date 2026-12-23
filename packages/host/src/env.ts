@@ -222,6 +222,11 @@ export interface HostEnv {
    */
   appSkillsDir?: string;
   /**
+   * The web client as built (`apps/desktop/out/web`), which the desktop app serves to phones when mobile access is on
+   * (Settings → Mobile). Absent where the host isn't the desktop app's.
+   */
+  webClientDir?: string;
+  /**
    * The folder watcher's thread (`dir-watch-thread.ts`) as the app's build wrote it: an app that bundles the host builds
    * that file as a program of its own. Absent where the host runs from source (tests, the server), which starts the file
    * itself.

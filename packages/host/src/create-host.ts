@@ -2,6 +2,7 @@ import {BIFROST_PROVIDER_ID} from '@n8n-werk/core';
 import {HostError} from '@n8n-werk/protocol/host-api/errors';
 
 import {AppContext} from './app-context';
+import {previewHandler, stagedDir} from './canvas/preview';
 import {fileStorage} from './data/file-storage';
 import type {Storage} from './data/storage';
 import {Dispatcher, type Handlers} from './dispatcher';
@@ -24,6 +25,7 @@ import {keymapHandlers} from './handlers/keymap-handlers';
 import {linkPreviewHandlers} from './handlers/link-preview-handlers';
 import {mcpHandlers} from './handlers/mcp-handlers';
 import {memoryHandlers} from './handlers/memory-handlers';
+import {mobileHandlers} from './handlers/mobile-handlers';
 import {modHandlers} from './handlers/mod-handlers';
 import {portsHandlers} from './handlers/ports-handlers';
 import {projectHandlers} from './handlers/project-handlers';
@@ -41,6 +43,9 @@ import {viewStateHandlers} from './handlers/view-state-handlers';
 import {voiceHandlers} from './handlers/voice-handlers';
 import {worktreeHandlers} from './handlers/worktree-handlers';
 import {hostId} from './host-id';
+import {MobileAccess} from './http/mobile-access';
+import {noAppHandlers} from './http/no-app';
+import {showOnHost} from './http/show-on-host';
 import {ticketPlan, validateProjectTicket} from './issues/issue-service';
 import {projectLinear} from './issues/linear-cache';
 import {projectCatchUpHandlers} from './issues/project-catch-up';
@@ -50,6 +55,7 @@ import {requireProjects} from './issues/projects-flag';
 import {startCredentialCheck} from './settings-apply';
 import {SettingsStore} from './stores/settings-store';
 import {WorkspaceStore} from './stores/workspace-store';
+import {threadAttachmentsDir} from './stores/workspace/thread-files';
 import {WorkspaceRecords} from './stores/workspace/workspace-records';
 import {ArchivePurger} from './threads/archive-purge';
 import {reviewHandlers} from './threads/review';
@@ -164,6 +170,7 @@ function hostHandlers(ctx: AppContext) {
     ...terminalHandlers(ctx),
     ...voiceHandlers(ctx),
     ...feedbackHandlers(ctx),
+    ...mobileHandlers(ctx),
   };
 }
 
@@ -379,22 +386,47 @@ export async function createHost({
     archivePurger.start();
   }
 
+  const dispatcher: Host['dispatcher'] = app =>
+    new Dispatcher(
+      () => ({...handlers, ...app()}) as Handlers,
+      (name, err) => {
+        if (isExpectedRpcError(err)) return;
+        context.telemetry.captureError(err, {
+          error_source: 'host_rpc',
+          method: name,
+          handled: true,
+        });
+      },
+    );
+
+  if (env.webClientDir) {
+    const phones = dispatcher(() => noAppHandlers);
+    context.mobile = new MobileAccess({
+      dataDir: env.dataDir,
+      webDir: env.webClientDir,
+      host: {
+        dispatcher: phones,
+        events,
+        preview: previewHandler(
+          id => threadAttachmentsDir(env.dataDir, id),
+          undefined,
+          undefined,
+          () => stagedDir(env.dataDir),
+        ),
+        show: showOnHost(store, phones),
+      },
+      onChange: state => events.push('mobileAccessChanged', state),
+      telemetry: context.telemetry,
+    });
+
+    void context.mobile.start();
+  }
+
   return {
     context,
     events,
     handlers,
-    dispatcher: app =>
-      new Dispatcher(
-        () => ({...handlers, ...app()}) as Handlers,
-        (name, err) => {
-          if (isExpectedRpcError(err)) return;
-          context.telemetry.captureError(err, {
-            error_source: 'host_rpc',
-            method: name,
-            handled: true,
-          });
-        },
-      ),
+    dispatcher,
     async dispose(snapshotMs = DISPOSE_SNAPSHOT_MS) {
       const bounded = (task: Promise<unknown>, ms: number): Promise<void> =>
         new Promise<void>(resolve => {
@@ -420,6 +452,8 @@ export async function createHost({
         }
 
         archivePurger.stop();
+        // Phones go first: nothing new may start while the threads stop.
+        await context.mobile?.close();
         // Threads in the middle of a turn haven't been snapshotted since their files last changed.
         const busy = store.threads
           .filter(t => context.threads.status(t.id) !== 'idle')

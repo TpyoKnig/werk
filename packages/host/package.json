@@ -7,6 +7,7 @@
     ".": "./src/index.ts",
     "./create-host": "./src/create-host.ts",
     "./desktop": "./src/desktop.ts",
+    "./http": "./src/http/index.ts",
     "./node": "./src/node/index.ts",
     "./raw-loader": "./raw-loader.mjs"
   },

@@ -45,6 +45,7 @@ import {
   unwrapPlain,
   writeSyncBlob,
 } from '@n8n-werk/host';
+import {noAppHandlers} from '@n8n-werk/host/http';
 import {
   type BoxExecOptions,
   type BoxExecResult,
@@ -61,7 +62,6 @@ import {
 } from '@n8n-werk/telemetry';
 
 import {type ServerConfig, serverCloudProvider, serverEnv} from './env';
-import {noAppHandlers} from './no-app';
 
 /** Default time an inactive account host stays warm in memory before eviction. */
 const DEFAULT_IDLE_MS = 30 * 60 * 1000;

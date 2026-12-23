@@ -75,6 +75,7 @@ import {GitQueue, type GitPlace} from './git/git-queue';
 import {localThreadRepos} from './git/thread-repos';
 import {createGithubWriteGate} from './github-write-gate';
 import {readThemes, themesDir} from './handlers/theme-handlers';
+import type {MobileAccess} from './http/mobile-access';
 import {refreshLinearAfterProgress} from './issues/linear-cache';
 import {createLinearTriggers} from './issues/linear-triggers';
 import {
@@ -200,6 +201,8 @@ export class AppContext {
   readonly checkoutWatch: CheckoutWatch;
   /** Local-only things kept per checkout, e.g. desktop's terminal tabs; set by the app that runs the host. */
   places: LocalPlaces | undefined;
+  /** Serves this host to phones, when the user turns it on; only in the desktop app (`env.webClientDir`). */
+  mobile: MobileAccess | undefined;
   /** Durable threads only: a Git ref and turn history would outlive an ephemeral host. */
   readonly snapshots?: ThreadSnapshots;
   /** Long-term memory: facts every thread of every project can use, kept by the host. */

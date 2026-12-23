@@ -1,7 +1,7 @@
 import {API_ROUTES} from '@n8n-werk/protocol/constants';
 
 import type {DeviceStore} from './devices';
-import type {Gate, Reached} from './http';
+import type {Gate, Reached} from './http-server';
 import {
   assertSameOriginMutation,
   clearSessionCookieHeaders,
@@ -12,12 +12,23 @@ import {
   sessionCookieHeader,
 } from './respond';
 
-/** One person's server: devices pair with a code from the server's log, and all reach the same host. */
-export function deviceGate(devices: DeviceStore, host: Reached): Gate {
+export interface DeviceGateOptions {
+  /** The host is the desktop app: devices are paired and removed there, never by another device. */
+  desktop?: boolean;
+  /** A device was just paired. */
+  onPaired?: () => void;
+}
+
+/** One person's host: devices pair with a code shown where it runs, and all reach the same host. */
+export function deviceGate(
+  devices: DeviceStore,
+  host: Reached,
+  {desktop = false, onPaired}: DeviceGateOptions = {},
+): Gate {
   return {
     refusal: 'Pair this device first.',
     reach: token => (devices.authenticate(token) ? host : undefined),
-    capabilities: () => ({signIn: 'pairing'}),
+    capabilities: () => ({signIn: 'pairing', ...(desktop && {desktop})}),
     async routes(req, res, path) {
       const method = req.method ?? 'GET';
 
@@ -57,12 +68,18 @@ export function deviceGate(devices: DeviceStore, host: Reached): Gate {
           );
 
         if (!paired)
-          throw new HttpError(403, 'That code is wrong or has expired.');
+          throw new HttpError(
+            403,
+            'That code is wrong or no longer works. Get a new one and try again.',
+          );
         res.setHeader('set-cookie', sessionCookieHeader(req, paired.token));
         send(res, 200, paired);
+        onPaired?.();
 
         return true;
       }
+
+      if (desktop) return false;
 
       if (method === 'GET' && path === API_ROUTES.devices) {
         authed();

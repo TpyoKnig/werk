@@ -11,6 +11,7 @@ import {AgentTab, type Save} from './agent-tab';
 import {CloudTab} from './cloud-tab';
 import {EditorTab} from './editor-tab';
 import {FeatureFlagsTab} from './feature-flags-tab';
+import {MobileTab} from './mobile-tab';
 import {
   type CredentialActions,
   type ModelActions,
@@ -94,6 +95,7 @@ export function SettingsPage({
         {tab === 'cloud' && (
           <CloudTab settings={settings} blurb={current.blurb} onSave={onSave} />
         )}
+        {tab === 'mobile' && <MobileTab blurb={current.blurb} />}
         {tab === 'updates' && <UpdatesTab blurb={current.blurb} />}
         {tab === 'flags' && <FeatureFlagsTab blurb={current.blurb} />}
         {tab === 'advanced' && <AdvancedTab blurb={current.blurb} />}

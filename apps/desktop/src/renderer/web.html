@@ -11,6 +11,11 @@
       content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; media-src 'self' blob:; worker-src 'self' blob:; frame-src 'self'; connect-src 'self' data: https://eu.i.posthog.com https://eu-assets.i.posthog.com wss://generativelanguage.googleapis.com wss://api.x.ai"
     />
     <title>n8n Werk</title>
+    <!-- Lets a phone keep it on the home screen, opening without the browser's bars. -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/png" href="/icon-192.png" />
+    <link rel="apple-touch-icon" href="/icon-180.png" />
+    <meta name="apple-mobile-web-app-title" content="Werk" />
   </head>
   <body data-platform="web">
     <div id="root"></div>

@@ -1,5 +1,6 @@
 import {API_ROUTES} from '../constants/index.ts';
 import {type HostErrorInfo, rebuildHostError} from './errors.ts';
+import {actsOnOpenThread, type Viewing} from './open-thread.ts';
 import {
   API_VERSION_HEADER,
   decodeWire,
@@ -37,6 +38,8 @@ export interface HttpHostTransportOptions extends HttpHostEndpoint {
    * (useful in browser UI where `onUnauthorized` immediately switches to the sign-in screen).
    */
   hangOnUnauthorized?: boolean;
+  /** What this client shows, sent with calls that act on the open thread (see open-thread.ts). */
+  viewing?: () => Viewing | undefined;
   /** Override SSE stall timeout (ms) for tests. */
   stallMs?: number;
   /** Override initial SSE retry delay (ms) for tests. */
@@ -50,6 +53,7 @@ export interface RemoteCallOptions {
   onUnauthorized?: () => void;
   onOutdated?: (message: string) => void;
   hangOnUnauthorized?: boolean;
+  viewing?: Viewing;
 }
 
 interface CallEnvelope {
@@ -94,7 +98,11 @@ export async function callRemoteHost<T = unknown>(
       ...authHeaders(endpoint.token),
       'content-type': 'application/json',
     },
-    body: JSON.stringify({name, args: encodeWire(sent)}),
+    body: JSON.stringify({
+      name,
+      args: encodeWire(sent),
+      ...(options.viewing && {viewing: options.viewing}),
+    }),
     signal: options.signal,
   });
 
@@ -137,6 +145,8 @@ export async function callRemoteHost<T = unknown>(
 export class HttpHostTransport {
   private sseAbort: AbortController | undefined;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Ends the wait before the next attempt; set while there is one. */
+  private retryNow: (() => void) | undefined;
   private stopped = false;
 
   constructor(private readonly opts: HttpHostTransportOptions) {}
@@ -151,6 +161,7 @@ export class HttpHostTransport {
       onUnauthorized: this.opts.onUnauthorized,
       onOutdated: this.opts.onOutdated,
       hangOnUnauthorized: this.opts.hangOnUnauthorized,
+      ...(actsOnOpenThread(name, args) && {viewing: this.opts.viewing?.()}),
     });
   }
 
@@ -158,6 +169,12 @@ export class HttpHostTransport {
   startEvents(onPush: (name: string, payload: unknown) => void): void {
     this.stopped = false;
     void this.runEventLoop(onPush);
+  }
+
+  /** Drops the event stream and opens a new one at once, for a client that knows its connection may be dead. */
+  reconnect(): void {
+    if (this.retryNow) this.retryNow();
+    else this.sseAbort?.abort();
   }
 
   stop(): void {
@@ -308,10 +325,14 @@ export class HttpHostTransport {
       if (this.stopped) return;
 
       await new Promise<void>(resolve => {
-        this.retryTimer = setTimeout(() => {
+        this.retryNow = () => {
+          clearTimeout(this.retryTimer);
           this.retryTimer = undefined;
+          this.retryNow = undefined;
           resolve();
-        }, retry);
+        };
+
+        this.retryTimer = setTimeout(this.retryNow, retry);
       });
 
       retry = Math.min(retry * 2, maxRetryMs);

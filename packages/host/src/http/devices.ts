@@ -15,16 +15,29 @@ interface StoredDevice extends Device {
   tokenHash: string;
 }
 
-interface PairingCode {
+/** One way in, spent by the first device that uses its code or its secret. */
+export interface Pairing {
+  /** Six digits, to type in. */
   code: string;
+  /** Too long to guess, for a link or QR code. */
+  secret: string;
   expiresAt: number;
 }
 
-/** How long a pairing code works. */
+interface LivePairing extends Pairing {
+  /** Wrong tries left before the code stops working: a million codes can be tried in minutes. The secret still works. */
+  triesLeft: number;
+}
+
+/** How long a pairing works. */
 const PAIRING_MS = 10 * 60 * 1000;
+const MAX_WRONG_TRIES = 10;
 
 const hash = (token: string) =>
   createHash('sha256').update(token).digest('hex');
+
+/** Constant-time comparison of two texts by their hashes. */
+const sameText = (a: string, b: string) => sameHash(hash(a), hash(b));
 
 /** Constant-time comparison of two hex digests. */
 function sameHash(a: string, b: string): boolean {
@@ -40,7 +53,7 @@ function sameHash(a: string, b: string): boolean {
  */
 export class DeviceStore {
   private devices: StoredDevice[];
-  private codes: PairingCode[] = [];
+  private pairings: LivePairing[] = [];
   private readonly file: string;
 
   constructor(
@@ -55,23 +68,47 @@ export class DeviceStore {
     return this.devices.map(({tokenHash: _, ...d}) => d);
   }
 
-  /** A new six-digit code that pairs one device within `PAIRING_MS`. */
-  newPairingCode(): PairingCode {
-    const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
-    const pairing = {code, expiresAt: this.now() + PAIRING_MS};
-    this.codes = [...this.live(), pairing];
+  /** A new code and secret that pair one device within `PAIRING_MS`. */
+  newPairingCode(): Pairing {
+    const pairing: Pairing = {
+      code: String(randomInt(0, 1_000_000)).padStart(6, '0'),
+      secret: randomBytes(32).toString('base64url'),
+      expiresAt: this.now() + PAIRING_MS,
+    };
+
+    this.pairings = [...this.live(), {...pairing, triesLeft: MAX_WRONG_TRIES}];
 
     return pairing;
   }
 
-  /** Spends a pairing code on a device, returning its token; undefined when the code is wrong or expired. */
+  /** Drops every pairing not used yet. */
+  cancelPairings(): void {
+    this.pairings = [];
+  }
+
+  /**
+   * Spends a pairing, by its code or its secret, on a device and returns the device's token; undefined when it's wrong,
+   * expired, or a code that was guessed at too often.
+   */
   pair(
-    code: string,
+    given: string,
     name: string,
   ): {device: Device; token: string} | undefined {
-    const match = this.live().find(c => c.code === code.trim());
-    if (!match) return undefined;
-    this.codes = this.codes.filter(c => c !== match);
+    const asked = given.trim();
+    const live = this.live();
+    const match = live.find(
+      p =>
+        sameText(p.secret, asked) ||
+        (p.triesLeft > 0 && sameText(p.code, asked)),
+    );
+
+    if (!match) {
+      for (const p of live) p.triesLeft--;
+
+      return undefined;
+    }
+
+    this.pairings = live.filter(p => p !== match);
 
     const token = randomBytes(32).toString('base64url');
     const device: StoredDevice = {
@@ -117,8 +154,8 @@ export class DeviceStore {
     return true;
   }
 
-  private live(): PairingCode[] {
-    return this.codes.filter(c => c.expiresAt > this.now());
+  private live(): LivePairing[] {
+    return this.pairings.filter(p => p.expiresAt > this.now());
   }
 
   private load(): StoredDevice[] {

@@ -12,6 +12,20 @@ import {
   type SyncMeta,
   type SyncThreadBatch,
 } from '@n8n-werk/host';
+import {
+  assertSameOriginMutation,
+  clearSessionCookieHeaders,
+  type Gate,
+  HttpError,
+  readForm,
+  readJson,
+  readRawBody,
+  redirect,
+  requestToken,
+  send,
+  sendHtml,
+  sessionCookieHeader,
+} from '@n8n-werk/host/http';
 import {API_ROUTES} from '@n8n-werk/protocol/constants';
 import {decodeWire, encodeWire} from '@n8n-werk/protocol/host-api/wire';
 import {
@@ -27,20 +41,6 @@ import {
 
 import type {AccountHosts} from './account-hosts';
 import type {AccountDirectory} from './accounts';
-import type {Gate} from './http';
-import {
-  assertSameOriginMutation,
-  clearSessionCookieHeaders,
-  HttpError,
-  readForm,
-  readJson,
-  readRawBody,
-  redirect,
-  requestToken,
-  send,
-  sendHtml,
-  sessionCookieHeader,
-} from './respond';
 import {type SignIn, SignInError} from './sign-in';
 
 /** Caps concurrent bulk sync writes so background uploads never starve live chat RPCs on the shared pool. */

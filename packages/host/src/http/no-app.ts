@@ -1,4 +1,4 @@
-import type {AppHandlers} from '@n8n-werk/host';
+import type {AppHandlers} from '../create-host';
 
 /**
  * Calls only a desktop app serves (terminals, tabs, its dev-data switch). The dispatcher already refuses them for

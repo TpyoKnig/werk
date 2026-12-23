@@ -89,6 +89,11 @@ const ALLOWED: Record<string, string> = {
   'env.ts': 'host: data directory setup',
   'runtime.ts': 'host: local runtime environment and data folder',
   'host-id.ts': "host: this computer's id",
+  'http/devices.ts':
+    'host: the devices paired with this computer (or server), which no other one should let in',
+  'http/http-server.ts': "host: serves the built web client's files",
+  'http/mobile-access.ts':
+    "host: this computer's address and port for phones, and whether the web client is built",
   'platform.ts': 'host',
   'browser.ts': 'host',
   'node/images.ts': 'host: an image file previewed as a data URL',

@@ -1,5 +1,6 @@
 import type {IncomingMessage, ServerResponse} from 'node:http';
 
+import type {OAuthTokenProxy} from '@n8n-werk/host/http';
 import type {McpSignInClient} from '@n8n-werk/protocol';
 
 interface McpOAuthClientSecret {
@@ -78,15 +79,6 @@ export interface McpOAuthProxyOptions {
   fetchFn?: typeof fetch;
   rateLimit?: {windowMs?: number; max?: number};
   now?: () => number;
-}
-
-export interface McpOAuthProxy {
-  handle(
-    req: IncomingMessage,
-    res: ServerResponse,
-    provider: string,
-    action?: 'token' | 'revoke',
-  ): Promise<void>;
 }
 
 function writeJson(
@@ -217,7 +209,9 @@ async function revokeGithub(
  * Stateless OAuth token-exchange proxy for n8n Werk's built-in MCP providers (Google, Slack, GitHub).
  * Attaches `client_secret` from server-side Secret Manager so the desktop binary never ships secrets.
  */
-export function createMcpOAuthProxy(opts: McpOAuthProxyOptions): McpOAuthProxy {
+export function createMcpOAuthProxy(
+  opts: McpOAuthProxyOptions,
+): OAuthTokenProxy {
   const allowedRedirects = new Set(opts.allowedRedirectUris);
   const fetchFn = opts.fetchFn ?? fetch;
   const windowMs = opts.rateLimit?.windowMs ?? DEFAULT_RATE_WINDOW_MS;

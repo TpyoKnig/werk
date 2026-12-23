@@ -191,6 +191,7 @@ async function start(config: ServerStart): Promise<void> {
       desktop,
       app: config.app,
       appSkillsDir: config.appSkillsDir,
+      webClientDir: config.webClientDir,
       watchThread: config.watchThread,
       featureFlags: config.featureFlags,
     },

@@ -2,7 +2,7 @@ import {n8nMcpSettingsUrl} from '@n8n-werk/protocol';
 
 import {InfoHint} from '@/components/info-hint';
 import {Input} from '@/components/ui/input';
-import {local} from '@/lib/host';
+import {local, secretsSavedRemotely} from '@/lib/host';
 import {cn} from '@/lib/utils';
 
 import type {SecretAsk} from './secrets';
@@ -12,7 +12,7 @@ function SecretStorageHint({name}: {name: string}) {
     <InfoHint size={13} label={`How ${name} is stored`}>
       {local()
         ? 'Encrypted on this computer. The agent never sees it.'
-        : 'Saved encrypted in your account. The agent never sees it.'}
+        : `${secretsSavedRemotely()}. The agent never sees it.`}
     </InfoHint>
   );
 }

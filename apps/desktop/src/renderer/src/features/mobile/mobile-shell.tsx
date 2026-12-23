@@ -46,6 +46,7 @@ import {archiveThreads} from '@/lib/archive';
 import {
   host,
   NEW_THREAD_EVENT,
+  onDesktopHost,
   OPEN_BOARD_EVENT,
   OPEN_OVERVIEW_EVENT,
   OPEN_THREAD_EVENT,
@@ -260,7 +261,10 @@ export function MobileShell({
   const historyDepthRef = useRef(0);
   const suppressPushRef = useRef(false);
 
-  const isCloudOnly = !host.capabilities.local;
+  // A phone using the desktop app sees that computer's threads, in one list: only a cloud host tells the two apart.
+  const isCloudOnly = workspace.local === false;
+  // A workspace starts with a folder, which only the computer itself can offer.
+  const canAddWorkspace = !onDesktopHost();
 
   const isThreadSubPage =
     showingChanges || showingConflicts || showingContext || showingNewArtifact;
@@ -782,7 +786,7 @@ export function MobileShell({
               onThreadActions={t =>
                 setActionsTarget({thread: t, fromThreadView: false})
               }
-              onNewProject={handleNewProject}
+              onNewProject={canAddWorkspace ? handleNewProject : undefined}
               onNewThread={() => startNewThread(false)}
             />
           )}
@@ -800,7 +804,7 @@ export function MobileShell({
               onNewThreadInProject={projectId =>
                 startNewThread(false, projectId)
               }
-              onNewProject={handleNewProject}
+              onNewProject={canAddWorkspace ? handleNewProject : undefined}
             />
           )}
 

@@ -10,6 +10,7 @@ import {
 } from './mobile-primitives';
 import {MobileThreadRow} from './mobile-rows';
 import {
+  ADD_ON_COMPUTER,
   type InboxFilter,
   partitionThreads,
   RECENT_PAGE,
@@ -51,7 +52,8 @@ export const MobileInboxView = memo(function MobileInboxView({
   onShowFewer: () => void;
   onOpenThread: (threadId: string) => void;
   onThreadActions?: (thread: ThreadSummary) => void;
-  onNewProject: () => void;
+  /** Absent where workspaces can only be added on the computer running the app. */
+  onNewProject?: () => void;
   onNewThread: () => void;
 }) {
   const filteredByOrigin = useMemo(
@@ -97,7 +99,9 @@ export const MobileInboxView = memo(function MobileInboxView({
 
   const emptyMessage =
     projectsCount === 0
-      ? 'Add a workspace to start a thread.'
+      ? onNewProject
+        ? 'Add a workspace to start a thread.'
+        : ADD_ON_COMPUTER
       : filter !== 'all'
         ? 'No threads match this filter.'
         : !isCloudOnly
@@ -205,13 +209,13 @@ export const MobileInboxView = memo(function MobileInboxView({
                 </button>
               ) : (
                 <>
-                  {(projectsCount === 0 ||
-                    !isCloudOnly ||
-                    origin === 'cloud') && (
+                  {(projectsCount === 0
+                    ? onNewProject
+                    : !isCloudOnly || origin === 'cloud') && (
                     <button
                       type="button"
                       onClick={() =>
-                        projectsCount === 0 ? onNewProject() : onNewThread()
+                        projectsCount === 0 ? onNewProject?.() : onNewThread()
                       }
                       className="min-h-[36px] rounded-[var(--radius-control)] bg-ink px-4 py-1.5 text-[12.5px] font-medium text-surface transition-colors hover:bg-ink/85"
                     >

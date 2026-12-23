@@ -14,11 +14,14 @@ const appVersion = (
 ).version;
 
 /**
- * The web client: the desktop renderer built for a browser, talking to a cloud host over HTTP (`src/web.tsx`). The
- * cloud host serves `out/web` when started with `N8N_LOOP_WEB_DIR` pointing at it.
+ * The web client: the desktop renderer built for a browser, talking to its host over HTTP (`src/web.tsx`). A cloud host
+ * serves `out/web` when started with `N8N_LOOP_WEB_DIR` pointing at it; the desktop app ships it, and serves it to
+ * phones when mobile access is on (Settings → Mobile).
  */
 export default defineConfig({
   root: path.resolve(root, 'src/renderer'),
+  // The home-screen icons and manifest, which only the web client needs.
+  publicDir: path.resolve(root, 'src/renderer/public-web'),
   base: '/',
   define: {
     __APP_VERSION__: JSON.stringify(appVersion),
@@ -31,10 +34,10 @@ export default defineConfig({
     tailwindcss(),
     {
       name: 'copy-third-party-notices',
-      closeBundle() {
+      writeBundle({dir}) {
         copyFileSync(
           path.resolve(root, '../../THIRD_PARTY_NOTICES.txt'),
-          path.resolve(root, 'out/web/THIRD_PARTY_NOTICES.txt'),
+          path.resolve(dir ?? 'out/web', 'THIRD_PARTY_NOTICES.txt'),
         );
       },
     },

@@ -4,6 +4,8 @@ import {
   invokeChannels,
   pushChannels,
 } from '@n8n-werk/protocol/host-api/ipc-channels';
+import {ViewingTracker} from '@n8n-werk/protocol/host-api/open-thread';
+import type {SessionInfo} from '@n8n-werk/protocol/host-api/types';
 import {
   type WorkspaceChanges,
   type WorkspaceUpdate,
@@ -25,10 +27,17 @@ export interface RemoteHostOptions {
   onReconnect?: () => void;
   /** Whether the server disabled telemetry via process environment variables. */
   telemetryDisabled?: boolean;
+  /** The host is the desktop app, serving this device over the user's own network. */
+  desktop?: boolean;
+  /** Reconnect when the page comes back to the front: phones drop a page's connections while it's away. */
+  reconnectOnReturn?: boolean;
 }
 
+/** A page away for less than this most likely still has its connection. */
+const AWAY_MS = 5_000;
+
 /**
- * The host API over HTTP to a cloud host: each call is a `POST /api/call`, and pushes arrive on one server-sent event
+ * The host API over HTTP to a host on another machine: each call is a `POST /api/call`, and pushes arrive on one server-sent event
  * stream that reopens itself when it drops. Delegates HTTP/SSE transport to the shared `HttpHostTransport`.
  */
 export function remoteHost({
@@ -38,8 +47,11 @@ export function remoteHost({
   onOutdated,
   onReconnect,
   telemetryDisabled,
+  desktop,
+  reconnectOnReturn,
 }: RemoteHostOptions): N8nWerkApi {
   const listeners = new Map<string, Set<Listener>>();
+  const viewing = new ViewingTracker();
 
   const emit = (name: string, payload: unknown) => {
     for (const listener of listeners.get(name) ?? []) {
@@ -57,6 +69,7 @@ export function remoteHost({
     onUnauthorized,
     onOutdated,
     hangOnUnauthorized: true,
+    viewing: () => viewing.current,
     onDisconnect: err => {
       console.warn('Lost the connection to the host; retrying.', err);
     },
@@ -93,14 +106,24 @@ export function remoteHost({
         .then(ws => emit(name, ws))
         .catch(() => {});
     } else {
+      if (name === 'sessionChanged') viewing.pushed(value as SessionInfo);
       emit(name, value);
     }
   });
 
+  if (reconnectOnReturn) {
+    let leftAt = Date.now();
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) leftAt = Date.now();
+      else if (Date.now() - leftAt > AWAY_MS) transport.reconnect();
+    });
+  }
+
   const api: Record<string, unknown> = {
     platform: 'web',
-    // A cloud host isn't on this machine: no dialogs, terminals or file paths.
-    capabilities: {local: false},
+    // The host isn't on this machine: no dialogs, terminals or file paths.
+    capabilities: {local: false, ...(desktop && {desktop})},
     pathForFile: () => '',
     ...(telemetryDisabled ? {telemetryDisabled: true} : {}),
   };
@@ -110,6 +133,24 @@ export function remoteHost({
   }
 
   api.getWorkspace = () => workspace.get();
+
+  api.getSession = async () => {
+    const session = (await transport.call('getSession', [])) as SessionInfo;
+    viewing.fetched(session);
+
+    return session;
+  };
+
+  api.openThread = async (id: string) => {
+    viewing.opened(id);
+
+    try {
+      await transport.call('openThread', [id]);
+    } catch (err) {
+      viewing.openFailed(id);
+      throw err;
+    }
+  };
 
   for (const name of Object.keys(pushChannels)) {
     api[`on${name[0]!.toUpperCase()}${name.slice(1)}`] = (

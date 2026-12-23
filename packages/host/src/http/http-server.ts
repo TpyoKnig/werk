@@ -9,13 +9,7 @@ import {
 import {extname, join, normalize, sep} from 'node:path';
 import {Readable} from 'node:stream';
 
-import {
-  type Dispatcher,
-  type ExternalOAuthCallback,
-  type HostEvents,
-  previewHandler,
-  subscribeBatched,
-} from '@n8n-werk/host';
+import type {ExternalOAuthCallback} from '@n8n-werk/mcp';
 import {
   API_ROUTES,
   CLOUD_OAUTH_ORIGINS,
@@ -26,6 +20,11 @@ import {
 } from '@n8n-werk/protocol/constants';
 import {pushCapability} from '@n8n-werk/protocol/host-api/capabilities';
 import {hostErrorInfo} from '@n8n-werk/protocol/host-api/errors';
+import {
+  actsOnOpenThread,
+  parseViewing,
+  type Viewing,
+} from '@n8n-werk/protocol/host-api/open-thread';
 import {
   KIT_HOST,
   PREVIEW_HTTP_PATH,
@@ -41,7 +40,10 @@ import {
 import {isTelemetryDisabledByEnv} from '@n8n-werk/telemetry';
 import type {TelemetryClient} from '@n8n-werk/telemetry';
 
-import type {McpOAuthProxy} from './mcp-oauth-proxy';
+import {previewHandler} from '../canvas/preview';
+import type {Dispatcher} from '../dispatcher';
+import {subscribeBatched} from '../event-batcher';
+import type {HostEvents} from '../events';
 import {
   assertSameOriginMutation,
   bearer,
@@ -61,6 +63,21 @@ export interface Reached {
   events: HostEvents;
   /** Serves `/_preview/` requests (saved pages, attachments, staged files, canvas kit) for this host. */
   preview?: (req: Request) => Promise<Response>;
+  /**
+   * Opens what a client shows when another one has since opened something else, before a call that acts on the open
+   * thread. Synchronous, so nothing can change the open thread between the two; throws when it can't.
+   */
+  show?: (viewing: Viewing) => void;
+}
+
+/** A stateless OAuth token-exchange proxy, answering `/oauth/mcp/<provider>/token` and `/revoke`. */
+export interface OAuthTokenProxy {
+  handle(
+    req: IncomingMessage,
+    res: ServerResponse,
+    provider: string,
+    action?: 'token' | 'revoke',
+  ): Promise<void>;
 }
 
 /**
@@ -100,7 +117,7 @@ export interface HttpOptions {
   /** Optional provider-agnostic telemetry client for unexpected 5xx error tracking. */
   telemetry?: TelemetryClient;
   /** Stateless OAuth token-exchange proxy for built-in MCP providers (Google, Slack, GitHub). */
-  mcpOAuthProxy?: McpOAuthProxy;
+  mcpOAuthProxy?: OAuthTokenProxy;
   /** Canonical public origin (e.g. `https://n8n-werk.app`). Browser SPA GETs on other hosts redirect here before PKCE sign-in. */
   publicUrl?: string;
 }
@@ -275,19 +292,23 @@ export function createHttpServer({
 
     if (method === 'POST' && path === API_ROUTES.call) {
       const token = requestToken(req);
-      const {dispatcher} = await authed(req);
+      const {dispatcher, show} = await authed(req);
       if (token && cookieValue(req, SESSION_COOKIE) !== token)
         res.setHeader('set-cookie', sessionCookieHeader(req, token));
-      const body = (await readJson(req)) as {name?: unknown; args?: unknown};
+      const body = (await readJson(req)) as {
+        name?: unknown;
+        args?: unknown;
+        viewing?: unknown;
+      };
+
       if (typeof body.name !== 'string' || !Array.isArray(body.args))
         throw new HttpError(400, 'Expected {name, args}.');
 
       try {
-        const value = await dispatcher.call(
-          body.name,
-          decodeWire(body.args) as unknown[],
-          {remote: true},
-        );
+        const args = decodeWire(body.args) as unknown[];
+        const viewing = parseViewing(body.viewing);
+        if (viewing && actsOnOpenThread(body.name, args)) show?.(viewing);
+        const value = await dispatcher.call(body.name, args, {remote: true});
 
         return send(
           res,

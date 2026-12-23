@@ -2,12 +2,11 @@ import assert from 'node:assert/strict';
 import type {AddressInfo} from 'node:net';
 import {describe, it} from 'node:test';
 
+import {createHttpServer} from '@n8n-werk/host/http';
 import {
   createTelemetryClient,
   type TelemetryAdapter,
 } from '@n8n-werk/telemetry';
-
-import {createHttpServer} from '../src/http';
 
 describe('HTTP server /healthz security gating', () => {
   it('returns minimal {ok: true} publicly and verbose diagnostics only when authenticated', async () => {

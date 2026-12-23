@@ -7,6 +7,7 @@ import {
   KeyboardIcon,
   MonitorIcon,
   PlugIcon,
+  SmartphoneIcon,
   SparklesIcon,
   TerminalIcon,
   WrenchIcon,
@@ -109,6 +110,16 @@ export const SETTINGS_TABS = [
     keywords:
       'account sign in google cloud sandbox remote api key git token sync storage optimize',
     flag: 'cloud' satisfies FeatureFlagId,
+  },
+  {
+    id: 'mobile',
+    label: 'Mobile',
+    icon: SmartphoneIcon,
+    blurb:
+      'Follow agents, answer them and start work from your phone, over your own network.',
+    keywords:
+      'phone iphone android ios tablet remote access web tailscale lan network port qr code pair device',
+    localOnly: true,
   },
   {
     id: 'updates',

@@ -288,6 +288,29 @@ export const KeepAwakeUpdate = z.object({
 });
 export type KeepAwakeUpdate = z.infer<typeof KeepAwakeUpdate>;
 
+/** What the desktop app can be asked to change about mobile access; what's absent stays. */
+export const MobileAccessUpdate = z.object({
+  enabled: z.boolean().optional(),
+  /** Below 1024 needs admin rights. */
+  port: z.number().int().min(1024).max(65_535).optional(),
+  /** `127.0.0.1`, or one of this computer's private network addresses. */
+  address: z.ipv4().optional(),
+  /** Where the phone reaches it when something in front serves it (e.g. `tailscale serve`); null for the address itself. */
+  publicUrl: z
+    .url({
+      protocol: /^https?$/,
+      error: 'Enter a web address, e.g. https://my-mac.tailnet.ts.net.',
+    })
+    .refine(url => {
+      const {pathname, search, hash} = new URL(url);
+
+      return pathname === '/' && !search && !hash;
+    }, 'Enter just the address, without a path.')
+    .nullable()
+    .optional(),
+});
+export type MobileAccessUpdate = z.infer<typeof MobileAccessUpdate>;
+
 /** macOS / OS microphone permission status for realtime voice control. */
 export type VoiceMicStatus =
   | 'granted'
@@ -1509,6 +1532,16 @@ export const invokes = {
   setKeepAwake: returns<KeepAwakeState>()(
     z.tuple([z.union([KeepAwakeMode, KeepAwakeUpdate])]),
   ),
+  /** Whether phones can reach this app over the network, how, and which are paired. */
+  mobileAccess: returns<MobileAccessState>()(none),
+  /** Turns mobile access on or off, or changes where it listens; saved on this computer only. */
+  setMobileAccess: returns<MobileAccessState>()(z.tuple([MobileAccessUpdate])),
+  /** A new way in for one phone: a QR link and a six-digit code, replacing any not used yet. */
+  startMobilePairing: returns<MobilePairing>()(none),
+  /** Cancels the pairing on screen, so its link and code stop working. */
+  stopMobilePairing: returns()(none),
+  /** Shuts a paired device out at once. */
+  revokeMobileDevice: returns<MobileAccessState>()(z.tuple([Id])),
   /** TCP ports in LISTEN state on this machine, for the checkout's Ports tab. */
   listPorts: returns<ListeningPort[]>()(z.tuple([Place])),
   /** Sends SIGTERM to a port's process; refused unless the host still sees it listening and owned by the place. */
@@ -1870,6 +1903,8 @@ export interface Pushes {
   updateChanged: UpdateState;
   /** The keep-awake choice changed, or the computer started or stopped being kept awake. */
   keepAwakeChanged: KeepAwakeState;
+  /** Mobile access started, stopped or failed, or a device was paired or removed. */
+  mobileAccessChanged: MobileAccessState;
   /** A theme in the themes folder was added, edited or removed; theme lists should fetch again. */
   themesChanged: null;
   /** The user's `keymap.json` was saved, made or removed; the keys should be fetched again. */
@@ -1970,6 +2005,46 @@ export interface FactoryResetWorktree {
   name: string;
   /** Files with uncommitted changes; null when git couldn't say. */
   files: number | null;
+}
+
+/** An address of this computer that phones could reach it at. */
+export interface MobileAddress {
+  address: string;
+  kind: 'tailscale' | 'network';
+  /** The network interface it belongs to, e.g. `en0`. */
+  name: string;
+}
+
+export interface MobileDevice {
+  id: string;
+  name: string;
+  pairedAt: number;
+  lastSeenAt: number | null;
+}
+
+/** The desktop app served to phones on a private network (Settings → Mobile). */
+export interface MobileAccessState {
+  /** Whether this app can serve phones at all; false where it was built without the web client. */
+  available: boolean;
+  enabled: boolean;
+  status: 'off' | 'starting' | 'on' | 'error';
+  error?: string;
+  port: number;
+  /** Where it listens: `127.0.0.1`, or one of `addresses`. */
+  address: string;
+  publicUrl: string | null;
+  /** What to open on the phone; null while it only listens on this computer and nothing in front is set. */
+  url: string | null;
+  addresses: MobileAddress[];
+  devices: MobileDevice[];
+}
+
+export interface MobilePairing {
+  /** The page to open on the phone, which pairs it on its own; null when there's no address a phone can reach. */
+  link: string | null;
+  /** To type in instead. */
+  code: string;
+  expiresAt: number;
 }
 
 export interface KeepAwakeState {

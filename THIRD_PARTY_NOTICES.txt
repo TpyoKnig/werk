@@ -558,6 +558,9 @@ packages.
   Copyright (c) Tailwind Labs, Inc.
 - tw-animate-css (https://github.com/Wombosvideo/tw-animate-css)
   Copyright (c) 2025 Wombosvideo
+- uqr (https://github.com/unjs/uqr)
+  Copyright (c) Project Nayuki
+  Copyright (c) 2023 Anthony Fu
 - zod (https://github.com/colinhacks/zod)
   Copyright (c) 2025 Colin McDonnell
 

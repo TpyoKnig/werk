@@ -36,7 +36,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import {Input} from '@/components/ui/input';
 import {Tooltip, TooltipContent, TooltipTrigger} from '@/components/ui/tooltip';
-import {host, local} from '@/lib/host';
+import {host, local, secretsSavedRemotely} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 import {capitalize, formatTokens, matchesModelSearch} from '@/lib/model-format';
 
@@ -397,7 +397,7 @@ export function ProviderPage({
                     {c.hasKey
                       ? local()
                         ? 'Encrypted with your OS keychain. It never leaves this computer.'
-                        : 'Saved encrypted in your account.'
+                        : `${secretsSavedRemotely()}.`
                       : 'No key saved yet.'}{' '}
                     <a
                       href={bifrostVirtualKeysURL(c.baseURL)!}
@@ -412,7 +412,7 @@ export function ProviderPage({
                   local() ? (
                     'Encrypted with your OS keychain. It never leaves this computer.'
                   ) : (
-                    'Saved encrypted in your account.'
+                    `${secretsSavedRemotely()}.`
                   )
                 ) : (
                   'No key saved yet.'

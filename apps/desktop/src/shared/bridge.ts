@@ -12,6 +12,8 @@ export interface ServerStart {
   homeDir: string;
   legacyDataDirs?: string[];
   appSkillsDir: string;
+  /** The web client as built, served to phones when mobile access is on. */
+  webClientDir: string;
   /** The folder watcher's thread, as the build wrote it beside main. */
   watchThread: string;
   app: {version: string; electron?: string};

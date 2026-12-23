@@ -36,7 +36,7 @@ import {Input} from '@/components/ui/input';
 import {CARD_TARGET, cardAnswerTarget} from '@/features/vim/nav-targets';
 import {VimKeyHint} from '@/features/vim/vim-key-hint';
 import {focusArrived} from '@/lib/focus';
-import {host as appHost, local} from '@/lib/host';
+import {host as appHost, local, secretsSavedRemotely} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 import {capitalize, formatTokens} from '@/lib/model-format';
 
@@ -569,7 +569,7 @@ function PendingKey({
           <span>
             {local()
               ? 'Encrypted on this computer. The agent never sees it.'
-              : 'Saved encrypted in your account. The agent never sees it.'}
+              : `${secretsSavedRemotely()}. The agent never sees it.`}
           </span>
         </span>
         <div className="flex items-center justify-end gap-2">
@@ -765,7 +765,7 @@ function Applied({
             tone={c.hasKey ? 'good' : 'attention'}
             label={
               c.hasKey
-                ? `${local() ? 'Saved on this computer' : 'Saved encrypted in your account'} · ${uses}`
+                ? `${local() ? 'Saved on this computer' : secretsSavedRemotely()} · ${uses}`
                 : 'No key saved'
             }
           />

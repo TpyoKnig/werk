@@ -112,7 +112,7 @@ if (from) {
   rmSync(check, {recursive: true});
 } else {
   step('Building the app');
-  run('pnpm', ['exec', 'electron-vite', 'build']);
+  run('pnpm', ['run', 'build']);
   packageVersion(OLD);
   packageVersion(NEW);
   execFileSync('ditto', [

@@ -36,7 +36,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import {Tooltip, TooltipContent, TooltipTrigger} from '@/components/ui/tooltip';
-import {host, local} from '@/lib/host';
+import {host, local, secretsSavedRemotely} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 import {capitalize} from '@/lib/model-format';
 import {cn} from '@/lib/utils';
@@ -698,7 +698,7 @@ export function AddCredentialDialog({
                         <span>
                           {local()
                             ? 'Encrypted with your OS keychain; never leaves this computer.'
-                            : 'Saved encrypted in your account.'}
+                            : `${secretsSavedRemotely()}.`}
                         </span>
                       </TooltipContent>
                     </Tooltip>

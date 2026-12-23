@@ -151,6 +151,16 @@ export const local = (): LocalApi | undefined => {
   return raw.capabilities?.local ? raw : undefined;
 };
 
+/** Whether this is a phone or browser using the desktop app on the user's computer, rather than a cloud host. */
+export const onDesktopHost = (): boolean =>
+  Boolean(bridgeApi().capabilities?.desktop);
+
+/** Where keys and secrets typed into a client that isn't on the host's machine end up. */
+export const secretsSavedRemotely = (): string =>
+  onDesktopHost()
+    ? 'Saved on your computer'
+    : 'Saved encrypted in your account';
+
 /**
  * Turns a `rokura-preview://` URL into one this browser can load. The Electron app registers `rokura-preview:`
  * directly; the web client loads the same files through the cloud server's `/_preview/` route.

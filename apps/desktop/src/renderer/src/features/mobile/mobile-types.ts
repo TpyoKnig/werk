@@ -15,6 +15,10 @@ export type ThreadStateKey =
   | 'interrupted'
   | 'unread';
 
+/** Shown on a phone using the desktop app, instead of a way to add a workspace. */
+export const ADD_ON_COMPUTER =
+  'Add a workspace in n8n Werk on your computer to start a thread.';
+
 export const RECENT_PAGE = 15;
 
 export const STATUS_LABEL: Record<ThreadStateKey, string> = {

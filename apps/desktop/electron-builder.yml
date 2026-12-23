@@ -35,6 +35,10 @@ extraResources:
     filter: [inter-latin-wght-normal.woff2]
   - from: ../../THIRD_PARTY_NOTICES.txt
     to: THIRD_PARTY_NOTICES.txt
+  # The web client, served to phones when mobile access is on (packages/host/src/http/mobile-access.ts): Resources/web.
+  - from: out/web
+    to: web
+    filter: ['**/*', '!**/*.map']
 # node-pty, embedded-postgres, @vscode/ripgrep and sharp's native module must live outside app.asar.
 asarUnpack:
   - '**/node_modules/node-pty/**'

@@ -23,6 +23,21 @@ if (!process.argv.includes('--no-build')) {
   );
 
   if (build.status !== 0) process.exit(build.status ?? 1);
+  // What phones load with mobile access on.
+  const web = spawnSync(
+    'npx',
+    [
+      'vite',
+      'build',
+      '-c',
+      'vite.web.config.ts',
+      '--outDir',
+      join(stable, 'out', 'web'),
+    ],
+    {cwd: root, stdio: 'inherit'},
+  );
+
+  if (web.status !== 0) process.exit(web.status ?? 1);
   // productName decides the userData directory, so the snapshot shares data with installed builds.
   writeFileSync(
     join(stable, 'package.json'),

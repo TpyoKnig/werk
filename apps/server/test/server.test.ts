@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {after, before, test} from 'node:test';
 
 import {threadAttachmentsDir} from '@n8n-werk/host';
+import {PreviewTickets} from '@n8n-werk/host/http';
 import {
   kitUrl,
   previewHttpUrl,
@@ -19,7 +20,6 @@ import {
 } from '@n8n-werk/protocol/host-api/wire';
 import {localBoxes} from '@n8n-werk/sandbox';
 
-import {PreviewTickets} from '../src/http';
 import {type CloudServer, createCloudServer} from '../src/server';
 import {SignIn} from '../src/sign-in';
 

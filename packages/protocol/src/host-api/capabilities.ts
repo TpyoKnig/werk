@@ -66,6 +66,12 @@ const LOCAL_ONLY_INVOKES = [
   'takeFactoryReset',
   'keepAwake',
   'setKeepAwake',
+  // Only someone at the computer lets phones in: a paired one can't pair others or change where it listens.
+  'mobileAccess',
+  'setMobileAccess',
+  'startMobilePairing',
+  'stopMobilePairing',
+  'revokeMobileDevice',
   'listPorts',
   'stopPort',
   'listScripts',
@@ -127,6 +133,7 @@ const LOCAL_ONLY_PUSHES = [
   'findEditor',
   'updateChanged',
   'keepAwakeChanged',
+  'mobileAccessChanged',
   'filesChanged',
   'checkoutChanged',
   'themesChanged',
@@ -146,6 +153,8 @@ export type LocalPushName = (typeof LOCAL_ONLY_PUSHES)[number];
 export interface HostCapabilities {
   /** The host runs on the machine the user sits at, so `local-only` calls work. */
   local: boolean;
+  /** The host is the desktop app, reached from another device: threads run on that computer, not in the cloud. */
+  desktop?: boolean;
 }
 
 const localInvokes: ReadonlySet<string> = new Set(LOCAL_ONLY_INVOKES);

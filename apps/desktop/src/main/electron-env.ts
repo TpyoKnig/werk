@@ -173,6 +173,16 @@ function appSkillsDir(): string {
 }
 
 /**
+ * The web client phones load (vite.web.config.ts): copied next to the app by electron-builder (extraResources), as
+ * plain files; built beside main otherwise, with `build:web` in dev.
+ */
+function webClientDir(): string {
+  return app.isPackaged
+    ? join(process.resourcesPath, 'web')
+    : join(__dirname, '..', 'web');
+}
+
+/**
  * The folder watcher's thread (packages/host/src/dir-watch.ts), which the build writes beside main as a program of its
  * own (electron.vite.config.ts).
  */
@@ -185,10 +195,16 @@ const WATCH_THREAD = join(__dirname, 'dir-watch-thread.js');
  */
 export function hostBasics(): Pick<
   HostEnv,
-  'dataDir' | 'homeDir' | 'app' | 'appSkillsDir' | 'watchThread'
+  | 'dataDir'
+  | 'homeDir'
+  | 'app'
+  | 'appSkillsDir'
+  | 'webClientDir'
+  | 'watchThread'
 > & {
   app: NonNullable<HostEnv['app']>;
   appSkillsDir: string;
+  webClientDir: string;
   watchThread: string;
 } {
   return {
@@ -196,6 +212,7 @@ export function hostBasics(): Pick<
     homeDir: homedir(),
     app: {version: app.getVersion(), electron: process.versions.electron},
     appSkillsDir: appSkillsDir(),
+    webClientDir: webClientDir(),
     watchThread: WATCH_THREAD,
   };
 }
