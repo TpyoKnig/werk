@@ -322,11 +322,16 @@ function QueueRow({
         )
     : undefined;
 
-  const text = from
+  const sent = from
     ? stripHandoff(m.text)
     : boardStage
       ? boardStage.userPrompt || boardStage.reason || boardStage.prompt
       : m.text;
+
+  // A report ends in a markdown link to its child, which this plain row would show raw: just its title.
+  const text = m.report
+    ? sent.replace(/\[([^\]\n]+)\]\([^)\s]+\)/g, '$1')
+    : sent;
 
   const [open, setOpen] = useState(false);
   const {ref, clipped} = useClipped(text);
@@ -437,7 +442,7 @@ function QueueRow({
             <button
               type="button"
               title="Open the thread at the card where it sent this"
-              onClick={e => revealIn(from.threadId, text, e.currentTarget)}
+              onClick={e => revealIn(from.threadId, sent, e.currentTarget)}
               className="cursor-pointer text-ink underline-offset-2 hover:underline"
             >
               {from.title}
