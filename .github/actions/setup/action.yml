@@ -7,9 +7,27 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+    - name: Locate the pinned Node on the image
+      id: node
+      shell: bash
+      run: |
+        version=24.21.0
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+        for bin in "$RUNNER_TOOL_CACHE/node/$version/x64/bin" "/opt/hostedtoolcache/node/$version/x64/bin" "/opt/mise/installs/node/$version/bin"; do
+          if [[ -x "$bin/node" && "$("$bin/node" --version)" == "v$version" ]]; then
+            echo "Using $bin/node"
+            echo "$bin" >> "$GITHUB_PATH"
+            echo 'matched=true' >> "$GITHUB_OUTPUT"
+            break
+          fi
+        done
+        if [[ -r /opt/bmi-manifest.env ]]; then
+          grep -E '^BMI_(NODE_VERSIONS|DEFAULT_PNPM)=' /opt/bmi-manifest.env || true
+        fi
+    - if: steps.node.outputs.matched != 'true'
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
-        node-version: 24.21.0
+        node-version: ${{ steps.node.outputs.version }}
         package-manager-cache: false
     - name: Check the image's pnpm outside the workspace
       id: image
@@ -27,10 +45,12 @@ runs:
       id: store
       shell: bash
       env:
+        NODE_VERSION: ${{ steps.node.outputs.version }}
         EXPECTED: ${{ steps.image.outputs.expected }}
         WORKSPACE: ${{ inputs.workspace }}
       run: |
         echo "Node $(node -v), pnpm $(pnpm -v) at $(command -v pnpm)"
+        test "$(node -v)" = "v$NODE_VERSION"
         test "$(pnpm -v)" = "$EXPECTED"
         echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
         echo "scope=${WORKSPACE##*/}" >> "$GITHUB_OUTPUT"
