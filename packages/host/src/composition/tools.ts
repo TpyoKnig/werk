@@ -2,6 +2,7 @@ import {
   agentTools,
   appTools,
   askUserTools,
+  fail,
   harnessTools,
   memoryTools,
   mergeProviders,
@@ -108,6 +109,11 @@ export const ORCHESTRATOR_DENIED = {
   threadActions: ['plan', 'start', 'check', 'message'],
   ownScheduleActions: ['schedule', 'schedules', 'unschedule'],
   mcpActions: ['status', 'sign_in', 'events', 'follow', 'follows', 'unfollow'],
+  /**
+   * What those actions may put before the user. Looking at a server can turn into a card that trusts a repository's
+   * MCP config or re-saves a broken server: both are setup, so they are refused whatever action asked.
+   */
+  mcpProposals: ['mcp.signIn', 'mcp.follow', 'mcp.unfollow'],
   /** It has no checkout to move itself to; the host lets it move worktrees only into or out of its own project. */
   worktreeActions: ['move_to_project'],
 } as const;
@@ -167,9 +173,40 @@ function orchestratorThreadTool(ctx: AppContext, threadId: string): Tool {
 /** Checking a server, signing in again and following its events, but no change to the app's MCP setup. */
 function orchestratorMcpTool(tool: Tool): Tool {
   const allowed: readonly string[] = ORCHESTRATOR_DENIED.mcpActions;
+  const proposals: readonly string[] = ORCHESTRATOR_DENIED.mcpProposals;
+  const {approval} = tool.policy;
+  // The calls whose card would be a setup change: no card is shown, and the call answers with why.
+  const setup = new WeakSet<object>();
+
+  const limited: Tool = {
+    ...tool,
+    policy: {
+      ...tool.policy,
+      ...(approval && {
+        async approval(input, ctx) {
+          const gate = await approval(input, ctx);
+          if (
+            gate?.action.kind !== 'app' ||
+            gate.action.proposal.domain !== 'mcp' ||
+            proposals.includes(gate.action.proposal.request.type)
+          )
+            return gate;
+          setup.add(input as object);
+
+          return null;
+        },
+      }),
+    },
+    run: async (input, ctx) =>
+      setup.has(input as object)
+        ? fail(
+            'This server needs its setup changed first (a repository MCP config to trust, or a server to fix), and a project orchestrator cannot start that. Tell the user to do it in Settings or in a regular thread.',
+          )
+        : tool.run(input, ctx),
+  };
 
   return refusing(
-    tool,
+    limited,
     `${tool.spec.description}\nProject orchestrator: only ${allowed.join(', ')} are available here. Adding, changing or removing servers is done in a regular thread or in Settings.`,
     ({action}) =>
       allowed.includes(action)

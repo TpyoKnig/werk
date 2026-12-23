@@ -166,7 +166,7 @@ test('an Orchestrator researches, shows and writes to services itself', async t 
 });
 
 test('an Orchestrator keeps to its project, its own reminders and no setup', async t => {
-  const {own, orchestrator, normal} = await both(t);
+  const {own, orchestrator, normal, ctx} = await both(t);
   const threads = inCatalog(own, 'werk', 'werk_threads').spec.parse;
   const item = {title: 'Test', branch: 'test', prompt: 'Do it'};
   assert.ok(threads({action: 'plan', items: [item]}).ok);
@@ -215,6 +215,63 @@ test('an Orchestrator keeps to its project, its own reminders and no setup', asy
     assert.ok(!refused.ok, action);
     assert.match(refused.error, setup);
   }
+
+  // Looking at a server must not turn into a setup card: trusting a repository's config or re-saving a broken server.
+  const mcpTool = inCatalog(own, 'werk', 'werk_mcp');
+  const service = ctx.mcpService!;
+
+  const look = async (
+    action: string,
+    server: Record<string, unknown>,
+    untrustedFiles: string[] = [],
+  ) => {
+    service.server = (() => ({
+      name: 'tracker',
+      scope: 'global',
+      ...server,
+    })) as unknown as typeof service.server;
+
+    service.view = (() => ({
+      servers: [],
+      untrustedFiles,
+    })) as unknown as typeof service.view;
+
+    service.missingSecrets = () => [];
+    const parsed = mcpTool.spec.parse({action, name: 'tracker'});
+    assert.ok(parsed.ok);
+    const gate = await mcpTool.policy.approval!(parsed.input, {} as never);
+    const result = gate
+      ? undefined
+      : await mcpTool.run(parsed.input, {} as never);
+
+    return {gate, result};
+  };
+
+  const broken = await look('status', {state: 'error', config: {command: 'x'}});
+  assert.equal(broken.gate, null);
+  assert.ok(!broken.result?.ok);
+  assert.match(broken.result?.output ?? '', /needs its setup changed/);
+
+  for (const action of ['status', 'sign_in']) {
+    const untrusted = await look(
+      action,
+      {state: 'untrusted', scope: 'project', config: {url: 'https://x.test'}},
+      ['.mcp.json'],
+    );
+
+    assert.equal(untrusted.gate, null, action);
+    assert.match(untrusted.result?.output ?? '', /needs its setup changed/);
+  }
+
+  // Signing in again is not setup: its card is shown.
+  const signIn = await look('sign_in', {
+    state: 'needs-auth',
+    config: {url: 'https://x.test'},
+  });
+
+  assert.ok(signIn.gate?.action.kind === 'app');
+  assert.ok(signIn.gate.action.proposal.domain === 'mcp');
+  assert.equal(signIn.gate.action.proposal.request.type, 'mcp.signIn');
 
   // Of werk_worktree, only a move between projects: it has no checkout to create or switch to.
   const worktree = inCatalog(own, 'werk', 'werk_worktree').spec.parse;
