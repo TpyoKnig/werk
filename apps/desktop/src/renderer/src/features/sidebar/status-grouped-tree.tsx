@@ -18,6 +18,7 @@ import {PlaceTree} from './place-tree';
 import {SidebarFold, SidebarFoldRow} from './sidebar-parts';
 import {ThreadGroupItems} from './thread-group-items';
 import {groupPlaceThreads} from './thread-groups';
+import {useMainDraft} from './use-main-draft';
 
 /**
  * A machine's places grouped by the status of their Linear issue: a caption per status (its icon, name and how many
@@ -33,6 +34,7 @@ export function StatusGroupedTree(
   const issues = useContext(ProjectIssuesContext);
   const [folds, setFolded] = usePlaceFolds(project.id);
   const projectsOn = useFeatureFlag('projects');
+  const hasMainDraft = useMainDraft(shared, pl);
 
   const placementWorktrees = useMemo(
     () => shared.visibleWorktrees.filter(w => (w.placement ?? 'local') === pl),
@@ -53,9 +55,11 @@ export function StatusGroupedTree(
         .filter(t => t.worktreeId === null && t.placement === pl)
         .map(t => ({id: t.id, issueId: t.issue?.id ?? null})),
       issues: issues?.[pl] ?? null,
-      // Outside Default there is no main checkout to list, so an empty fallback group only stays for a worktree being made.
+      // Outside Default there is no main checkout to list, so an empty fallback group only stays for a thread being
+      // drafted in the project or a worktree being made.
       emptyFallback:
         shared.groupId === 'default' ||
+        hasMainDraft ||
         shared.creating.some(
           c => c.groupId === shared.groupId && c.placement === pl,
         ),
@@ -78,6 +82,7 @@ export function StatusGroupedTree(
     pl,
     shared.groupId,
     shared.creating,
+    hasMainDraft,
   ]);
 
   return (

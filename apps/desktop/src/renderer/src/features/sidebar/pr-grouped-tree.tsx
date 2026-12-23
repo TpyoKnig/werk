@@ -16,6 +16,7 @@ import {groupByPr, type PrGroupKey} from './group-by-pr';
 import {folderFoldScope, usePlaceFolds} from './place-folds';
 import {PlaceTree} from './place-tree';
 import {SidebarFold, SidebarFoldRow} from './sidebar-parts';
+import {useMainDraft} from './use-main-draft';
 
 function PrGroupIcon({kind}: {kind: PrGroupKey}): ReactNode {
   switch (kind) {
@@ -79,6 +80,7 @@ export function PrGroupedTree(
   const {project, threads, activeThreadId, draftPlace} = shared;
   const [folds, setFolded] = usePlaceFolds(project.id);
   const projectsOn = useFeatureFlag('projects');
+  const hasMainDraft = useMainDraft(shared, pl);
 
   const groups = useMemo(() => {
     const worktrees = shared.visibleWorktrees.filter(
@@ -91,9 +93,11 @@ export function PrGroupedTree(
         t => t.worktreeId === null && t.placement === pl,
       ),
       prs: prs ?? {},
-      // Outside Default there is no main checkout to list, so an empty fallback group only stays for a worktree being made.
+      // Outside Default there is no main checkout to list, so an empty fallback group only stays for a thread being
+      // drafted in the project or a worktree being made.
       emptyFallback:
         shared.groupId === 'default' ||
+        hasMainDraft ||
         shared.creating.some(
           c => c.groupId === shared.groupId && c.placement === pl,
         ),
@@ -116,6 +120,7 @@ export function PrGroupedTree(
     pl,
     shared.groupId,
     shared.creating,
+    hasMainDraft,
   ]);
 
   return (

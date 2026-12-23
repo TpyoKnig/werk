@@ -82,6 +82,7 @@ import {
   SidebarMeta,
 } from './sidebar-parts';
 import type {GitActions} from './use-git-actions';
+import {useMainDraft} from './use-main-draft';
 import {useProjectSort} from './use-project-sort';
 import {mainMenu, worktreeMenu} from './worktree-menu';
 
@@ -341,6 +342,7 @@ export function PlaceTree({
   );
 
   const mainDrafting = group !== 'status' && shared.draftPlace === pl;
+  const hasMainDraft = useMainDraft(shared, pl);
   // Elsewhere the main checkout's row only holds threads linked to the group's issue status; No issue shows the rest.
   // A named project's Threads row lights for its own draft, and leaves the checkout's git activity to Default.
   const mainPlace = ownsMain
@@ -1139,7 +1141,9 @@ export function PlaceTree({
   return (
     <>
       {/* Threads assigned before git was initialized stay in their folder. Only Default owns the checkout. */}
-      {(mainThreads.length > 0 || mainDrafting || (isDefault && !inStatus)) &&
+      {(mainThreads.length > 0 ||
+        mainDrafting ||
+        (!inStatus && (isDefault || hasMainDraft))) &&
         (isDefault ? localGroup : threadsGroup)}
       {activeWorktreeGroups}
       {pending}
