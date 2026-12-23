@@ -543,23 +543,39 @@ const NOTION_MAX_ROW_PAGES = 5;
 const NOTION_MAX_ITEMS = 50;
 const NOTION_PEOPLE_TYPES = new Set(['person', 'people']);
 const NOTION_ASSIGNEE_NAME = /assign|owner|responsible|person|people/i;
-const NOTION_STATUS_NAME = /status|stage|state/i;
-/** A checkbox named like this marks a task done when ticked. */
-const NOTION_DONE_NAME = /done|complete|finished|closed|resolved|status/i;
-/** Names and labels that say a task isn't done, such as Not done, Incomplete or Unresolved. */
+const NOTION_STATUS_NAME = /^(?:status|stage|state)$/i;
+/** A checkbox with one of these names, and no other, marks a task done when ticked. */
+const NOTION_DONE_NAME =
+  /^(?:done|completed?|finished|closed|resolved|status)$/i;
+
+/** Labels that say a task isn't done, such as Not done, Incomplete or Unresolved. */
 const NOTION_NOT_DONE =
   /\b(?:not|un|in)[\s_-]*(?:done|complete|finished|closed|resolved)/i;
+
+/** Labels that say a task is done, such as Resolved or Shipped. */
+const NOTION_DONE_LABEL =
+  /\b(?:done|completed?|finished|closed|resolved|shipped)\b/i;
+
+/** Labels that say a task was dropped, such as Won't do. */
+const NOTION_WONT_DO = /\bwon[’']?t[\s_-]*(?:do|fix)\b|\bwontfix\b/i;
 /** A checkbox is ticked or not, so it holds no in-between status. */
 const NOTION_CHECKBOX_STATUSES = NOTION_DEFAULT_STATUSES.filter(
   s => s.type !== 'started',
 );
+
 const NOTION_DATABASE_TYPE = /database|data_source|data-source/i;
 const NOTION_DATA_SOURCE_TAG =
   /<data-source\s+url="(collection:\/\/[0-9a-z-]+)"/gi;
 
 const NOTION_TITLE_NAMES = ['name', 'title', 'task', 'task name'];
 
-type NotionSchema = Map<string, string>;
+interface NotionProperty {
+  type: string;
+  /** A status or select property's options, where the schema lists them. */
+  options: TodoStatusOption[];
+}
+
+type NotionSchema = Map<string, NotionProperty>;
 
 interface NotionDataSource {
   url: string;
@@ -659,15 +675,58 @@ function notionSchema(
   if (!obj) return out;
 
   for (const key of ['schema', 'properties']) {
-    for (const [name, prop] of Object.entries(asRecord(obj[key]) ?? {})) {
-      const type = asString(asRecord(prop)?.type);
-      if (type) out.set(name, type.toLowerCase());
+    for (const [name, value] of Object.entries(asRecord(obj[key]) ?? {})) {
+      const prop = asRecord(value);
+      const type = asString(prop?.type)?.toLowerCase();
+      if (prop && type)
+        out.set(name, {type, options: notionOptions(prop, type)});
     }
   }
 
   for (const v of Object.values(obj)) notionSchema(v, out, depth + 1);
 
   return out;
+}
+
+/** A status or select property's options, each typed by the status group it sits in. */
+function notionOptions(
+  prop: Record<string, unknown>,
+  type: string,
+): TodoStatusOption[] {
+  // The API nests options under the type's key; the MCP's schema lists them on the property.
+  const body = asRecord(prop[type]) ?? prop;
+  const list = (v: unknown) => (Array.isArray(v) ? (v as unknown[]) : []);
+  const name = (v: unknown) => asString(v) ?? asString(asRecord(v)?.name);
+
+  const options = list(body.options).map(o => ({
+    id: asString(asRecord(o)?.id),
+    label: name(o),
+  }));
+
+  const groups = new Map<string, string>();
+
+  for (const g of list(body.groups).map(asRecord)) {
+    const group = asString(g?.name);
+    if (!g || !group) continue;
+
+    for (const member of [
+      ...list(g.optionNames),
+      ...list(g.option_names),
+      ...list(g.options),
+      ...list(g.optionIds),
+      ...list(g.option_ids),
+    ]) {
+      // A member names its option, or gives its id.
+      const label =
+        options.find(o => o.id && o.id === member)?.label ?? name(member);
+
+      if (label) groups.set(label.toLowerCase(), group);
+    }
+  }
+
+  return options.flatMap(({label}) =>
+    label ? [notionStatusOption(label, groups.get(label.toLowerCase()))] : [],
+  );
 }
 
 function notionSource(url: string, value: unknown): NotionDataSource {
@@ -732,7 +791,7 @@ function notionPeopleProps(
   }
 
   const people = [...schema]
-    .filter(([, type]) => NOTION_PEOPLE_TYPES.has(type))
+    .filter(([, prop]) => NOTION_PEOPLE_TYPES.has(prop.type))
     .map(([name]) => name);
 
   const named = people.filter(name => NOTION_ASSIGNEE_NAME.test(name));
@@ -745,28 +804,53 @@ function notionStatusProp(
   names: string[],
   schema: NotionSchema | null,
 ): string | undefined {
+  const typed = (n: string) => schema?.get(n)?.type;
+
   if (!schema) {
     return (
-      names.find(n => n.toLowerCase() === 'status') ??
-      names.find(n => NOTION_STATUS_NAME.test(n))
+      names.find(n => n.trim().toLowerCase() === 'status') ??
+      names.find(n => NOTION_STATUS_NAME.test(n.trim()))
     );
   }
 
   return (
-    names.find(n => schema.get(n) === 'status') ??
-    names.find(n => schema.get(n) === 'select' && NOTION_STATUS_NAME.test(n)) ??
+    names.find(n => typed(n) === 'status') ??
     names.find(
-      n =>
-        schema.get(n) === 'checkbox' &&
-        NOTION_DONE_NAME.test(n) &&
-        !NOTION_NOT_DONE.test(n),
-    )
+      n => typed(n) === 'select' && NOTION_STATUS_NAME.test(n.trim()),
+    ) ??
+    names.find(n => typed(n) === 'checkbox' && NOTION_DONE_NAME.test(n.trim()))
   );
 }
 
+/** Notion's status groups (To-do, In progress, Complete) say more than a label's words. */
+function notionStatusType(label: string, group = ''): TodoStatusType {
+  if (NOTION_NOT_DONE.test(label)) return 'unstarted';
+  if (NOTION_WONT_DO.test(label)) return 'canceled';
+  if (/complete|done/i.test(group)) return 'completed';
+  if (/progress/i.test(group)) return 'started';
+  if (/to-?do|not started/i.test(group)) return 'unstarted';
+  if (NOTION_DONE_LABEL.test(label)) return 'completed';
+
+  return mapLinearStatusType(label);
+}
+
+function notionStatusOption(label: string, group?: string): TodoStatusOption {
+  const known = NOTION_DEFAULT_STATUSES.find(
+    s => s.label.toLowerCase() === label.toLowerCase(),
+  );
+
+  return {
+    id: known?.id ?? label.toLowerCase().replace(/\s+/g, '-'),
+    label,
+    type: notionStatusType(label, group),
+  };
+}
+
+/** A row's status, as the option of its property where the schema lists that. */
 function notionStatus(
   raw: unknown,
   checkbox: boolean,
+  options: TodoStatusOption[] = [],
 ): TodoStatusOption | undefined {
   if (checkbox) {
     const done = raw === true || raw === '__YES__' || raw === 'true';
@@ -775,19 +859,16 @@ function notionStatus(
   }
 
   const label = asString(raw) ?? asString(asRecord(raw)?.name);
-  if (!label) return NOTION_DEFAULT_STATUSES[0];
-  const known = NOTION_DEFAULT_STATUSES.find(
-    s => s.label.toLowerCase() === label.toLowerCase(),
-  );
+
+  if (!label) {
+    return (
+      options.find(s => s.type === 'unstarted') ?? NOTION_DEFAULT_STATUSES[0]
+    );
+  }
 
   return (
-    known ?? {
-      id: label.toLowerCase().replace(/\s+/g, '-'),
-      label,
-      type: NOTION_NOT_DONE.test(label)
-        ? 'unstarted'
-        : mapLinearStatusType(label),
-    }
+    options.find(s => s.label.toLowerCase() === label.toLowerCase()) ??
+    notionStatusOption(label)
   );
 }
 
@@ -796,7 +877,7 @@ function notionTitle(
   schema: NotionSchema | null,
 ) {
   const titleProp = schema
-    ? [...schema].find(([, type]) => type === 'title')?.[0]
+    ? [...schema].find(([, prop]) => prop.type === 'title')?.[0]
     : undefined;
 
   const name =
@@ -822,14 +903,19 @@ function notionRowRecord(
   const title = notionTitle(row, source.schema);
   if (!externalId || !title) return null;
 
-  const statusProp = notionStatusProp(Object.keys(row), source.schema);
-  const checkbox = Boolean(
-    statusProp && source.schema?.get(statusProp) === 'checkbox',
+  const statusProp = notionStatusProp(
+    source.schema ? [...source.schema.keys()] : Object.keys(row),
+    source.schema,
   );
 
+  const prop = statusProp ? source.schema?.get(statusProp) : undefined;
+  const checkbox = prop?.type === 'checkbox';
+  // Status is offered for change only where the schema confirms the property and its options.
+  const options = checkbox ? NOTION_CHECKBOX_STATUSES : (prop?.options ?? []);
   const remoteStatus = notionStatus(
     statusProp ? row[statusProp] : undefined,
     checkbox,
+    options,
   );
 
   return {
@@ -839,10 +925,11 @@ function notionRowRecord(
     remoteStatus,
     completed:
       remoteStatus?.type === 'completed' || remoteStatus?.type === 'canceled',
-    statusOptions: checkbox
-      ? NOTION_CHECKBOX_STATUSES
-      : NOTION_DEFAULT_STATUSES,
-    statusProperty: statusProp ? {name: statusProp, checkbox} : undefined,
+    statusOptions: options,
+    statusProperty:
+      statusProp && options.length > 0
+        ? {name: statusProp, checkbox}
+        : undefined,
     updatedAt: now,
   };
 }
@@ -863,7 +950,7 @@ async function syncNotionAssigned(
 
   if (!rowsTool) {
     return notionEmpty(
-      "This Notion connection can't list database rows. Reconnect Notion to update its tools.",
+      "This Notion connection can't list database rows, so tasks assigned to you can't be shown. Enter a search filter in the Notion source's settings to list matching pages instead.",
     );
   }
 
@@ -915,7 +1002,7 @@ async function syncNotionAssigned(
     .filter(
       s =>
         !s.schema ||
-        ([...s.schema.values()].some(t => NOTION_PEOPLE_TYPES.has(t)) &&
+        ([...s.schema.values()].some(p => NOTION_PEOPLE_TYPES.has(p.type)) &&
           notionStatusProp([...s.schema.keys()], s.schema) !== undefined),
     )
     // Sources whose schema shows they hold tasks go first.
@@ -1024,7 +1111,8 @@ const notionAdapter: TodoAdapter = {
         completed:
           remoteStatus?.type === 'completed' ||
           remoteStatus?.type === 'canceled',
-        statusOptions: NOTION_DEFAULT_STATUSES,
+        // A search result carries no schema to confirm a status property, so none is written.
+        statusOptions: [],
         updatedAt: now,
       });
     }
@@ -1034,15 +1122,24 @@ const notionAdapter: TodoAdapter = {
   async update(mcp, config, item, patch) {
     if (!patch.statusId && patch.completed === undefined) return;
     const server = config.mcpServer ?? 'notion';
-    // Records cached before the property was kept, and search results, name none.
-    const prop = item.statusProperty ?? {name: 'Status', checkbox: false};
-    const opt = patch.statusId
-      ? NOTION_DEFAULT_STATUSES.find(s => s.id === patch.statusId)
-      : patch.completed
-        ? NOTION_DEFAULT_STATUSES[2]
-        : NOTION_DEFAULT_STATUSES[0];
+    // Only a property the database schema confirmed is written, and only with one of its options.
+    const prop = item.statusProperty;
+    const options = prop ? (item.statusOptions ?? []) : [];
+    const done = (s: TodoStatusOption) =>
+      s.type === 'completed' || s.type === 'canceled';
 
-    if (!opt) return;
+    const reopen = () =>
+      options.find(s => s.type === 'unstarted') ?? options.find(s => !done(s));
+
+    const opt = patch.statusId
+      ? options.find(s => s.id === patch.statusId)
+      : patch.completed
+        ? options.find(s => s.type === 'completed')
+        : reopen();
+
+    if (!prop || !opt) {
+      throw new Error("This Notion task's status can't be changed here.");
+    }
 
     const value = !prop.checkbox
       ? opt.label
@@ -1059,12 +1156,8 @@ const notionAdapter: TodoAdapter = {
     });
 
     if (!res.ok) throw new Error(res.error ?? 'Failed to update Notion page.');
-    const written = notionStatus(value, prop.checkbox) ?? opt;
 
-    return {
-      remoteStatus: written,
-      completed: written.type === 'completed',
-    };
+    return {remoteStatus: opt, completed: done(opt)};
   },
 };
 

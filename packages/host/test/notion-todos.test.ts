@@ -828,9 +828,19 @@ describe('notion todo sync', () => {
       completed: true,
     });
 
-    const started = await TODO_ADAPTERS.notion.update!(box.mcp, config, boxed, {
-      statusId: 'in-progress',
-    });
+    const reopened = await TODO_ADAPTERS.notion.update!(
+      box.mcp,
+      config,
+      boxed,
+      {completed: false},
+    );
+
+    // In progress isn't one of a checkbox's options.
+    await assert.rejects(
+      TODO_ADAPTERS.notion.update!(box.mcp, config, boxed, {
+        statusId: 'in-progress',
+      }),
+    );
 
     assert.deepEqual(
       updates(box.calls).map(d => d.properties),
@@ -838,7 +848,7 @@ describe('notion todo sync', () => {
     );
 
     assert.deepEqual(
-      [done, started].map(p => [p?.remoteStatus?.id, p?.completed]),
+      [done, reopened].map(p => [p?.remoteStatus?.id, p?.completed]),
       [
         ['done', true],
         ['not-started', false],
@@ -933,15 +943,16 @@ describe('notion todo sync', () => {
         Status: {
           type: 'status',
           options: [
-            {name: 'Not started'},
-            {name: 'In progress'},
-            {name: 'Done'},
-            {name: 'Approved'},
+            {id: 'o1', name: 'Not started'},
+            {id: 'o2', name: 'In progress'},
+            {id: 'o3', name: 'Done'},
+            {id: 'o4', name: 'Approved'},
           ],
+          // Groups name their options, or list their ids.
           groups: [
             {name: 'To-do', optionNames: ['Not started']},
             {name: 'In progress', optionNames: ['In progress']},
-            {name: 'Complete', optionNames: ['Done', 'Approved']},
+            {name: 'Complete', optionIds: ['o3', 'o4']},
           ],
         },
       },
