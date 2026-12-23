@@ -287,7 +287,13 @@ export class LocalSandbox implements Sandbox {
 
     // Resolve symlinks on the deepest existing ancestor so links can't point outside the mount.
     let existing = abs;
-    while (!existsSync(existing)) existing = path.dirname(existing);
+
+    while (!existsSync(existing)) {
+      const parent = path.dirname(existing);
+      if (parent === existing) break;
+      existing = parent;
+    }
+
     const real = path.join(
       realpathSync(existing),
       path.relative(existing, abs),
@@ -334,11 +340,15 @@ export class LocalSandbox implements Sandbox {
             sandboxed && this.backend === 'seatbelt',
           );
 
+          const isWin = process.platform === 'win32';
+
           return spawn(file, args, {
             cwd,
             env: commandEnv(process.env),
             stdio: ['ignore', 'pipe', 'pipe'],
-            detached: process.platform !== 'win32',
+            detached: !isWin,
+            windowsHide: true,
+            ...(isWin && {windowsVerbatimArguments: true}),
           });
         })();
 
@@ -348,12 +358,25 @@ export class LocalSandbox implements Sandbox {
     const kill = () => {
       if (child.exitCode !== null) return;
 
-      if (process.platform !== 'win32' && child.pid) {
-        try {
-          process.kill(-child.pid, 'SIGKILL');
+      if (child.pid) {
+        if (process.platform === 'win32') {
+          try {
+            spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+              stdio: 'ignore',
+              windowsHide: true,
+            })
+              .on('error', () => {})
+              .unref();
 
-          return;
-        } catch {}
+            return;
+          } catch {}
+        } else {
+          try {
+            process.kill(-child.pid, 'SIGKILL');
+
+            return;
+          } catch {}
+        }
       }
 
       child.kill('SIGKILL');
@@ -479,20 +502,31 @@ function resolveRealPath(p: string): string {
   }
 }
 
-const inside = (dir: string, p: string) =>
-  p === dir || p.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
+const inside = (dir: string, p: string) => {
+  const a = process.platform === 'win32' ? dir.toLowerCase() : dir;
+  const b = process.platform === 'win32' ? p.toLowerCase() : p;
+
+  return b === a || b.startsWith(a.endsWith(path.sep) ? a : a + path.sep);
+};
 
 function expandHome(p: string): string {
   const home = os.homedir();
   if (p === '~') return home;
 
-  return p.startsWith('~/') ? path.join(home, p.slice(2)) : p;
+  return p.startsWith('~/') || p.startsWith('~\\')
+    ? path.join(home, p.slice(2))
+    : p;
 }
 
 /** The folder to allow for a path outside the workspace: the git repository it's in, else the folder that holds it. */
 function folderFor(real: string): string {
   let dir = real;
-  while (!existsSync(dir)) dir = path.dirname(dir);
+
+  while (!existsSync(dir)) {
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
 
   try {
     if (!statSync(dir).isDirectory()) dir = path.dirname(dir);

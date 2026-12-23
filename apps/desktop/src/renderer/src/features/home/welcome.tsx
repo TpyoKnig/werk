@@ -229,7 +229,12 @@ export function Welcome({
       const paths = await api.pickFolders();
       const first = paths?.[0];
       if (!paths || !first) return;
-      const name = first.split('/').filter(Boolean).pop() ?? 'Workspace';
+      const name =
+        first
+          .split(/[\\/]+/)
+          .filter(Boolean)
+          .pop() ?? 'Workspace';
+
       await host.createProject({
         name,
         sources: paths.map(path => ({kind: 'folder' as const, path})),

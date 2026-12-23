@@ -1,4 +1,3 @@
-import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {
   existsSync,
@@ -6,7 +5,6 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
-  rmSync,
   unlinkSync,
 } from 'node:fs';
 import {createServer} from 'node:net';
@@ -15,6 +13,7 @@ import {join, resolve} from 'node:path';
 
 import EmbeddedPostgresImport from 'embedded-postgres';
 
+import {osPlatform} from '../../platform';
 import {ServerSql} from './server-sql';
 import type {Sql, SqlValue} from './sql';
 
@@ -54,7 +53,7 @@ const PG_PASSWORD = 'loop-local-pg';
 /** Stable Postgres schema name for a directory, so profiles stay isolated on a shared local Postgres cluster. */
 export function localPgSchema(dir: string): string {
   const hash = createHash('sha256')
-    .update(resolve(dir))
+    .update(osPlatform.pathKey(dir))
     .digest('hex')
     .slice(0, 16);
 
@@ -102,25 +101,7 @@ function normalizePath(p: string): string {
   }
 }
 
-/** Returns the command line for `pid` on POSIX, `null` if it exited, or `undefined` if it cannot be inspected. */
-function processCommand(pid: number): string | null | undefined {
-  if (process.platform === 'win32') return undefined;
-
-  try {
-    const out = execFileSync('ps', ['-p', String(pid), '-o', 'command='], {
-      encoding: 'utf8',
-      timeout: 2_000,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-
-    return out || null;
-  } catch (err) {
-    // `ps` exits with status 1 when the process no longer exists.
-    if ((err as {status?: number}).status === 1) return null;
-
-    return undefined;
-  }
-}
+const processCommand = (pid: number) => osPlatform.processCommand(pid);
 
 function isPostgresCommand(cmd: string): boolean {
   return /(?:^|\/|\\)postgres(?:\.exe)?(?:\s|$)/i.test(cmd);
@@ -167,7 +148,11 @@ export async function clearStalePid(
 
     // A `postmaster.pid` copied from another live cluster (e.g. APFS clone) points at a different directory:
     // remove our stale copy without touching that other cluster's process.
-    if (recordedDir && normalizePath(recordedDir) !== targetDir) {
+    if (
+      recordedDir &&
+      osPlatform.pathKey(normalizePath(recordedDir)) !==
+        osPlatform.pathKey(targetDir)
+    ) {
       unlinkSync(pidFile);
 
       return;
@@ -194,9 +179,14 @@ export async function clearStalePid(
     }
 
     const dirCandidates = new Set([pgDir, resolve(pgDir), targetDir]);
+    const cmdFold = osPlatform.matchFold(cmd);
     const matchesThisDir =
-      (recordedDir && normalizePath(recordedDir) === targetDir) ||
-      [...dirCandidates].some(dir => cmd.includes(dir));
+      (recordedDir &&
+        osPlatform.pathKey(normalizePath(recordedDir)) ===
+          osPlatform.pathKey(targetDir)) ||
+      [...dirCandidates].some(dir =>
+        cmdFold.includes(osPlatform.matchFold(dir)),
+      );
 
     if (!matchesThisDir) {
       unlinkSync(pidFile);
@@ -208,25 +198,13 @@ export async function clearStalePid(
     const log = onLog ?? (line => console.error(`[pg] ${line}`));
     log(`stopping orphaned postgres (pid ${pid}) for ${pgDir}`);
 
-    try {
-      process.kill(pid, 'SIGINT');
-    } catch {
-      // Already exited.
-    }
+    osPlatform.killProcessTree(pid, 'SIGINT');
 
     let exited = await waitForExit(pid, 3_000);
 
     if (!exited) {
-      log(
-        `orphaned postgres (pid ${pid}) did not exit on SIGINT; sending SIGKILL`,
-      );
-
-      try {
-        process.kill(pid, 'SIGKILL');
-      } catch {
-        // Already exited.
-      }
-
+      log(`orphaned postgres (pid ${pid}) did not exit; forcing termination`);
+      osPlatform.killProcessTree(pid, 'SIGKILL');
       exited = await waitForExit(pid, 1_000);
     }
 
@@ -435,11 +413,11 @@ export async function openLocalPostgres(dir?: string): Promise<Sql> {
 
     return new EmbeddedPostgresSql(inner, async () => {
       await cluster.stop();
-      if (!persistent) rmSync(databaseDir, {recursive: true, force: true});
+      if (!persistent) osPlatform.rmSync(databaseDir);
     });
   } catch (err) {
     await cluster.stop().catch(() => {});
-    if (!persistent) rmSync(databaseDir, {recursive: true, force: true});
+    if (!persistent) osPlatform.rmSync(databaseDir);
     throw err;
   }
 }

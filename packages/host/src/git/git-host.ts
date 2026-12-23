@@ -8,7 +8,6 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
-  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
@@ -16,7 +15,14 @@ import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {promisify} from 'node:util';
 
+import {osPlatform} from '../platform';
+
 const run = promisify(execFile);
+
+const gitArgs = (args: readonly string[]): string[] => [
+  ...osPlatform.gitFlags,
+  ...args,
+];
 
 /**
  * Prevents read-only git commands (diff, ls-files, log, rev-parse, etc.) from taking optional locks or rewriting
@@ -28,8 +34,8 @@ const gitEnv = (
   env?: Record<string, string>,
 ): NodeJS.ProcessEnv =>
   args.includes('core.untrackedCache=true')
-    ? {...process.env, ...env}
-    : {...process.env, GIT_OPTIONAL_LOCKS: '0', ...env};
+    ? osPlatform.mergeEnv(process.env, env)
+    : osPlatform.mergeEnv(process.env, {GIT_OPTIONAL_LOCKS: '0', ...env});
 
 /** Caps concurrent local `git` child processes so a multi-hook refresh burst cannot saturate CPU/I/O on large repos. */
 export const MAX_CONCURRENT_GIT = 8;
@@ -173,10 +179,11 @@ function gitTimeoutMs(args: readonly string[]): number | undefined {
 export const localGit: GitHost = {
   async git(cwd, args, env = {}) {
     return withGitSlot(async () => {
-      const {stdout} = await run('git', ['-C', cwd, ...args], {
+      const {stdout} = await run('git', gitArgs(['-C', cwd, ...args]), {
         env: gitEnv(args, env),
         maxBuffer: 256 * 1024 * 1024,
         timeout: gitTimeoutMs(args),
+        windowsHide: true,
       });
 
       return stdout.trim();
@@ -185,11 +192,12 @@ export const localGit: GitHost = {
   async gitRaw(cwd, args, env) {
     return withGitSlot(async () => {
       try {
-        const {stdout} = await run('git', [...args], {
+        const {stdout} = await run('git', gitArgs(args), {
           cwd,
           maxBuffer: 20 * 1024 * 1024,
           env: gitEnv(args, env),
           timeout: gitTimeoutMs(args),
+          windowsHide: true,
         });
 
         return stdout;
@@ -248,7 +256,7 @@ export const localGit: GitHost = {
     }
   },
   async remove(abs) {
-    rmSync(abs, {recursive: true, force: true});
+    osPlatform.rmSync(abs, {recursive: true, force: true});
   },
 };
 
@@ -267,12 +275,13 @@ export function localGitBuffer(
       new Promise((resolve, reject) =>
         execFile(
           'git',
-          [...args],
+          gitArgs(args),
           {
             cwd,
             encoding: 'buffer',
             maxBuffer: 512 * 1024 * 1024,
             env: gitEnv(args),
+            windowsHide: true,
           },
           (err, stdout, stderr) =>
             err
@@ -292,9 +301,10 @@ export function localGitWithInput(
   return withGitSlot(
     () =>
       new Promise((resolve, reject) => {
-        const child = spawn('git', [...args], {
+        const child = spawn('git', gitArgs(args), {
           cwd,
           env: gitEnv(args),
+          windowsHide: true,
         });
 
         const chunks: Buffer[] = [];
@@ -328,8 +338,8 @@ export function localGitProbe(
       new Promise(done =>
         execFile(
           'git',
-          ['-C', cwd, ...args],
-          {timeout: timeoutMs, env: gitEnv(args)},
+          gitArgs(['-C', cwd, ...args]),
+          {timeout: timeoutMs, env: gitEnv(args), windowsHide: true},
           (error, stdout) => {
             if (!error) return done({code: 0, stdout});
             const code = typeof error.code === 'number' ? error.code : null;

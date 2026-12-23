@@ -159,6 +159,7 @@ const child = spawn(
   ['dev', '--watch', ...process.argv.slice(2)],
   {
     stdio: 'inherit',
+    shell: process.platform === 'win32',
     env: {
       ...process.env,
       N8N_WERK_LOCAL_PG_URL: pg.url,

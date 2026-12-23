@@ -24,7 +24,7 @@ import {openFeedback} from '@/features/feedback';
 import {ModStatusPills} from '@/features/mods';
 import {useLatest} from '@/lib/hooks';
 import {local} from '@/lib/host';
-import {IS_MAC} from '@/lib/platform';
+import {IS_MAC, platformUi} from '@/lib/platform';
 import {shortcutHint} from '@/lib/shortcuts';
 import {cn} from '@/lib/utils';
 
@@ -115,7 +115,7 @@ export function WindowBar({
     // The background shorthand also overrides any image layers a theme gives [data-chrome].
     <header
       data-chrome="bar"
-      className="flex h-10 shrink-0 items-center gap-0.5 pr-2 select-none [background:var(--color-floor)] [-webkit-app-region:drag] [&_:is(button,input,[role=tab])]:[-webkit-app-region:no-drag]"
+      className={`flex h-10 shrink-0 items-center gap-0.5 ${platformUi().barRightPadding} select-none [background:var(--color-floor)] [-webkit-app-region:drag] [&_:is(button,input,[role=tab])]:[-webkit-app-region:no-drag]`}
     >
       {/* As wide as the rail and the sidebar together, so the breadcrumb lines up with the page and follows the
           sidebar as it's resized. With the sidebar hidden it shrinks to fit its buttons. */}

@@ -185,7 +185,14 @@ export class Terminals {
     if (!s) return;
     this.shells.delete(id);
     if (s.timer) clearTimeout(s.timer);
-    if (!s.exited) s.pty?.kill();
+
+    if (!s.exited) {
+      try {
+        s.pty?.kill();
+      } catch {
+        // ConPTY can throw if the process already exited.
+      }
+    }
   }
 
   shutdown(): void {
@@ -242,9 +249,31 @@ function ensureSpawnHelper(): void {
   }
 }
 
+function findOnPath(executable: string): string | undefined {
+  const pathKey =
+    Object.keys(process.env).find(k => k.toLowerCase() === 'path') ?? 'PATH';
+
+  const raw = process.env[pathKey];
+  if (!raw) return undefined;
+
+  for (const dir of raw.split(';')) {
+    if (!dir) continue;
+    const candidate = join(dir, executable);
+    if (existsSync(candidate)) return candidate;
+  }
+
+  return undefined;
+}
+
 function shellCommand(): string {
-  if (process.platform === 'win32')
-    return process.env.COMSPEC || 'powershell.exe';
+  if (process.platform === 'win32') {
+    return (
+      findOnPath('pwsh.exe') ??
+      findOnPath('powershell.exe') ??
+      process.env.COMSPEC ??
+      'powershell.exe'
+    );
+  }
 
   return process.env.SHELL || '/bin/zsh';
 }
@@ -252,22 +281,34 @@ function shellCommand(): string {
 /** The app's environment, minus what only makes sense to Electron itself, plus any user-configured variables. */
 function shellEnv(extra?: TerminalShellEnvVar[]): Record<string, string> {
   const env = Object.create(null) as Record<string, string>;
+  const isWin = process.platform === 'win32';
+  const keyIndex = isWin ? new Map<string, string>() : undefined;
+
+  const setKey = (key: string, value: string) => {
+    if (keyIndex) {
+      const existing = keyIndex.get(key.toLowerCase());
+      if (existing && existing !== key) delete env[existing];
+      keyIndex.set(key.toLowerCase(), key);
+    }
+
+    env[key] = value;
+  };
 
   for (const [key, value] of Object.entries(process.env)) {
-    if (value !== undefined && !key.startsWith('ELECTRON_')) env[key] = value;
+    if (value !== undefined && !key.startsWith('ELECTRON_')) setKey(key, value);
   }
 
-  env.TERM = 'xterm-256color';
-  env.COLORTERM = 'truecolor';
+  setKey('TERM', 'xterm-256color');
+  setKey('COLORTERM', 'truecolor');
 
   if (extra) {
     for (const entry of extra) {
       const key = entry.key.trim();
-      if (isValidEnvVarKey(key)) env[key] = entry.value;
+      if (isValidEnvVarKey(key)) setKey(key, entry.value);
     }
   }
 
-  env.TERM_PROGRAM = 'n8n Werk';
+  setKey('TERM_PROGRAM', 'n8n Werk');
 
   return env;
 }

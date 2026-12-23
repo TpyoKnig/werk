@@ -876,8 +876,8 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.on(signal, () => (app.isReady() ? app.quit() : app.exit(0)));
 }
 
-// A dev instance whose dev server died is reparented to launchd; nothing would ever stop it.
-if (process.env.ELECTRON_RENDERER_URL) {
+// A dev instance whose dev server died is reparented to launchd/init on POSIX; nothing would ever stop it.
+if (process.env.ELECTRON_RENDERER_URL && process.platform !== 'win32') {
   const parent = process.ppid;
   setInterval(() => {
     if (process.ppid !== parent) app.quit();

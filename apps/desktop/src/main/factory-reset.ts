@@ -72,7 +72,7 @@ export async function worktreesAtRisk(
         const {stdout} = await run(
           'git',
           ['-C', path, 'status', '--porcelain', '--branch'],
-          {timeout: 15_000, maxBuffer: 64 * 1024 * 1024},
+          {timeout: 15_000, maxBuffer: 64 * 1024 * 1024, windowsHide: true},
         );
 
         const [head = '', ...files] = stdout.trimEnd().split('\n');

@@ -7,6 +7,7 @@ import {pushChannels} from '@n8n-werk/protocol/host-api/ipc-channels';
 import {PREVIEW_SCHEME} from '@n8n-werk/protocol/host-api/preview';
 import {
   BrowserWindow,
+  type BrowserWindowConstructorOptions,
   clipboard,
   type IpcMainInvokeEvent,
   shell,
@@ -27,6 +28,28 @@ export const APP_ICON =
 
 /** The preload every page of the app's own renderer gets. */
 export const PRELOAD = join(__dirname, '../preload/index.js');
+
+const TITLE_BAR_OPTIONS: Record<
+  string,
+  Partial<BrowserWindowConstructorOptions>
+> = {
+  darwin: {
+    titleBarStyle: 'hidden',
+    trafficLightPosition: {x: 16, y: 13},
+  },
+  win32: {
+    titleBarStyle: 'hidden',
+    titleBarOverlay: {
+      color: '#00000000',
+      symbolColor: '#5c5a55',
+      height: 40,
+    },
+    autoHideMenuBar: true,
+  },
+  linux: {
+    titleBarStyle: 'default',
+  },
+};
 
 /** Loads one of the renderer's pages: from the dev server in a dev build, from the built files otherwise. */
 export function loadRendererPage(
@@ -162,10 +185,7 @@ export class MainWindow {
         ? {icon: APP_ICON}
         : {}),
       // The window controls sit centred in the renderer's 40px top bar (see window-bar.tsx).
-      titleBarStyle: process.platform === 'darwin' ? 'hidden' : 'default',
-      ...(process.platform === 'darwin'
-        ? {trafficLightPosition: {x: 16, y: 13}}
-        : {}),
+      ...(TITLE_BAR_OPTIONS[process.platform] ?? TITLE_BAR_OPTIONS.linux),
       webPreferences: {
         preload: PRELOAD,
         additionalArguments: this.preloadArgs,

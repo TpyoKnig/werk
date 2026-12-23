@@ -213,7 +213,7 @@ export async function repairMigratedWorktrees(
             'repair',
             pair.worktreePath,
           ],
-          {timeout: 15_000},
+          {timeout: 15_000, windowsHide: true},
           err => {
             if (err) failed++;
             else repaired++;

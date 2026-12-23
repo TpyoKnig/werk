@@ -8,3 +8,40 @@ export const PLATFORM: 'darwin' | 'linux' | 'win32' = IS_MAC
   : typeof navigator !== 'undefined' && navigator.platform.startsWith('Win')
     ? 'win32'
     : 'linux';
+
+export interface PlatformUiCopy {
+  /** Short name of the OS file manager (e.g. Finder, Explorer, file manager). */
+  fileManager: string;
+  /** Right padding on the custom title bar to clear native window controls. */
+  barRightPadding: string;
+  /** Description of the local OS sandbox toggle in Settings. */
+  localSandboxDescription: string;
+}
+
+const DEFAULT_SANDBOX_DESC =
+  'Limit local shell commands to the workspace and temp folders with the OS sandbox. Full access threads always run unsandboxed.';
+
+const PLATFORM_UI: Record<string, PlatformUiCopy> = {
+  darwin: {
+    fileManager: 'Finder',
+    barRightPadding: 'pr-2',
+    localSandboxDescription: DEFAULT_SANDBOX_DESC,
+  },
+  win32: {
+    fileManager: 'Explorer',
+    barRightPadding: 'pr-[140px]',
+    localSandboxDescription:
+      'Native Windows commands currently run unsandboxed. WSL 2 workspaces use Linux Bubblewrap isolation.',
+  },
+  linux: {
+    fileManager: 'file manager',
+    barRightPadding: 'pr-2',
+    localSandboxDescription:
+      'Requires Bubblewrap and user namespaces. Commands use workspace and approved folders, with private home and temp folders. Full access bypasses isolation.',
+  },
+};
+
+/** Declarative OS UI labels and chrome sizing, so components don't branch on platform strings. */
+export function platformUi(os: string = PLATFORM): PlatformUiCopy {
+  return PLATFORM_UI[os] ?? PLATFORM_UI.linux!;
+}

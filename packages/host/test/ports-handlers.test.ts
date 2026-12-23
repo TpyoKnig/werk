@@ -11,8 +11,10 @@ import type {Place} from '@n8n-werk/protocol/host-api/inputs';
 import type {AppContext} from '../src/app-context.ts';
 import {
   authorizedToStop,
+  isCommandOwnedByPlace,
   isOwnedByPlace,
   parseLsofListeners,
+  parseWindowsListeners,
   portsHandlers,
 } from '../src/handlers/ports-handlers.ts';
 
@@ -52,6 +54,82 @@ test('a checkout folder owns its own path and subfolders, not siblings', () => {
   assert.equal(isOwnedByPlace('/work/app-other', folders), false);
   assert.equal(isOwnedByPlace('/work/other', folders), false);
   assert.equal(isOwnedByPlace(null, folders), false);
+});
+
+test('isOwnedByPlace and parseWindowsListeners handle Windows paths and single/array JSON', () => {
+  const folders = ['C:\\Users\\Alice\\Projects\\app'];
+  assert.equal(
+    isOwnedByPlace(
+      'c:\\users\\alice\\projects\\app\\packages\\web',
+      folders,
+      true,
+    ),
+    true,
+  );
+
+  assert.equal(
+    isOwnedByPlace('C:\\Users\\Alice\\Projects\\app-other', folders, true),
+    false,
+  );
+
+  assert.equal(
+    isCommandOwnedByPlace(
+      '"C:\\Program Files\\nodejs\\node.exe" C:\\Users\\Alice\\Projects\\app\\server.js',
+      folders,
+    ),
+    true,
+  );
+
+  // Single-object JSON (PowerShell ConvertTo-Json unwraps 1-element arrays).
+  const single = JSON.stringify({
+    pid: 4242,
+    port: 5173,
+    address: '127.0.0.1',
+    name: 'node.exe',
+    command: 'node.exe C:\\Users\\Alice\\Projects\\app\\vite.js',
+  });
+
+  assert.deepEqual(parseWindowsListeners(single, folders), [
+    {
+      port: 5173,
+      pid: 4242,
+      processName: 'node',
+      command: 'node.exe C:\\Users\\Alice\\Projects\\app\\vite.js',
+      ownedByPlace: true,
+      bindAddress: '127.0.0.1',
+      protocol: 'TCP',
+    },
+  ]);
+
+  // Array JSON with IPv4/IPv6 duplicate on same pid/port.
+  const multi = JSON.stringify([
+    {
+      pid: 100,
+      port: 3000,
+      address: '0.0.0.0',
+      name: 'python.exe',
+      command: 'python -m http.server',
+    },
+    {
+      pid: 100,
+      port: 3000,
+      address: '::',
+      name: 'python.exe',
+      command: 'python -m http.server',
+    },
+  ]);
+
+  assert.deepEqual(parseWindowsListeners(multi, folders), [
+    {
+      port: 3000,
+      pid: 100,
+      processName: 'python',
+      command: 'python -m http.server',
+      ownedByPlace: false,
+      bindAddress: '*',
+      protocol: 'TCP',
+    },
+  ]);
 });
 
 test('stop is refused for a pid/port the current scan does not report as listening and owned', () => {

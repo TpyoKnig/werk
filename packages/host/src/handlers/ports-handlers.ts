@@ -10,6 +10,7 @@ import type {
 
 import type {AppContext} from '../app-context';
 import type {Handlers} from '../dispatcher';
+import {osPlatform} from '../platform';
 
 const execFileAsync = promisify(execFile);
 
@@ -110,16 +111,113 @@ function parsePsCommands(output: string): Map<number, string> {
   return result;
 }
 
+/**
+ * Parses PowerShell `Get-NetTCPConnection` + `Win32_Process` JSON output into listening ports.
+ * Accepts either a single object (PowerShell's `ConvertTo-Json` unwraps 1-element arrays) or an array.
+ */
+export function parseWindowsListeners(
+  output: string,
+  folders: readonly string[],
+): ListeningPort[] {
+  const trimmed = output.trim();
+  if (!trimmed) return [];
+
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return [];
+  }
+
+  const rows = Array.isArray(parsed) ? parsed : [parsed];
+  const seen = new Set<string>();
+  const out: ListeningPort[] = [];
+
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const r = row as Record<string, unknown>;
+    const pid = Number(r.pid);
+    const port = Number(r.port);
+
+    if (
+      !Number.isInteger(pid) ||
+      pid <= 0 ||
+      !Number.isInteger(port) ||
+      port < 1 ||
+      port > 65535
+    ) {
+      continue;
+    }
+
+    const key = `${pid}:${port}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const address =
+      typeof r.address === 'string' && r.address
+        ? r.address === '0.0.0.0' || r.address === '::'
+          ? '*'
+          : r.address
+        : '*';
+
+    const processName =
+      typeof r.name === 'string' && r.name
+        ? r.name.replace(/\.exe$/i, '')
+        : null;
+
+    const command =
+      typeof r.command === 'string' && r.command ? r.command : null;
+
+    const ownedByPlace = isCommandOwnedByPlace(command, folders);
+
+    out.push({
+      port,
+      pid,
+      processName,
+      command,
+      ownedByPlace,
+      bindAddress: address,
+      protocol: 'TCP',
+    });
+  }
+
+  return out;
+}
+
+/** Matches a process command line against checkout folders (used on Windows where CWD isn't exposed by Win32_Process). */
+export function isCommandOwnedByPlace(
+  command: string | null,
+  folders: readonly string[],
+): boolean {
+  if (!command) return false;
+  const cmd = command.replaceAll('\\', '/').toLowerCase();
+
+  return folders.some(folder => {
+    const root = folder.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
+
+    return Boolean(root) && cmd.includes(root);
+  });
+}
+
 /** Whether a process's working directory is one of the checkout's folders, or sits inside one of them. */
 export function isOwnedByPlace(
   cwd: string | null,
   folders: readonly string[],
+  caseInsensitive = process.platform === 'win32',
 ): boolean {
   if (!cwd) return false;
-  const dir = cwd.replace(/\/+$/, '');
+
+  const norm = (p: string) => {
+    const s = p.replaceAll('\\', '/').replace(/\/+$/, '');
+
+    return caseInsensitive ? s.toLowerCase() : s;
+  };
+
+  const dir = norm(cwd);
 
   return folders.some(folder => {
-    const root = folder.replace(/\/+$/, '');
+    const root = norm(folder);
 
     return dir === root || dir.startsWith(`${root}/`);
   });
@@ -136,13 +234,32 @@ export function authorizedToStop(
 
 async function run(cmd: string, args: string[]): Promise<string> {
   try {
-    return (await execFileAsync(cmd, args, {timeout: 5000})).stdout;
+    return (await execFileAsync(cmd, args, {timeout: 5000, windowsHide: true}))
+      .stdout;
   } catch (error) {
     // lsof/ps exit non-zero when nothing matches their filter; that's an empty list, not a failure.
     if (error && typeof error === 'object' && 'stdout' in error)
       return String((error as {stdout?: string}).stdout ?? '');
     throw error;
   }
+}
+
+const WIN_PORTS_PS =
+  '$procs = @{}; Get-CimInstance Win32_Process | ForEach-Object { $procs[$_.ProcessId] = $_ }; ' +
+  'Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | ForEach-Object { ' +
+  '$p = $procs[$_.OwningProcess]; ' +
+  '[PSCustomObject]@{ pid = $_.OwningProcess; port = $_.LocalPort; address = $_.LocalAddress; name = if ($p) { $p.Name } else { $null }; command = if ($p) { $p.CommandLine } else { $null } } ' +
+  '} | ConvertTo-Json -Compress';
+
+async function scanWindows(roots: readonly string[]): Promise<ListeningPort[]> {
+  const out = await run('powershell.exe', [
+    '-NoProfile',
+    '-NonInteractive',
+    '-Command',
+    WIN_PORTS_PS,
+  ]);
+
+  return parseWindowsListeners(out, roots);
 }
 
 type PortsHandlers = Pick<Handlers, 'listPorts' | 'stopPort'>;
@@ -154,13 +271,12 @@ export function portsHandlers(ctx: AppContext): PortsHandlers {
     store.checkoutMounts(place).map(m => m.path);
 
   async function scan(place: Place): Promise<ListeningPort[]> {
-    if (process.platform === 'win32')
-      throw new Error('Port scanning is not supported on Windows yet.');
-
-    // lsof reports a process's resolved working directory, so a checkout reached through a symlink must be resolved too.
+    // lsof/Win32 paths: resolve symlinks so checkouts reached through symlinks/junctions still match.
     const roots = await Promise.all(
       folders(place).map(f => realpath(f).catch(() => f)),
     );
+
+    if (process.platform === 'win32') return scanWindows(roots);
 
     const listeners = parseLsofListeners(
       await run('lsof', ['-nP', '-iTCP', '-sTCP:LISTEN', '-F', 'pcn']),
@@ -201,7 +317,7 @@ export function portsHandlers(ctx: AppContext): PortsHandlers {
       if (!authorizedToStop(ports, pid, port)) return false;
 
       try {
-        process.kill(pid, 'SIGTERM');
+        osPlatform.killProcessTree(pid, 'SIGTERM');
       } catch (error) {
         // Already gone: Stop succeeded.
         if ((error as NodeJS.ErrnoException)?.code !== 'ESRCH') throw error;

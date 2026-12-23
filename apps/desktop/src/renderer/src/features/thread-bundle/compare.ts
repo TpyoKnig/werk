@@ -85,7 +85,11 @@ export function repoAt(repo: Repo): string | null {
 export function repoLine(repo: Repo): string | null {
   const at = repoAt(repo);
   if (!at) return null;
-  const name = repo.folder.split('/').at(-1) || repo.folder;
+  const name =
+    repo.folder
+      .split(/[\\/]+/)
+      .filter(Boolean)
+      .at(-1) || repo.folder;
 
   return `${name} on ${at}`;
 }

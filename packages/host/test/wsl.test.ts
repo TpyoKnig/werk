@@ -1,0 +1,141 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+
+import {wslGitHost, type WslRunner} from '../src/wsl/wsl-git-host.ts';
+import {
+  decodeWslOutput,
+  listWslDistros,
+  parseWslList,
+  parseWslUncPath,
+  parseWslWindowsMount,
+  toWslUncPath,
+} from '../src/wsl/wsl.ts';
+
+test('parseWslList parses UTF-8 and UTF-16LE wsl -l -v output, filters Docker, and flags WSL 1', () => {
+  const sample = [
+    '  NAME                   STATE           VERSION',
+    '* Ubuntu-24.04           Running         2',
+    '  Debian                 Stopped         1',
+    '  docker-desktop         Running         2',
+    '  docker-desktop-data    Stopped         2',
+  ].join('\r\n');
+
+  const expected = [
+    {
+      name: 'Ubuntu-24.04',
+      state: 'Running',
+      version: 2,
+      isDefault: true,
+      supported: true,
+    },
+    {
+      name: 'Debian',
+      state: 'Stopped',
+      version: 1,
+      isDefault: false,
+      supported: false,
+      upgradeHint:
+        'Debian is using WSL 1, which is not supported. Upgrade it with "wsl --set-version Debian 2" or open the project as a native Windows folder.',
+    },
+  ];
+
+  assert.deepEqual(parseWslList(sample), expected);
+
+  // Also verify UTF-16LE buffer (default wsl.exe output when WSL_UTF8 is unset).
+  const utf16 = Buffer.concat([
+    Buffer.from([0xff, 0xfe]),
+    Buffer.from(sample, 'utf16le'),
+  ]);
+
+  assert.equal(decodeWslOutput(utf16).includes('Ubuntu-24.04'), true);
+  assert.deepEqual(parseWslList(utf16), expected);
+});
+
+test('parseWslUncPath and toWslUncPath convert between \\wsl.localhost and Linux paths', () => {
+  assert.deepEqual(
+    parseWslUncPath(
+      '\\\\wsl.localhost\\Ubuntu-24.04\\home\\alice\\code\\werk\\',
+    ),
+    {distro: 'Ubuntu-24.04', linuxPath: '/home/alice/code/werk'},
+  );
+
+  assert.deepEqual(parseWslUncPath('\\\\wsl$\\Ubuntu\\'), {
+    distro: 'Ubuntu',
+    linuxPath: '/',
+  });
+
+  assert.equal(parseWslUncPath('C:\\Users\\alice\\code'), null);
+
+  assert.equal(
+    toWslUncPath('Ubuntu-24.04', '/home/alice/code/werk'),
+    '\\\\wsl.localhost\\Ubuntu-24.04\\home\\alice\\code\\werk',
+  );
+
+  assert.equal(
+    toWslUncPath('Ubuntu-24.04', '/'),
+    '\\\\wsl.localhost\\Ubuntu-24.04',
+  );
+});
+
+test('parseWslWindowsMount detects slow /mnt/<drive> paths inside WSL', () => {
+  assert.equal(
+    parseWslWindowsMount('/mnt/c/Users/alice/code/app/'),
+    'C:\\Users\\alice\\code\\app',
+  );
+
+  assert.equal(parseWslWindowsMount('/mnt/d'), 'D:\\');
+  assert.equal(parseWslWindowsMount('/home/alice/code/app'), null);
+});
+
+test('listWslDistros returns empty array off Windows', async () => {
+  assert.deepEqual(await listWslDistros('darwin'), []);
+  assert.deepEqual(await listWslDistros('linux'), []);
+});
+
+test('wslGitHost runs git and fs operations inside the target WSL 2 distro', async () => {
+  const calls: Array<{
+    distro: string;
+    args: readonly string[];
+    env?: Record<string, string>;
+  }> = [];
+
+  const runner: WslRunner = async (distro, args, opts) => {
+    calls.push({distro, args, env: opts?.env});
+
+    if (args[0] === 'git' && args.includes('rev-parse')) {
+      return {stdout: 'main\n', stderr: ''};
+    }
+
+    if (args[0] === 'stat') return {stdout: '42\n', stderr: ''};
+    if (args[0] === 'realpath')
+      return {stdout: '/home/alice/repo\n', stderr: ''};
+    if (args[0] === 'cat') return {stdout: 'hello', stderr: ''};
+
+    return {stdout: '', stderr: ''};
+  };
+
+  const host = wslGitHost('Ubuntu-24.04', runner);
+  assert.equal(
+    await host.git('/home/alice/repo', ['rev-parse', '--abbrev-ref', 'HEAD']),
+    'main',
+  );
+
+  assert.equal(await host.exists('/home/alice/repo/.git'), true);
+  assert.equal(await host.size('/home/alice/repo/README.md'), 42);
+  assert.equal(await host.realpath('/home/alice/repo'), '/home/alice/repo');
+  assert.equal(await host.readFile('/home/alice/repo/README.md'), 'hello');
+  assert.match(host.tempPath(), /^\/tmp\/n8n-werk-/);
+
+  // Verify GIT_OPTIONAL_LOCKS=0 was passed to read-only git calls.
+  assert.equal(calls[0]?.distro, 'Ubuntu-24.04');
+  assert.deepEqual(calls[0]?.args, [
+    'git',
+    '-C',
+    '/home/alice/repo',
+    'rev-parse',
+    '--abbrev-ref',
+    'HEAD',
+  ]);
+
+  assert.equal(calls[0]?.env?.GIT_OPTIONAL_LOCKS, '0');
+});
