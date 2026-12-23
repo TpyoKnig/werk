@@ -1,6 +1,7 @@
 import {FileIcon, FolderIcon, GitBranchIcon, GitForkIcon} from 'lucide-react';
 import {useEffect, useId, useRef, useState} from 'react';
 
+import {FileThemeIcon} from '@/components/file-theme-icon';
 import {
   CommandFooter,
   CommandItem,
@@ -381,7 +382,11 @@ export function QuickOpen({
                   onMouseMove={() => setActive(idx)}
                   onClick={() => choose(r.path)}
                 >
-                  <FileIcon />
+                  <FileThemeIcon
+                    name={name}
+                    size={14}
+                    fallback={<FileIcon />}
+                  />
                   <span className="flex min-w-0 flex-1 items-baseline gap-2 text-left">
                     <span className="shrink-0">{name}</span>
                     {dir && (

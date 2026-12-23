@@ -8,6 +8,7 @@ import {finishSignIn} from '@/app/sign-in';
 import {SignInPage} from '@/app/sign-in-page';
 import {applyAccessibility} from '@/lib/accessibility';
 import {HOST_RECONNECTED_EVENT, installHost} from '@/lib/host';
+import {applyIconTheme} from '@/lib/icon-theme';
 import {remoteHost} from '@/lib/remote-host';
 import {applyTheme} from '@/lib/theme';
 import {
@@ -230,4 +231,5 @@ async function boot(): Promise<void> {
 
 applyAccessibility();
 applyTheme();
+applyIconTheme();
 void boot();

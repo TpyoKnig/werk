@@ -3,6 +3,8 @@ import type {AppSettings} from '@n8n-werk/protocol/host-api/types';
 import {
   CommandIcon,
   CornerDownLeftIcon,
+  FileIcon,
+  FolderOpenIcon,
   Loader2Icon,
   LogOutIcon,
   MonitorIcon,
@@ -24,6 +26,16 @@ import {Switch} from '@/components/ui/switch';
 import {openKeymapFile, useUserKeymap} from '@/features/vim/user-keymap';
 import {accountInitial} from '@/lib/account';
 import {local} from '@/lib/host';
+import {
+  BUILT_IN_ICON_THEME,
+  type UserIconTheme,
+  getIconThemeId,
+  getUserIconThemes,
+  openIconThemesFolder,
+  resolveIconUrl,
+  setIconTheme,
+  subscribeIconTheme,
+} from '@/lib/icon-theme';
 import {IS_MAC} from '@/lib/platform';
 import {setRailBots, useRailBots} from '@/lib/rail-bots';
 import {setRailNames, useRailNames} from '@/lib/rail-names';
@@ -243,6 +255,127 @@ function ThemePicker() {
           Your themes live in{' '}
           <code className="text-ink">~/.n8n-werk/themes</code>. Drop one in, or
           ask the agent to make one.
+        </div>
+      )}
+    </div>
+  );
+}
+
+const ICON_PREVIEW_ITEMS: {
+  name: string;
+  dir: boolean;
+  open?: boolean;
+  indent?: boolean;
+}[] = [
+  {name: 'src', dir: true, open: true},
+  {name: 'app.ts', dir: false, indent: true},
+  {name: 'package.json', dir: false},
+];
+
+function IconThemeSwatch({pack}: {pack: UserIconTheme | null}) {
+  return (
+    <div className="flex h-16 w-full flex-col justify-center gap-1 overflow-hidden rounded-[6px] bg-floor px-2.5 py-1.5">
+      {ICON_PREVIEW_ITEMS.map(item => {
+        const src = pack
+          ? resolveIconUrl(pack, item.name, {dir: item.dir, open: item.open})
+          : null;
+
+        return (
+          <div
+            key={item.name}
+            className={cn('flex items-center gap-1.5', item.indent && 'pl-3')}
+          >
+            {src ? (
+              <img
+                src={src}
+                alt=""
+                aria-hidden="true"
+                width={12}
+                height={12}
+                className="size-3 shrink-0 object-contain select-none"
+              />
+            ) : item.dir ? (
+              <FolderOpenIcon size={12} className="shrink-0 text-muted-ink" />
+            ) : (
+              <FileIcon size={12} className="shrink-0 text-muted-ink" />
+            )}
+            <span className="truncate font-mono text-[10px] leading-none text-muted-ink">
+              {item.name}
+            </span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function FileIconThemePicker() {
+  const iconThemeId = useSyncExternalStore(subscribeIconTheme, getIconThemeId);
+  const packs = useSyncExternalStore(subscribeIconTheme, getUserIconThemes);
+  const canAdd = Boolean(local());
+
+  const tiles: {id: string; name: string; pack: UserIconTheme | null}[] = [
+    {id: BUILT_IN_ICON_THEME, name: 'Default', pack: null},
+    ...packs.map(pack => ({id: pack.id, name: pack.name, pack})),
+  ];
+
+  return (
+    <div className="flex flex-col gap-3 py-4">
+      <div className="flex flex-col gap-0.5">
+        <div className="type-small font-medium text-ink">File icon theme</div>
+        <div className="type-small text-muted-ink">
+          Icons for files and folders in the explorer and quick open.
+        </div>
+      </div>
+      <div className="grid grid-cols-4 gap-3 max-md:grid-cols-2">
+        {tiles.map(t => {
+          const on = t.id === iconThemeId;
+
+          return (
+            <button
+              key={t.id}
+              type="button"
+              aria-pressed={on}
+              title={t.name}
+              onClick={() => setIconTheme(t.id)}
+              className={cn(
+                tile,
+                on
+                  ? 'ring-2 ring-primary'
+                  : 'ring-1 ring-hairline hover:ring-hairline-strong',
+              )}
+            >
+              <IconThemeSwatch pack={t.pack} />
+              <span className="type-small truncate px-1 pb-0.5 text-left font-medium text-ink">
+                {t.name}
+              </span>
+            </button>
+          );
+        })}
+        {canAdd && (
+          <button
+            type="button"
+            title="Opens ~/.n8n-werk/icon-themes"
+            onClick={() => void openIconThemesFolder()}
+            className={cn(
+              tile,
+              'ring-1 ring-hairline hover:ring-hairline-strong',
+            )}
+          >
+            <div className="flex h-16 w-full items-center justify-center rounded-[6px] border border-dashed border-hairline-strong text-muted-ink">
+              <PlusIcon size={16} />
+            </div>
+            <div className="type-small px-1 pb-0.5 font-medium text-muted-ink">
+              Add your own
+            </div>
+          </button>
+        )}
+      </div>
+      {canAdd && (
+        <div className="type-small text-muted-ink">
+          Your icon themes live in{' '}
+          <code className="text-ink">~/.n8n-werk/icon-themes</code>. Drop one
+          in, or ask the agent to make one.
         </div>
       )}
     </div>
@@ -497,6 +630,7 @@ export function EditorTab({
       >
         <SettingsCard>
           <ThemePicker />
+          <FileIconThemePicker />
           <SettingsRow
             title="Mode"
             description={

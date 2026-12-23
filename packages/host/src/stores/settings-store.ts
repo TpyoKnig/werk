@@ -217,6 +217,8 @@ interface StoredSettings {
   featureFlags?: Partial<Record<string, boolean>>;
   /** The picked theme: a user theme's folder name; n8n's own when absent. */
   theme?: string;
+  /** The picked file icon theme: a pack's folder name; Werk's default icons when absent. */
+  iconTheme?: string;
   /** Share anonymous usage & crash reports; on when absent. */
   telemetryEnabled?: boolean;
   /** Daytona's API URL and cloud defaults. Versions up to 3 also kept its API key and git token here. */
@@ -646,6 +648,16 @@ export class SettingsStore {
   setTheme(theme: string): void {
     if (theme === 'n8n') delete this.data.theme;
     else this.data.theme = theme;
+    this.save();
+  }
+
+  get iconTheme(): string {
+    return this.data.iconTheme ?? 'default';
+  }
+
+  setIconTheme(iconTheme: string): void {
+    if (iconTheme === 'default') delete this.data.iconTheme;
+    else this.data.iconTheme = iconTheme;
     this.save();
   }
 
@@ -2182,6 +2194,7 @@ export class SettingsStore {
       botTeamMaxDepth: this.botTeamMaxDepth,
       featureFlags: this.featureFlags,
       theme: this.theme,
+      iconTheme: this.iconTheme,
       telemetryEnabled: this.telemetryEnabled,
       hostId: this.installHostId,
       daytona: {

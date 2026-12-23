@@ -41,6 +41,7 @@ import {
   isNullableString,
   useStoredState,
 } from '@/app/use-stored-state';
+import {FileThemeIcon} from '@/components/file-theme-icon';
 import {PanelAction, PanelEmpty, PanelHeader} from '@/components/panel-header';
 import {Button} from '@/components/ui/button';
 import {
@@ -2022,7 +2023,12 @@ const FolderRow = memo(function FolderRow({dir}: {dir: string}) {
       onContextMenu={e => e.stopPropagation()}
       className="flex h-full items-center gap-1.5 px-2 pt-1 text-[11px] text-muted-soft"
     >
-      <FolderIcon size={11} className="shrink-0 opacity-70" />
+      <FileThemeIcon
+        name={dir}
+        dir
+        size={12}
+        fallback={<FolderIcon size={11} className="shrink-0 opacity-70" />}
+      />
       <span className="truncate font-mono">{dir}</span>
     </div>
   );
@@ -2091,6 +2097,7 @@ const FileRow = memo(function FileRow({
         <StatusIcon status={status} />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
+            <FileThemeIcon name={name} size={14} fallback={null} />
             <span
               className={cn(
                 'truncate text-[13px] leading-tight font-medium',
