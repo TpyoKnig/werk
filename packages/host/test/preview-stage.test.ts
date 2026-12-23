@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
-import {existsSync, mkdtempSync, readdirSync, writeFileSync} from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
@@ -71,6 +77,30 @@ test('only the last 30 are kept, and a new host starts with none', async () => {
   new PreviewStage(stagedDir(data));
   assert.equal(existsSync(stagedDir(data)), false);
   assert.equal((await get(last)).status, 404);
+});
+
+test('the oldest are dropped first, even when every file has the same time', async () => {
+  const {data, stage, get} = setup();
+  const dir = stagedDir(data);
+  const at = new Date('2026-01-01T00:00:00Z');
+  const urls: string[] = [];
+
+  for (let i = 0; i < 35; i++) {
+    urls.push(stage.page(`page ${i}`));
+    for (const name of readdirSync(dir)) utimesSync(join(dir, name), at, at);
+  }
+
+  const statuses = await Promise.all(
+    urls.map(async url => (await get(url)).status),
+  );
+
+  assert.deepEqual(statuses, [
+    ...Array<number>(5).fill(404),
+    ...Array<number>(30).fill(200),
+  ]);
+
+  // Each page is a body and its description; both go.
+  assert.equal(readdirSync(dir).length, 60);
 });
 
 test('a key that is not a staged name is refused', async () => {
