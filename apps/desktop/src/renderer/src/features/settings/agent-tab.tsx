@@ -674,7 +674,7 @@ export function AgentTab({
           {settings.rules.length === 0 ? (
             <SettingsRow
               title="None yet"
-              description="Tick “Don’t ask again” on an approval to add one."
+              description="Choose “Always allow” on an approval to add one."
             />
           ) : (
             settings.rules.map(rule => (

@@ -4,7 +4,7 @@ import {
   type PermissionRule,
 } from '@n8n-werk/protocol';
 import {ClockIcon} from 'lucide-react';
-import {useState} from 'react';
+import {useRef, useState} from 'react';
 
 import {CodePre} from '@/components/code-block';
 import {
@@ -20,6 +20,11 @@ import {FollowReplyCard, McpLogo} from '@/features/mcp';
 import {focusArrived} from '@/lib/focus';
 import {cn} from '@/lib/utils';
 
+import {
+  type ApprovalChoice,
+  approvalReply,
+  initialPicks,
+} from './approval-answers';
 import type {Answer, Item} from './transcript-reducer';
 
 function reasonLine(action: PendingAction): string | null {
@@ -46,9 +51,13 @@ export function ApprovalCard({
   onAnswer: Answer;
 }) {
   const [note, setNote] = useState('');
-  // Suggested rules, and which ones the user ticked.
+  // Suggested rules, and which ones Always allow saves: all, unless the user unticks some of several.
   const rules: PermissionRule[] = item.suggest ?? [];
-  const [picked, setPicked] = useState<boolean[]>(() => rules.map(() => false));
+  const [picked, setPicked] = useState<boolean[]>(() => initialPicks(rules));
+  // With several rules, Always allow first lists them to choose from, and saves on the second press.
+  const [choosing, setChoosing] = useState(false);
+  const alwaysRef = useRef<HTMLButtonElement>(null);
+  const only = rules.length === 1 ? rules[0] : undefined;
   const {fix} = useArtifacts();
   const {action} = item;
   const pending = item.status === 'pending';
@@ -64,9 +73,22 @@ export function ApprovalCard({
       />
     );
 
-  const reject = () => onAnswer(item.id, false, note.trim() || undefined);
-  const remember = rules.filter((_, i) => picked[i]);
-  const approve = () => onAnswer(item.id, true, undefined, undefined, remember);
+  const answer = (choice: ApprovalChoice) => {
+    const reply = approvalReply(choice, {rules, picked, note});
+    onAnswer(item.id, reply.approved, reply.note, undefined, reply.remember);
+  };
+
+  const always = () => {
+    if (rules.length < 2 || choosing) {
+      answer('always');
+
+      return;
+    }
+
+    setChoosing(true);
+    // The same button now saves what's ticked; it keeps the keyboard so a second press does.
+    alwaysRef.current?.focus();
+  };
 
   // Laid out like the subagents card: a header line, what it would do in an inset panel, then the decision.
   const code =
@@ -218,8 +240,19 @@ export function ApprovalCard({
         )}
       </div>
       {item.expired && fix && <RunItNow item={item} fix={fix} />}
-      {pending && rules.length > 0 && (
-        <div className="flex flex-col gap-1 px-4 pt-2.5">
+      {pending && choosing && (
+        <fieldset
+          className="flex flex-col gap-1 px-4 pt-2.5"
+          onKeyDown={e => {
+            if (e.key !== 'Escape') return;
+            e.stopPropagation();
+            setChoosing(false);
+            alwaysRef.current?.focus();
+          }}
+        >
+          <legend className="pb-1 type-caption text-muted-ink">
+            Always allow:
+          </legend>
           {rules.map((rule, i) => (
             <label
               // Suggestions are fixed for the card's lifetime
@@ -237,17 +270,10 @@ export function ApprovalCard({
                   )
                 }
               />
-              {/* One suggestion is almost always the case: the card already shows what it covers. Several need telling apart. */}
-              <span className="truncate">
-                {rules.length > 1
-                  ? describeRule(rule)
-                  : rule.match.kind === 'external'
-                    ? 'Always allow in this workspace'
-                    : "Don't ask again"}
-              </span>
+              <span className="truncate">{describeRule(rule)}</span>
             </label>
           ))}
-        </div>
+        </fieldset>
       )}
       {pending && (
         <div className="flex items-center gap-1.5 py-2 pr-2.5 pl-4">
@@ -258,13 +284,32 @@ export function ApprovalCard({
             aria-label="Note for the agent"
             value={note}
             onChange={e => setNote(e.target.value)}
-            onKeyDown={e => e.key === 'Enter' && reject()}
+            onKeyDown={e => e.key === 'Enter' && answer('reject')}
           />
-          <Button variant="ghost" size="sm" onClick={reject}>
+          <Button variant="ghost" size="sm" onClick={() => answer('reject')}>
             Reject
           </Button>
-          <Button size="sm" onClick={approve} ref={focusArrived}>
-            {remember.length > 0 ? 'Always allow' : 'Approve'}
+          {rules.length > 0 && (
+            <Button
+              ref={alwaysRef}
+              variant="outline"
+              size="sm"
+              disabled={choosing && !picked.some(Boolean)}
+              // One rule needs no telling apart: the card already shows what it covers.
+              title={
+                only
+                  ? `Don't ask again: ${describeRule(only)}`
+                  : choosing
+                    ? 'Save the ticked rules and allow this'
+                    : 'Choose what to stop asking about'
+              }
+              onClick={always}
+            >
+              {choosing ? 'Always allow these' : 'Always allow'}
+            </Button>
+          )}
+          <Button size="sm" onClick={() => answer('allow')} ref={focusArrived}>
+            Allow
           </Button>
         </div>
       )}
