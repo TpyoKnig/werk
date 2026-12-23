@@ -509,15 +509,19 @@ export function runScriptTool(options: RunScriptOptions = {}) {
         };
 
         // Asks about a nested call. The script's timeout stands still while the user decides, and the card closes
-        // unanswered when the script ends first, so a late answer never starts the call.
+        // unanswered when the script ends first, so a late answer never starts the call. Once a card has gone
+        // unanswered nobody is watching, so later waits count against the timeout and expiries can't add up.
         const authorizeTool = ctx.authorizeTool;
+        let unanswered = false;
         const authorize =
           authorizeTool &&
           (async (tool: Tool, input: unknown, name: string) => {
-            const resume = clock?.pause();
+            const resume = unanswered ? undefined : clock?.pause();
 
             try {
-              return await authorizeTool(tool, input, name, scriptSignal);
+              const auth = await authorizeTool(tool, input, name, scriptSignal);
+              if ('refused' in auth && auth.refused.expired) unanswered = true;
+              return auth;
             } finally {
               resume?.();
               checkAborted();
@@ -1196,9 +1200,16 @@ export function runScriptTool(options: RunScriptOptions = {}) {
               {
                 command,
                 ...(opts?.cwd !== undefined ? {cwd: opts.cwd} : {}),
-                ...(opts?.timeoutMs !== undefined
-                  ? {timeout_ms: opts.timeoutMs}
-                  : {}),
+                ...(ctx.jobs
+                  ? {
+                      timeout_ms: Math.min(
+                        opts?.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+                        timeLeft(),
+                      ),
+                    }
+                  : opts?.timeoutMs !== undefined
+                    ? {timeout_ms: opts.timeoutMs}
+                    : {}),
               },
               true,
               shCtx,
@@ -1792,7 +1803,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
 
           const res = ok(
             formatScriptOutput(payload),
-            `${title} (timed out after ${durationMs}ms, ${callCount} calls)`,
+            `${title} (timed out after ${timeout_ms}ms${approvalWaitMs >= 1000 ? ` plus ${approvalWaitMs}ms waiting for approval` : ''}, ${callCount} calls)`,
           );
 
           return {

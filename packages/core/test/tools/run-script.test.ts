@@ -1428,6 +1428,14 @@ test('run_script does not count the wait for approval of a catalog call against 
 test('run_script never starts a command whose approval arrives after the script ended', async () => {
   const {dir, sandbox} = tempSandbox();
   const jobs = new Jobs();
+  let started = 0;
+  const start = jobs.start.bind(jobs);
+  jobs.start = (...args) => {
+    started++;
+
+    return start(...args);
+  };
+
   let askedWith: AbortSignal | undefined;
 
   let approve = () => {};
@@ -1464,8 +1472,85 @@ test('run_script never starts a command whose approval arrives after the script 
 
     approve();
     await new Promise(resolve => setTimeout(resolve, 200));
+    assert.equal(started, 0, 'the command was never started');
     assert.equal(existsSync(path.join(dir, 'pushed.txt')), false);
-    assert.equal(jobs.running().length, 0);
+  } finally {
+    jobs.stopAll();
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('run_script counts approval waits against its timeout once a card has gone unanswered', async () => {
+  const {dir, sandbox} = tempSandbox();
+  let asked = 0;
+
+  try {
+    const res = await runScriptTool().run(
+      {
+        title: 'push all',
+        timeout_ms: 1000,
+        code: `
+          for (let i = 0; i < 6; i++) {
+            try { await sh('echo pushed'); } catch {}
+          }
+          return 'done';
+        `,
+      },
+      {
+        sandbox,
+        signal: new AbortController().signal,
+        onOutput: () => {},
+        // Each card expires unanswered, as in a routine nobody is watching.
+        authorizeTool: async () => {
+          asked++;
+          await new Promise(resolve => setTimeout(resolve, 400));
+
+          return {
+            refused: {
+              summary: 'Skipped, nobody answered',
+              reason: 'Nobody answered in time; skipped.',
+              expired: true,
+            },
+          };
+        },
+      },
+    );
+
+    const parsed = JSON.parse(res.output) as {
+      timedOut?: boolean;
+      meta: {approvalWaitMs?: number};
+    };
+
+    assert.equal(parsed.timedOut, true, res.output);
+    assert.ok(asked < 6, `asked ${asked} times`);
+    assert.ok((parsed.meta.approvalWaitMs ?? 0) < 1000);
+    assert.match(res.summary, /timed out after 1000ms/);
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('run_script sh() with jobs clamps a timeout longer than run_command allows', async () => {
+  const {dir, sandbox} = tempSandbox();
+  const jobs = new Jobs();
+
+  try {
+    const res = await runScriptTool().run(
+      {
+        title: 'long timeout',
+        code: `const r = await sh('echo hi', {timeoutMs: 900000}); return r.output.trim();`,
+      },
+      {
+        sandbox,
+        jobs,
+        signal: new AbortController().signal,
+        onOutput: () => {},
+        authorizeTool: async () => ({}),
+      },
+    );
+
+    assert.equal(res.ok, true, res.output);
+    assert.equal((JSON.parse(res.output) as {result: unknown}).result, 'hi');
   } finally {
     jobs.stopAll();
     rmSync(dir, {recursive: true, force: true});
