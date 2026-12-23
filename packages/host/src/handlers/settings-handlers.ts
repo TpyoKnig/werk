@@ -298,7 +298,7 @@ export function settingsHandlers(
       settings.refresh();
       if (!settings.credentials.some(c => c.id === credentialId))
         throw new Error('Credential not found.');
-      startCredentialCheck(ctx, credentialId);
+      startCredentialCheck(ctx, credentialId, {explicit: true});
 
       return publicSettings();
     },

@@ -1,4 +1,8 @@
-import {bifrostModelLookup, isBifrostChatModel} from './bifrost.ts';
+import {
+  bifrostModelLookup,
+  fetchFailure,
+  isBifrostChatModel,
+} from './bifrost.ts';
 import {
   type AdapterId,
   baseURLProblem,
@@ -58,8 +62,7 @@ export async function discoverEndpointModels(
       signal: AbortSignal.timeout(opts.timeoutMs ?? 10_000),
     });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Network error';
-    throw new Error(`Could not reach the endpoint: ${msg}`);
+    throw new Error(`Could not reach the endpoint: ${fetchFailure(err)}`);
   }
 
   if (res.status === 401 || res.status === 403)
@@ -102,7 +105,9 @@ export async function discoverEndpointModels(
         ? (item as {id: string}).id.trim()
         : '';
 
-    if (!id || seen.has(id) || !isBifrostChatModel(id)) continue;
+    // Embedding models, such as `mxbai-embed-large`, can't answer a chat.
+    if (!id || seen.has(id) || !isBifrostChatModel(id) || /embed/i.test(id))
+      continue;
     seen.add(id);
 
     const {model: match, lab} = bifrostModelLookup(catalog, id);

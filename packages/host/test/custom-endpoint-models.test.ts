@@ -23,12 +23,14 @@ const dirs: string[] = [];
 let server: Server;
 let base: string;
 const chats: {kind: string; model: string}[] = [];
+const requests: string[] = [];
 
 before(async () => {
   server = createServer((req, res) => {
     let body = '';
     req.on('data', chunk => (body += chunk));
     req.on('end', () => {
+      requests.push(`${req.method} ${req.url}`);
       const [, kind = '', ...rest] = (req.url ?? '').split('/');
       const path = `/${rest.join('/')}`;
       const keyOk = req.headers.authorization === `Bearer ${KEY}`;
@@ -208,6 +210,13 @@ test('an endpoint whose model list is 404 says so, and a model added by ID still
     catalog,
   );
 
+  // Adding the model clears the "add a model" result at once, without pressing Test again.
+  assert.equal(
+    settings.toPublic(catalog).credentials.find(c => c.id === credentialId)
+      ?.status,
+    'untested',
+  );
+
   chats.length = 0;
   const after = await pressTest();
   assert.equal(after.status, 'connected');
@@ -224,6 +233,8 @@ test('an endpoint that rejects the key shows why, without the key', async () => 
 
     assert.equal(result.status, 'error');
     assert.match(result.statusMessage ?? '', /didn't accept this API key/);
+    // A model wouldn't fix a rejected key.
+    assert.doesNotMatch(result.statusMessage ?? '', /Add a model/);
     assert.ok(!result.statusMessage?.includes(KEY));
     assert.deepEqual(endpointModels(), []);
 
@@ -347,5 +358,31 @@ test('a model added by hand that the endpoint also lists is offered once, as add
     2,
   );
 
+  await settings.flush();
+});
+
+test('adding a custom endpoint sends it nothing and leaves it untested until Test', async () => {
+  const {settings, handler} = await setup('lists');
+  requests.length = 0;
+
+  for (const kind of ['lists', 'nolist']) {
+    await handler.addCredential({
+      name: `Added ${kind}`,
+      providerId: 'custom',
+      adapter: 'openai-compatible',
+      baseURL: `${base}/${kind}/v1`,
+      apiKey: KEY,
+    });
+
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(
+      settings
+        .toPublic(catalog)
+        .credentials.find(c => c.name === `Added ${kind}`)?.status,
+      'untested',
+    );
+  }
+
+  assert.deepEqual(requests, []);
   await settings.flush();
 });

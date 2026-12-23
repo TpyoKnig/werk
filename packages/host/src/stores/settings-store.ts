@@ -150,7 +150,7 @@ interface StoredCredential {
   /** Previous credentialId (or null if unbound) for pre-existing catalog models adopted when this subscription was connected. */
   adoptedModelBindings?: Record<string, string | null>;
   /** The last connection check of this key and endpoint; dropped when either changes. */
-  check?: {ok: boolean; message?: string};
+  check?: {ok: boolean; message?: string; needsModel?: true};
 }
 
 interface StoredSettings {
@@ -1922,6 +1922,11 @@ export class SettingsStore {
       if (this.data.models.some(m => m.id === config.id)) continue;
       this.data.models.push(config);
       added.push(config.id);
+      const credential = this.data.credentials.find(
+        c => c.id === config.credentialId,
+      );
+      // That check failed only for want of a model; it now has one, so it is untested again.
+      if (credential?.check?.needsModel) delete credential.check;
     }
 
     this.data.defaultModelId ??= this.data.models[0]?.id ?? null;
@@ -2271,7 +2276,15 @@ export class SettingsStore {
     const provider = catalog[credential.providerId];
 
     const model =
-      this.data.models.find(m => m.credentialId === id) ??
+      this.data.models.find(
+        m =>
+          m.credentialId === id &&
+          // A model the endpoint stopped listing can't answer the test.
+          !(
+            credential.providerId === 'custom' &&
+            this.isExcludedCatalogModel(m, credential)
+          ),
+      ) ??
       (credential.providerId === 'custom'
         ? this.models.find(m => m.credentialId === id)
         : undefined) ??
@@ -2402,6 +2415,8 @@ export class SettingsStore {
       | {
           ok: boolean;
           message?: string;
+          /** The check failed only because there was no model to test with. */
+          needsModel?: boolean;
           fingerprint: string;
           models?: CatalogModel[];
         },
@@ -2434,7 +2449,11 @@ export class SettingsStore {
       credential.subscriptionModelIds = result.models.map(m => m.id);
     credential.check = result.ok
       ? {ok: true}
-      : {ok: false, message: result.message};
+      : {
+          ok: false,
+          message: result.message,
+          ...(result.needsModel && {needsModel: true}),
+        };
 
     this.save();
   }

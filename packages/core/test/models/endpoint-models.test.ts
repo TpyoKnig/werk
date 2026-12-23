@@ -6,6 +6,7 @@ import {after, before, describe, it} from 'node:test';
 import {
   canListEndpointModels,
   configFromEndpointModel,
+  discoverBifrostModels,
   discoverEndpointModels,
   snapshotCatalog,
 } from '../../src/index.js';
@@ -42,6 +43,7 @@ before(async () => {
             {id: 'gpt-6.3-astra', object: 'model'},
             {id: 'proxy/local-llama', object: 'model'},
             {id: 'text-embedding-3-small', object: 'model'},
+            {id: 'mxbai-embed-large', object: 'model'},
             {id: 'gpt-6.3-astra', object: 'model'},
           ],
         }),
@@ -146,6 +148,22 @@ describe('discoverEndpointModels', () => {
         err.message.startsWith('Could not reach the endpoint') &&
         !err.message.includes(KEY),
     );
+  });
+
+  it('keeps a key with a line break out of the error fetch throws for it', async () => {
+    const key = `${KEY}\nwrapped`;
+
+    for (const run of [
+      () => discoverEndpointModels(`${base}/lists/v1`, key, catalog),
+      () => discoverBifrostModels(base, key, catalog),
+    ]) {
+      await assert.rejects(run(), (err: Error) => {
+        assert.match(err.message, /^Could not reach/);
+        assert.ok(!err.message.includes(KEY), err.message);
+
+        return true;
+      });
+    }
   });
 });
 

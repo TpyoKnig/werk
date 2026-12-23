@@ -235,17 +235,20 @@ function setThreadAccess(
 
 /**
  * Sends a tiny test call through a credential and records the outcome as its status, broadcasting
- * as it starts and ends. Returns at once. A custom OpenAI-compatible endpoint first lists its models, and is tested
- * on one of them. A credential with no model to test with records why, except a subscription.
+ * as it starts and ends. Returns at once; a credential with no model to test with stays untested. When the user
+ * pressed Test (`explicit`), a custom OpenAI-compatible endpoint first lists its models and is tested on one of them,
+ * and a credential with no model to test with records why, except a subscription.
  */
 export function startCredentialCheck(
   ctx: Pick<SettingsDeps, 'settings' | 'catalog' | 'broadcastSettings'>,
   id: string,
+  {explicit = false}: {explicit?: boolean} = {},
 ): void {
   const {settings} = ctx;
   const endpoint = settings.credentialDiscoveryTarget(id);
 
-  if (endpoint?.apiKey && canListEndpointModels(endpoint)) {
+  // Only on Test: adding an endpoint must not send requests the user didn't ask for, or fail before a model is added.
+  if (explicit && endpoint?.apiKey && canListEndpointModels(endpoint)) {
     checkEndpoint(ctx, id, {...endpoint, apiKey: endpoint.apiKey});
 
     return;
@@ -279,6 +282,7 @@ export function startCredentialCheck(
           ctx.broadcastSettings();
         });
     } else if (
+      explicit &&
       target &&
       target.authKind !== 'claude-subscription' &&
       target.authKind !== 'chatgpt-subscription'
@@ -289,6 +293,7 @@ export function startCredentialCheck(
         message: settings.credentialHasAuth(id)
           ? 'Add a model by its ID to test this connection.'
           : 'Add an API key to test this connection.',
+        needsModel: true,
         fingerprint: target.fingerprint,
       });
 
@@ -521,14 +526,18 @@ function checkEndpoint(
     }
 
     const probe = settings.credentialProbe(id, ctx.catalog);
-    let result: {ok: boolean; message?: string};
+    let result: {ok: boolean; message?: string; needsModel?: boolean};
 
-    if (!probe) {
+    if (!probe && listError && !listError.endsWith('by its ID.')) {
+      // A rejected key or a broken endpoint isn't fixed by adding a model.
+      result = {ok: false, message: listError};
+    } else if (!probe) {
       result = {
         ok: false,
-        message: listError
-          ? `${listError}${listError.endsWith('by its ID.') ? '' : ' Add a model by its ID to test this connection.'}`
-          : 'The endpoint listed no chat models. Add a model by its ID to test this connection.',
+        message:
+          listError ??
+          'The endpoint listed no chat models. Add a model by its ID to test this connection.',
+        needsModel: true,
       };
     } else {
       try {
