@@ -253,6 +253,7 @@ import {threadCost} from '@/lib/cost';
 import {deferred} from '@/lib/deferred';
 import {
   clearSteppedSidebarRow,
+  COMPOSER_INPUT,
   focusComposerIn,
   isSteppedSidebarRowFocused,
   isSteppingSidebarRow,
@@ -1369,7 +1370,7 @@ export function App() {
       if (
         at instanceof HTMLElement &&
         box?.contains(at) &&
-        at.matches('[data-composer-input]')
+        at.matches(COMPOSER_INPUT)
       )
         return;
 
@@ -1962,7 +1963,7 @@ export function App() {
       if (
         at instanceof HTMLElement &&
         box?.contains(at) &&
-        at.matches('[data-composer-input]')
+        at.matches(COMPOSER_INPUT)
       )
         return;
       focusComposerIn(box);

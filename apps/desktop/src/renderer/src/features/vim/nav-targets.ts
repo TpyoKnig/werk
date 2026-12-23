@@ -3,6 +3,7 @@
  * attributes below are a contract: what renders a part the keyboard moves to marks it with the props here, and the
  * navigation looks for it with the selectors here. Changing one side means changing this file.
  */
+import {COMPOSER_INPUT, PANE_CONTENT} from '../../lib/focus';
 
 /** The chat's transcript: where normal mode puts the keyboard, and what `j` and `k` scroll. */
 export const TRANSCRIPT_TARGET = {'data-nav-region': 'transcript'} as const;
@@ -35,7 +36,7 @@ export const NAV = {
   sidebar: '[data-chrome="sidebar"]',
   transcript: '[data-nav-region="transcript"]',
   panel: '[data-nav-region="panel"]',
-  composer: '[data-composer-input]',
+  composer: COMPOSER_INPUT,
   row: '[data-nav-row]',
   card: '[data-nav-card]',
   cardAnswer: (answer: CardAnswer) => `[data-card-answer="${answer}"]`,
@@ -46,7 +47,7 @@ export const NAV = {
   /** The row of the thread that's open. */
   activeRow: '[data-active] [data-nav-row]',
   active: '[data-active]',
-  paneContent: '[data-pane-content]',
+  paneContent: PANE_CONTENT,
   pane: (id: string) => `[data-pane-content="${CSS.escape(id)}"]`,
   /** A menu open over the window (`components/app-context-menu.tsx` leaves the keyboard where it was). */
   openMenu: '[role="menu"]',
