@@ -1698,6 +1698,56 @@ test('stopped subagent still reports fileEdits it made before stopping', async (
   ]);
 });
 
+test("a subagent's run_script does not count the wait on a card the thread shows against its timeout", async () => {
+  const {dir, events, session} = setup(
+    [
+      spawn('call-1', {description: 'Push', task: 'Push via run_script'}),
+      callsStep([
+        'run_script',
+        {
+          title: 'push',
+          timeout_ms: 1000,
+          code: `await sh('echo pushed > pushed.txt');`,
+        },
+        'sub-1',
+      ]),
+      textStep('Pushed.'),
+      textStep('All set.'),
+    ],
+    undefined,
+    undefined,
+    {fullAgents: true, policy: 'ask', scriptMode: true},
+  );
+
+  // The user answers the card after longer than the script's whole timeout.
+  const push = events.push.bind(events);
+  events.push = (...added) => {
+    for (const e of added) {
+      if (e.type === 'approval.request') {
+        setTimeout(
+          () =>
+            void session.handle({
+              type: 'approval.respond',
+              requestId: e.requestId,
+              decision: 'approve',
+            }),
+          1500,
+        );
+      }
+    }
+
+    return push(...added);
+  };
+
+  await session.handle({type: 'session.message', text: 'push it'});
+
+  assert.equal(events.filter(e => e.type === 'approval.request').length, 1);
+  assert.equal(
+    readFileSync(path.join(dir, 'pushed.txt'), 'utf8').trim(),
+    'pushed',
+  );
+});
+
 function record(patch: Partial<AgentRecord>): AgentRecord {
   return {
     id: 'call-1',

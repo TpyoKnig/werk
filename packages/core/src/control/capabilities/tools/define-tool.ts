@@ -11,7 +11,7 @@ import type {Sandbox, WorkspaceView} from '../../../execution/sandbox.ts';
 import type {ToolSpec, ToolSpecs} from '../../../intelligence/tool-view.ts';
 import type {ToolResult} from '../../../shared/tool-result.ts';
 import type {Spawn} from '../../loop/types.ts';
-import type {Authorization} from '../../policy/approval-flow.ts';
+import type {Authorization, OnCard} from '../../policy/approval-flow.ts';
 import type {Decision} from '../../policy/approval-policy.ts';
 import type {ReviewProfile} from '../../review-profile.ts';
 import type {HistoryAccess} from '../history-tool.ts';
@@ -49,15 +49,17 @@ export interface RunContext {
   subagent?: boolean;
   /** Asks the user to approve a runtime gate (e.g. MCP sign-in after a 401); bubbles to the parent in subagents. */
   askApproval?: (gate: Gate) => Promise<{approved: boolean; note?: string}>;
-  /**
-   * Runs the session's full approval pipeline for a nested tool call (e.g. inside `run_script`). `signal` closes its
-   * card unanswered when the nested call's caller ends first; the turn's signal always does.
-   */
+  /** Runs the session's full approval pipeline for a nested tool call (e.g. inside `run_script`). */
   authorizeTool?: (
     def: Tool,
     input: unknown,
     toolName: string,
-    signal?: AbortSignal,
+    nested?: {
+      /** Closes its card unanswered when the nested call's caller ends first; the turn's signal always does. */
+      signal?: AbortSignal;
+      /** Told when a card opens for the call; the function it returns is called when the card closes. */
+      onCard?: OnCard;
+    },
   ) => Promise<Authorization>;
   /** Stable id of the top-level thread that owns the approval UI, shared across its subagents. */
   approvalScope?: string;

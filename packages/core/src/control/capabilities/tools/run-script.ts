@@ -45,7 +45,7 @@ const MAX_TRACE_OUTPUT_CHARS = 12_000;
 /** How long before the script's own timeout a command it waits on moves to the background, so the timeout doesn't kill it. */
 const DEADLINE_MARGIN_MS = 3_000;
 
-/** A script's timeout, which stands still while the script waits for the user to approve a call. */
+/** A script's timeout, which stands still while one of its approval cards is open for the user. */
 interface ScriptClock {
   /** Time left before the timeout. */
   left(): number;
@@ -508,21 +508,38 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           onCall();
         };
 
-        // Asks about a nested call. The script's timeout stands still while the user decides, and the card closes
-        // unanswered when the script ends first, so a late answer never starts the call. Once a card has gone
-        // unanswered nobody is watching, so the clock runs again for every wait, open or later, and expiries can't
-        // add up: it stands still for one expiry period at most.
+        // Asks about a nested call. The script's timeout stands still only while a card is open for the user to decide;
+        // the automatic checks before it count. The card closes unanswered when the script ends first, so a late
+        // answer never starts the call. Once a card has gone unanswered nobody is watching, so the clock runs again
+        // for every card, open or later, and expiries can't add up: it stands still for one expiry period at most.
         const authorizeTool = ctx.authorizeTool;
         let unanswered = false;
         const waits = new Set<() => void>();
         const authorize =
           authorizeTool &&
           (async (tool: Tool, input: unknown, name: string) => {
-            const resume = unanswered ? undefined : clock?.pause();
-            if (resume) waits.add(resume);
+            const opened: Array<() => void> = [];
+
+            const onCard = () => {
+              const resume = unanswered ? undefined : clock?.pause();
+              if (!resume) return () => {};
+              waits.add(resume);
+
+              const closed = () => {
+                waits.delete(resume);
+                resume();
+              };
+
+              opened.push(closed);
+
+              return closed;
+            };
 
             try {
-              const auth = await authorizeTool(tool, input, name, scriptSignal);
+              const auth = await authorizeTool(tool, input, name, {
+                signal: scriptSignal,
+                onCard,
+              });
 
               if ('refused' in auth && auth.refused.expired) {
                 unanswered = true;
@@ -532,8 +549,8 @@ export function runScriptTool(options: RunScriptOptions = {}) {
 
               return auth;
             } finally {
-              if (resume) waits.delete(resume);
-              resume?.();
+              // Its cards closed before the answer came back; this only covers one that wasn't reported closed.
+              for (const closed of opened) closed();
               checkAborted();
             }
           });

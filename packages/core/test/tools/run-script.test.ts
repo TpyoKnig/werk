@@ -21,6 +21,7 @@ import {
 } from '../../src/control/capabilities/tools/define-tool.ts';
 import {runScriptTool} from '../../src/control/capabilities/tools/run-script.ts';
 import type {ToolNamespace} from '../../src/control/capabilities/tools/tool-catalog.ts';
+import type {Middleware} from '../../src/control/loop/middleware.ts';
 import {Session} from '../../src/control/loop/session.ts';
 import {decideMcp} from '../../src/control/policy/approval-policy.ts';
 import {Jobs} from '../../src/execution/jobs.ts';
@@ -1242,7 +1243,10 @@ function approvalSession(
   sandbox: LocalSandbox,
   script: {title: string; code: string; timeout_ms?: number},
   onEvent: (ev: CoreEvent, session: Session) => void,
-  approvalTimeout?: number,
+  {
+    approvalTimeout,
+    middleware,
+  }: {approvalTimeout?: number; middleware?: Middleware[]} = {},
 ) {
   let step = 0;
   const model = new MockLanguageModelV4({
@@ -1258,6 +1262,7 @@ function approvalSession(
     ...(approvalTimeout !== undefined && {
       approvalTimeout: () => approvalTimeout,
     }),
+    ...(middleware && {middleware}),
     loadTools: async () => ({tools: {run_script: runScriptTool()}}),
     onEvent: ev => onEvent(ev, session),
   });
@@ -1316,6 +1321,107 @@ test('run_script does not count the wait for approval against its timeout', asyn
   }
 });
 
+/** An automatic approval check, like the auto policy's classifier, that takes `ms` and lets the call through or asks. */
+function slowCheck(ms: number, decision: 'allow' | 'ask'): Middleware {
+  return {
+    name: 'slow-check',
+    async gate(_call, gate) {
+      await new Promise(resolve => setTimeout(resolve, ms));
+
+      return gate && {...gate, decision};
+    },
+  };
+}
+
+test('run_script counts automatic approval checks without a card against its timeout', async () => {
+  const {dir, sandbox} = tempSandbox();
+  let finished: Extract<CoreEvent, {type: 'tool.finished'}> | undefined;
+  let asked = 0;
+
+  const session = approvalSession(
+    sandbox,
+    {
+      title: 'push',
+      timeout_ms: 1000,
+      code: `await sh('echo a > a.txt'); await sh('echo b > b.txt'); return 'done';`,
+    },
+    ev => {
+      if (ev.type === 'approval.request') asked++;
+      if (ev.type === 'tool.finished' && ev.callId === 'c1') finished = ev;
+    },
+    {middleware: [slowCheck(700, 'allow')]},
+  );
+
+  try {
+    await session.run('Push it');
+    assert.equal(asked, 0, 'no card was shown');
+    const parsed = JSON.parse(finished?.output ?? '{}') as {
+      timedOut?: boolean;
+      meta?: {approvalWaitMs?: number};
+    };
+
+    assert.equal(parsed.timedOut, true, finished?.output);
+    assert.equal(parsed.meta?.approvalWaitMs, undefined);
+    assert.match(finished?.summary ?? '', /timed out after 1000ms, /);
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('run_script counts only the time a card is open as waiting for approval', async () => {
+  const {dir, sandbox} = tempSandbox();
+  let finished: Extract<CoreEvent, {type: 'tool.finished'}> | undefined;
+  let asked = 0;
+
+  const session = approvalSession(
+    sandbox,
+    {
+      title: 'push',
+      timeout_ms: 1000,
+      code: `await sh('echo a > a.txt'); await sh('echo b > b.txt'); return 'done';`,
+    },
+    (ev, s) => {
+      if (ev.type === 'approval.request') {
+        asked++;
+        setTimeout(
+          () =>
+            void s.handle({
+              type: 'approval.respond',
+              requestId: ev.requestId,
+              decision: 'approve',
+            }),
+          1500,
+        );
+      } else if (ev.type === 'tool.finished' && ev.callId === 'c1') {
+        finished = ev;
+      }
+    },
+    // Each call is checked for 600ms before its card opens: two checks use up the timeout, the card doesn't.
+    {middleware: [slowCheck(600, 'ask')]},
+  );
+
+  try {
+    await session.run('Push it');
+    assert.equal(asked, 1, 'the second call timed out before its card');
+    assert.equal(existsSync(path.join(dir, 'a.txt')), true);
+    assert.equal(existsSync(path.join(dir, 'b.txt')), false);
+    const parsed = JSON.parse(finished?.output ?? '{}') as {
+      timedOut?: boolean;
+      meta?: {approvalWaitMs?: number};
+    };
+
+    assert.equal(parsed.timedOut, true, finished?.output);
+    const waited = parsed.meta?.approvalWaitMs ?? 0;
+    assert.ok(waited >= 1500 && waited < 2000, `waited ${waited}ms`);
+    assert.match(
+      finished?.summary ?? '',
+      /timed out after 1000ms plus \d+ms waiting for approval/,
+    );
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
 test('run_script says an approval nobody answered was skipped, not denied', async () => {
   const {dir, sandbox} = tempSandbox();
   let finished: Extract<CoreEvent, {type: 'tool.finished'}> | undefined;
@@ -1326,7 +1432,7 @@ test('run_script says an approval nobody answered was skipped, not denied', asyn
     ev => {
       if (ev.type === 'tool.finished' && ev.callId === 'c1') finished = ev;
     },
-    50,
+    {approvalTimeout: 50},
   );
 
   try {
@@ -1438,8 +1544,11 @@ test('run_script does not count the wait for approval of a catalog call against 
         sandbox,
         signal: new AbortController().signal,
         onOutput: () => {},
-        authorizeTool: async () => {
+        // A card the user answers after longer than the script's whole timeout.
+        authorizeTool: async (_def, _input, _name, nested) => {
+          const closed = nested?.onCard?.();
           await new Promise(resolve => setTimeout(resolve, 1500));
+          closed?.();
 
           return {};
         },
@@ -1487,8 +1596,8 @@ test('run_script never starts a command whose approval arrives after the script 
         signal: new AbortController().signal,
         onOutput: () => {},
         // Answers Allow even though the script already ended, as a click racing the script's end would.
-        authorizeTool: (_def, _input, _name, signal) => {
-          askedWith = signal;
+        authorizeTool: (_def, _input, _name, nested) => {
+          askedWith = nested?.signal;
 
           return new Promise(resolve => {
             approve = () => resolve({});
@@ -1532,9 +1641,11 @@ test('run_script counts approval waits against its timeout once a card has gone 
         signal: new AbortController().signal,
         onOutput: () => {},
         // Each card expires unanswered, as in a routine nobody is watching.
-        authorizeTool: async () => {
+        authorizeTool: async (_def, _input, _name, nested) => {
           asked++;
+          const closed = nested?.onCard?.();
           await new Promise(resolve => setTimeout(resolve, 400));
+          closed?.();
 
           return {
             refused: {
@@ -1584,8 +1695,10 @@ test('run_script stops its clock for one expiry period at most when cards overla
         signal: new AbortController().signal,
         onOutput: () => {},
         // The second card opens while the first is still waiting; each expires unanswered.
-        authorizeTool: async () => {
+        authorizeTool: async (_def, _input, _name, nested) => {
+          const closed = nested?.onCard?.();
           await new Promise(resolve => setTimeout(resolve, 1200));
+          closed?.();
 
           return {
             refused: {
