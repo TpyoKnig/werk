@@ -914,13 +914,12 @@ export function useAppState(callbacks: Callbacks) {
         else if (finished.every(isBot)) kind = 'bot';
         else kind = 'thread';
 
-        playChime(kind);
-
-        // The thread the sound was picked for, when several finished at once.
-        const heard =
-          negative[0] ?? finished.find(t => !isBot(t)) ?? finished[0]!;
-
-        setChimed({threadId: heard.id});
+        if (playChime(kind)) {
+          // The thread the sound was picked for, when several finished at once.
+          const candidates = negative.length ? negative : finished;
+          const heard = candidates.find(t => !isBot(t)) ?? candidates[0]!;
+          setChimed({threadId: heard.id});
+        }
       }
 
       lastWorkspace.current = next;

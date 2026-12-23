@@ -2015,8 +2015,17 @@ export function App() {
     [botsView?.bots],
   );
 
+  // With Projects off, the host won't open an orchestrator's thread.
+  const reachableThreads = useMemo(
+    () =>
+      projectsOn
+        ? workspace?.threads
+        : workspace?.threads.filter(t => !t.orchestratorGroupId),
+    [projectsOn, workspace?.threads],
+  );
+
   const needy = useNextNeedy({
-    threads: workspace?.threads,
+    threads: reachableThreads,
     chimed,
     botThreads: botConversations,
     watchingId: threadCovered ? null : (workspace?.activeThreadId ?? null),

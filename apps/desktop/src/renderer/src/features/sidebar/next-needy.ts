@@ -17,6 +17,14 @@ function urgency(t: ThreadSummary): number | null {
   return t.unread ? 2 : null;
 }
 
+/** The thread to open for one that chimed: itself, or the bot's conversation for a thread a bot runs for itself. */
+export function chimeTarget(
+  source: ThreadSummary,
+  botThreads: ReadonlyMap<string, string>,
+): string | undefined {
+  return source.privateTo ? botThreads.get(source.privateTo) : source.id;
+}
+
 /**
  * The threads that need the user, in the order to go through them: the one that last chimed, then the most urgent,
  * the longest waiting first. A bot's own threads count only for the chime, and lead to the bot's conversation.
@@ -43,10 +51,7 @@ export function needyThreads(
   if (!source?.unread || source.archivedAt || urgency(source) === null)
     return needy;
 
-  const targetId = source.privateTo
-    ? botThreads.get(source.privateTo)
-    : source.id;
-
+  const targetId = chimeTarget(source, botThreads);
   const target = threads.find(t => t.id === targetId);
   if (!target) return needy;
 

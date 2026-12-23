@@ -2,6 +2,7 @@ import type {ThreadSummary} from '@n8n-werk/protocol/host-api/types';
 import {useEffect, useMemo, useState} from 'react';
 
 import {
+  chimeTarget,
   type NeedyThread,
   needyThreads,
   nextNeedy,
@@ -52,11 +53,13 @@ export function useNextNeedy({
 
   const next = nextNeedy(needy, visited, watchingId);
 
-  // Opened, by the jump or any other way: a bot's own thread stays unread, so its chime has to be let go of here.
+  // Opened, by the jump or any other way. Read from the thread rather than from `needy`, which it leaves once read.
+  const source = live && threads.find(t => t.id === live.threadId);
+
   const chimeSeen =
-    live !== null &&
-    needy[0]?.source.id === live.threadId &&
-    needy[0].target.id === watchingId;
+    watchingId !== null &&
+    source != null &&
+    chimeTarget(source, botThreads) === watchingId;
 
   if (chimeSeen) setFollowed(chimed);
 
