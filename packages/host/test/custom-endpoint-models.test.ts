@@ -316,3 +316,36 @@ test('Test on an endpoint that cannot list models asks for a model instead of st
 
   await settings.flush();
 });
+
+test('a model added by hand that the endpoint also lists is offered once, as added', async () => {
+  const {settings, credentialId, test: pressTest} = await setup('lists');
+  settings.addModels(
+    [
+      {
+        kind: 'custom',
+        name: 'My llama',
+        modelId: 'proxy/local-llama',
+        credentialId,
+        contextWindow: 8000,
+        reasoning: [],
+      },
+    ],
+    catalog,
+  );
+
+  await pressTest();
+
+  const view = settings.toPublic(catalog);
+  const llamas = view.models.filter(m => m.modelId === 'proxy/local-llama');
+  assert.deepEqual(
+    llamas.map(m => m.name),
+    ['My llama'],
+  );
+
+  assert.equal(
+    view.credentials.find(c => c.id === credentialId)?.modelCount,
+    2,
+  );
+
+  await settings.flush();
+});

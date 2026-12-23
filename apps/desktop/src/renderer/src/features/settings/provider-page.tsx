@@ -285,8 +285,14 @@ export function ProviderPage({
     match(m.name, m.modelId),
   );
 
-  const rows = catalog.filter(m => match(m.name, m.id));
-  const total = catalog.length + custom.length + attachedCatalog.length;
+  // An endpoint can list a model that was already added by hand; that one is shown once, as added.
+  const handAdded = new Set(
+    isEndpoint ? [...custom, ...attachedCatalog].map(m => m.modelId) : [],
+  );
+
+  const listed = catalog.filter(m => !handAdded.has(m.id));
+  const rows = listed.filter(m => match(m.name, m.id));
+  const total = listed.length + custom.length + attachedCatalog.length;
 
   const controls = (m: ModelSummary, removable = false) => (
     <ModelControls

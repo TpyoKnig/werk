@@ -779,8 +779,23 @@ export class SettingsStore {
     // Filtered here too: a list saved by an earlier version still holds the batch routes.
     if (c.providerId === BIFROST_PROVIDER_ID)
       return (c.gatewayModelIds ?? []).filter(isBifrostChatModel);
-    if (canListEndpointModels(c))
-      return (c.endpointModelIds ?? []).filter(isBifrostChatModel);
+
+    if (canListEndpointModels(c)) {
+      // A model already added by hand on this endpoint stays as it was added.
+      const added = new Set(
+        this.data.models
+          .filter(
+            m =>
+              m.credentialId === c.id &&
+              (m.source === 'custom' || m.providerId !== 'custom'),
+          )
+          .map(m => m.modelId),
+      );
+
+      return (c.endpointModelIds ?? []).filter(
+        id => isBifrostChatModel(id) && !added.has(id),
+      );
+    }
 
     if (
       this.isSubscriptionCredential(c) &&
