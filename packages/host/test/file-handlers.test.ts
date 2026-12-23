@@ -64,7 +64,7 @@ function setup() {
       },
     },
     fileWatch: {},
-    previewStage: {},
+    previewStage: {page: () => 'preview-url'},
     userEdits,
   } as unknown as Pick<
     AppContext,
@@ -73,6 +73,7 @@ function setup() {
 
   // Handlers may answer synchronously; these always do it as a promise, for assert.rejects.
   const handlers = {
+    readFile: all.readFile,
     saveFile: async (...args: Parameters<typeof all.saveFile>) =>
       all.saveFile(...args),
     saveFileAsset: async (...args: Parameters<typeof all.saveFileAsset>) =>
@@ -89,6 +90,26 @@ function setup() {
 
   return {handlers, userEdits, revealed, browserOpened, defaultOpened};
 }
+
+test('HTML defaults to a preview but source reads return the original text', async () => {
+  const {handlers} = setup();
+  const text = '<h1>hello</h1>\n';
+
+  for (const name of ['index.html', 'page.htm']) {
+    writeFileSync(join(root, name), text);
+    const path = 'app/' + name;
+    assert.equal((await handlers.readFile(path)).type, 'html');
+    const source = await handlers.readFile(path, 'source');
+    assert.equal(source.type, 'text');
+    assert.equal(source.text, text);
+  }
+
+  writeFileSync(join(root, 'binary.html'), 'a\0b');
+  assert.equal(
+    (await handlers.readFile('app/binary.html', 'source')).type,
+    'unsupported',
+  );
+});
 
 test('saving with null creates the file and the folders above it', async () => {
   const {handlers, userEdits} = setup();

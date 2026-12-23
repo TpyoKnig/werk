@@ -1262,8 +1262,10 @@ export const invokes = {
       z.string().max(500),
     ]),
   ),
-  /** Reads a file of the open project to show in a tab, as an artifact. */
-  readFile: returns<FileArtifact>()(z.tuple([z.string().min(1).max(4096)])),
+  /** Reads a file for a tab. Source mode returns HTML as text instead of a sandboxed preview. */
+  readFile: returns<FileArtifact>()(
+    z.tuple([z.string().min(1).max(4096), z.literal('source').optional()]),
+  ),
   /**
    * Saves a text file edited in its tab, given as for readFile: the new text, then the text it was edited from. When
    * the file no longer holds that (the agent changed it meanwhile), nothing is written and what it holds comes back.
