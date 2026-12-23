@@ -20,6 +20,7 @@ import {
 import {hintsFor} from './hints';
 import {
   gateKey,
+  keepsForText,
   type KeyRun,
   keyToken,
   matchKeys,
@@ -442,6 +443,8 @@ export function useVimNavigation(enabled: boolean, actions: VimActions): void {
       const region = regionOf(target);
       const contexts = contextsFor(target, region);
       const typing = focusKind(target) === 'typing';
+      // Only as a run's first key: `C-w` then `C-h` is still the run's.
+      if (!run.keys && keepsForText(token, {mac: IS_MAC, typing})) return;
       const step = readKey(
         keymap,
         contexts,

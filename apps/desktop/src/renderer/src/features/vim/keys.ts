@@ -93,6 +93,33 @@ export const isAppChord = (e: KeyPress, env: ShortcutEnv): boolean =>
   (e.ctrlKey || e.altKey) &&
   SHORTCUT_IDS.some(id => matchesShortcut(id, e, env));
 
+/**
+ * The Ctrl keys macOS's text system edits with, Emacs style: Ctrl+H deletes back, Ctrl+K deletes to the end of the
+ * line, Ctrl+A and Ctrl+E go to its start and end, and so on. Typing in a field on a Mac, they stay the field's, even
+ * where a binding has them (`C-h` and `C-k` move between panes): leave the field with Esc first.
+ */
+const MAC_TEXT_KEYS = new Set([
+  'C-a',
+  'C-b',
+  'C-d',
+  'C-e',
+  'C-f',
+  'C-h',
+  'C-k',
+  'C-n',
+  'C-o',
+  'C-p',
+  'C-t',
+  'C-v',
+  'C-y',
+]);
+
+/** Whether a field being typed in keeps a key for editing its text, rather than Vim mode reading it. */
+export const keepsForText = (
+  token: string,
+  {mac, typing}: {mac: boolean; typing: boolean},
+): boolean => mac && typing && MAC_TEXT_KEYS.has(token);
+
 /** What Vim mode does with a key press before reading it as a binding. */
 export type KeyGate =
   /** Reads it as one. */

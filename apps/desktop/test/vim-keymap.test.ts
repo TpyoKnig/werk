@@ -19,6 +19,7 @@ import {applyKeymapOps} from '../src/renderer/src/features/vim/keymap.ts';
 import {
   gateKey,
   isAppChord,
+  keepsForText,
   keyToken,
   type KeyRun,
   type KeyStep,
@@ -773,12 +774,14 @@ test('Vim mode leaves keys to Settings → Shortcuts while it records them, and 
   // While push-to-talk listens, Space is its key, not the start of the Space menu; other keys are still read.
   const talking = {...env, pushToTalk: true};
   const space = {code: 'Space'};
+
   assert.equal(gateKey(press(' ', space), env), 'read');
   assert.equal(gateKey(press(' ', space), talking), 'theirs');
   assert.equal(
     gateKey(press(' ', {...space, shiftKey: true}), talking),
     'theirs',
   );
+
   assert.equal(gateKey(press('j', {code: 'KeyJ'}), talking), 'read');
 });
 
@@ -813,4 +816,16 @@ test("the app's own shortcuts end what Vim mode had under way, whether or not th
 
   // Vim's own chords are still read.
   assert.equal(gateKey(press('h', {altKey: true}), off), 'read');
+});
+
+test("on a Mac a field keeps the Ctrl keys it edits text with, so Ctrl+H and Ctrl+K don't move panes from it", () => {
+  const mac = {mac: true, typing: true};
+  for (const token of ['C-h', 'C-k', 'C-a', 'C-e'])
+    assert.equal(keepsForText(token, mac), true, token);
+  // Ctrl+J and Ctrl+L edit nothing, so they still move panes while typing.
+  assert.equal(keepsForText('C-j', mac), false);
+  assert.equal(keepsForText('C-l', mac), false);
+  // Out of a field, and on Windows and Linux (Alt moves panes there), Vim mode reads them as before.
+  assert.equal(keepsForText('C-h', {mac: true, typing: false}), false);
+  assert.equal(keepsForText('C-h', {mac: false, typing: true}), false);
 });
