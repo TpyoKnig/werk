@@ -137,7 +137,7 @@ jobs:
         run: node --import tsx --test --test-shard=${{ matrix.shard }}/2 'test/**/*.test.ts'
 
   mixed-test-workspaces-rest:
-    runs-on: blacksmith-2vcpu-bmi-node
+    runs-on: blacksmith-4vcpu-bmi-node
     steps:
       - *checkout
       - uses: ./.github/actions/setup
