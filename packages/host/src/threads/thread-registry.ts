@@ -82,7 +82,11 @@ export function lastMeasuredContextTokens(
       return undefined;
     }
 
-    if (event.type === 'memory.updated' && event.phase === 'resumed') {
+    if (
+      event.type === 'tool.started' ||
+      event.type === 'tool.finished' ||
+      (event.type === 'memory.updated' && event.phase === 'resumed')
+    ) {
       return undefined;
     }
 

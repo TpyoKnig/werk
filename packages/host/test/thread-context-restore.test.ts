@@ -125,6 +125,36 @@ test('lastMeasuredContextTokens returns undefined after a cancelled partial repl
     undefined,
   );
 
+  // Step 1 was measured, then a tool ran and Step 2's final reply had no usage measurement.
+  const unmeasuredFinalStep: CoreEvent[] = [
+    turnStarted(0, 'anthropic/claude-opus-5-6'),
+    contextEvent(1, 20_000),
+    {
+      type: 'tool.finished',
+      sessionId: 't1',
+      seq: 2,
+      callId: 'c1',
+      ok: true,
+      summary: 'read_file',
+      output: 'large file contents',
+    },
+    turnFinished(3, 'completed'),
+  ];
+
+  assert.equal(
+    lastMeasuredContextTokens(
+      unmeasuredFinalStep,
+      [
+        {role: 'user'},
+        {role: 'assistant'},
+        {role: 'tool'},
+        {role: 'assistant'},
+      ],
+      'anthropic/claude-opus-5-6',
+    ),
+    undefined,
+  );
+
   // Completed turn followed by a resume from observations.
   const afterResume: CoreEvent[] = [
     turnStarted(0, 'anthropic/claude-opus-5-6'),
