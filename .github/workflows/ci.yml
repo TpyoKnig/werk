@@ -116,7 +116,11 @@ jobs:
           workspace: '@n8n-werk/desktop'
       - name: Run macOS Seatbelt sandbox tests
         working-directory: packages/sandbox
-        run: node --import tsx --test test/seatbelt.test.ts
+        run: node --import tsx --test test/seatbelt.test.ts test/hidden.test.ts
+      - *ripgrep
+      - name: Check that an agent can't read the stored credentials under Seatbelt
+        working-directory: packages/host
+        run: node --import tsx --import ./raw-loader.mjs --test test/credential-leak.test.ts
       - name: Run macOS case-insensitive concurrency tests
         working-directory: packages/core
         run: node --import tsx --test test/session/tool-concurrency.test.ts
