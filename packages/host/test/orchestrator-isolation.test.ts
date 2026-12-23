@@ -88,7 +88,7 @@ test('orchestrator offers scoped reads and coordination without general executio
   const werk = provider.deferred?.filter(ns => ns.name === 'werk');
   assert.deepEqual(
     werk?.map(ns => Object.keys(ns.tools).sort()),
-    [['werk_mcp', 'werk_threads']],
+    [['werk_mcp', 'werk_threads', 'werk_worktree']],
   );
 
   const parse = werk?.[0]?.tools.werk_threads?.spec.parse;

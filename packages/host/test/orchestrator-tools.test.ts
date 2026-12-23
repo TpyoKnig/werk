@@ -216,6 +216,18 @@ test('an Orchestrator keeps to its project, its own reminders and no setup', asy
     assert.match(refused.error, setup);
   }
 
+  // Of werk_worktree, only a move between projects: it has no checkout to create or switch to.
+  const worktree = inCatalog(own, 'werk', 'werk_worktree').spec.parse;
+  assert.ok(
+    worktree({action: 'move_to_project', worktree: 'api', to: 'Release'}).ok,
+  );
+
+  for (const action of ['show', 'create', 'switch']) {
+    const refused = worktree({action, branch: 'x', to: 'main'});
+    assert.ok(!refused.ok, action);
+    assert.match(refused.error, /Only move_to_project/);
+  }
+
   // The host's own namespaces stay the host's: a server named werk or mem is not offered, at the start or live.
   const werk = own.deferred?.filter(ns => ns.name === 'werk') ?? [];
   assert.equal(werk.length, 1);

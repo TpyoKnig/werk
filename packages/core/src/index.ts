@@ -41,9 +41,10 @@ export {
   type ThreadPlan,
   type ThreadStarterHost,
 } from './control/capabilities/app/thread-tool.ts';
-export type {
-  WorktreeHost,
-  WorktreePlan,
+export {
+  worktreeAppTool,
+  type WorktreeHost,
+  type WorktreePlan,
 } from './control/capabilities/app/worktree-tool.ts';
 export {estimateContextBreakdown} from './control/loop/estimate.ts';
 export {Jobs} from './execution/jobs.ts';

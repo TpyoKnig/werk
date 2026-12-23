@@ -20,7 +20,12 @@ function fixture(projects = true) {
     ],
   };
 
-  const thread = {projectId: 'ws', worktreeId: 'one' as string | null};
+  const thread = {
+    projectId: 'ws',
+    worktreeId: 'one' as string | null,
+    orchestratorGroupId: undefined as string | undefined,
+  };
+
   const writes: unknown[] = [];
   const host = threadWorktreeHost(
     {
@@ -140,4 +145,50 @@ test('approval cannot follow a thread to another workspace or overwrite a newer 
   project.groups.push({id: 'g2', name: 'New', worktreeIds: ['two']});
   await assert.rejects(host.apply(approved), /changed since/);
   assert.deepEqual(writes, []);
+});
+
+test('a project orchestrator moves worktrees only into or out of its own project, and has no checkout to move to', async () => {
+  const {host, thread, project, writes} = fixture();
+  thread.worktreeId = null;
+  thread.orchestratorGroupId = 'g';
+  project.groups.push({id: 'g2', name: 'Other', worktreeIds: []});
+
+  // In: from No project to its own. Out: from its own to another.
+  const into = await host.plan(move);
+  assert.ok(into.action === 'move_to_project');
+  await host.apply({...into, domain: 'worktree'});
+  assert.deepEqual(writes, [['ws', 'g', ['two']], 'broadcast']);
+  assert.ok(await host.plan({...move, worktree: 'Search', to: 'Other'}));
+
+  // Between two projects that are not its own.
+  await assert.rejects(
+    host.plan({...move, to: 'Other'}),
+    /only into or out of its own project/,
+  );
+
+  // An approval from before the worktree left its project no longer applies.
+  project.groups[1]!.worktreeIds.push('two');
+  await assert.rejects(
+    host.apply({
+      ...into,
+      domain: 'worktree',
+      fromGroupId: 'g2',
+      from: 'Other',
+      groupId: 'default',
+      to: 'No project',
+    }),
+    /only into or out of its own project/,
+  );
+
+  await assert.rejects(
+    host.plan({action: 'create'}),
+    /cannot move to a checkout/,
+  );
+
+  await assert.rejects(
+    host.plan({action: 'switch', to: 'main'}),
+    /cannot move to a checkout/,
+  );
+
+  await assert.rejects(host.show(), /cannot move to a checkout/);
 });

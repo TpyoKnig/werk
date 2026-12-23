@@ -115,10 +115,11 @@ export function threadWorktreeHost(
   const {project, worktree, machineFor, exclusive, changed} =
     worktreePlaces(ctx);
 
-  function here() {
+  /** `membershipOnly`: for a move between projects, which a project orchestrator may make though it has no checkout. */
+  function here(membershipOnly = false) {
     const t = store.thread(threadId);
     if (!t) throw new Error('Thread not found.');
-    if (t.orchestratorGroupId)
+    if (t.orchestratorGroupId && !membershipOnly)
       throw new Error('A project orchestrator cannot move to a checkout.');
     const placement = ctx.effectivePlacement(t.placement);
     const p = project(t.projectId);
@@ -134,6 +135,15 @@ export function threadWorktreeHost(
       mainLabel,
       label: w ? nameOf(w) : mainLabel,
     };
+  }
+
+  /** A project orchestrator stays in its project: it brings a worktree in or lets one go, and moves no others. */
+  function requireOwnProject(from: string, to: string) {
+    const own = store.thread(threadId)?.orchestratorGroupId;
+    if (own && from !== own && to !== own)
+      throw new Error(
+        'A project orchestrator moves worktrees only into or out of its own project.',
+      );
   }
 
   return {
@@ -186,7 +196,9 @@ export function threadWorktreeHost(
     },
 
     async plan(input) {
-      const {p, w, placement, mainLabel, label} = here();
+      const {p, w, placement, mainLabel, label} = here(
+        input.action === 'move_to_project',
+      );
 
       if (input.action === 'move_to_project') {
         requireProjects(ctx);
@@ -212,6 +224,7 @@ export function threadWorktreeHost(
 
         if (from.id === to.id)
           throw new Error('That worktree is already in this project.');
+        requireOwnProject(from.id, to.id);
 
         return {
           action: input.action,
@@ -325,7 +338,7 @@ export function threadWorktreeHost(
       if (proposal.action === 'move_to_project') {
         requireProjects(ctx);
         await store.refresh();
-        const {p} = here();
+        const {p} = here(true);
         if (p.id !== proposal.workspaceId)
           throw new Error('The thread changed workspaces. Use show again.');
         const tree = worktree(p, proposal.worktreeId);
@@ -343,6 +356,7 @@ export function threadWorktreeHost(
           throw new Error(
             'The worktree or projects changed since approval was requested. Use show again.',
           );
+        requireOwnProject(from.id, to.id);
         store.moveWorktreesToGroup(p.id, to.id, [tree.id]);
         ctx.broadcastWorkspace();
 

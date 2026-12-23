@@ -8,6 +8,7 @@ import {
   skillsForSession,
   subagentLimits,
   threadAppTool,
+  worktreeAppTool,
   type SubagentModelRequest,
   type Tool,
   type ToolNamespace,
@@ -83,7 +84,7 @@ const UNATTENDED: ToolProvider = {
  * What a project Orchestrator does NOT get of a normal thread's tools. It is built by the same code as any thread
  * (`sessionTools`), so a tool added there reaches it unless it is named here. Besides these, it has no core file,
  * command or read_history tools (`omitBuiltins` here; `tools` and `loadThreadHistory` in thread-registry.ts), and
- * werk_threads and werk_mcp are narrowed to the actions below.
+ * werk_threads, werk_mcp and werk_worktree are narrowed to the actions below.
  */
 export const ORCHESTRATOR_DENIED = {
   /** Files and shell (its sandbox refuses both), memory across projects, and writing learned skills. */
@@ -91,23 +92,24 @@ export const ORCHESTRATOR_DENIED = {
   /** Org memory and other threads' history; and no MCP server may stand in for a namespace of the host's. */
   namespaces: ['mem'],
   /**
-   * Setup of the app, the workspace and the thread's checkout; and the board, which takes any workspace or thread id
-   * and so could start, move and remove threads outside the project.
+   * Setup of the app and the workspace; and the board, which takes any workspace or thread id and so could start,
+   * move and remove threads outside the project.
    */
   werk: [
     APP_TOOLS.settings,
     APP_TOOLS.project,
-    APP_TOOLS.worktree,
     APP_TOOLS.bot,
     APP_TOOLS.board,
     'werk_mods',
   ],
   /** A code guide reads the checkout, which it doesn't have, so the tool could only fail. */
   display: ['show_code_guide'],
-  /** Of werk_threads and werk_mcp, every action but these is refused. */
+  /** Of werk_threads, werk_mcp and werk_worktree, every action but these is refused. */
   threadActions: ['plan', 'start', 'check', 'message'],
   ownScheduleActions: ['schedule', 'schedules', 'unschedule'],
   mcpActions: ['status', 'sign_in', 'events', 'follow', 'follows', 'unfollow'],
+  /** It has no checkout to move itself to; the host lets it move worktrees only into or out of its own project. */
+  worktreeActions: ['move_to_project'],
 } as const;
 
 /** The host's own catalog namespaces, which no MCP server of the same name may replace for an Orchestrator. */
@@ -176,6 +178,28 @@ function orchestratorMcpTool(tool: Tool): Tool {
   );
 }
 
+/** Bringing an existing worktree into the project or letting one go, but no checkout of its own to create or switch. */
+function orchestratorWorktreeTool(ctx: AppContext, threadId: string): Tool {
+  const allowed: readonly string[] = ORCHESTRATOR_DENIED.worktreeActions;
+  const {orchestration} = threadStarterHost(ctx, threadId);
+
+  return refusing(
+    worktreeAppTool(threadWorktreeHost(ctx, threadId), {
+      autoApprove: () => ctx.settings.autoWorktrees,
+      projects: true,
+    }),
+    "Moves a whole existing worktree into this project or out of it: action move_to_project with worktree (its name, branch or id, as project_brief lists them) and to (a project name or id in this workspace, or 'default' for No project). Only project membership changes: no Git, file or thread moves. The user approves it on a card, unless they chose to allow moves without asking. No other action is available here: to start work in a new worktree, start a child thread with werk_threads and a branch.",
+    ({action}) => {
+      if (!orchestration?.())
+        return 'This project orchestrator is no longer active.';
+
+      return allowed.includes(action)
+        ? undefined
+        : 'Only move_to_project is available to a project orchestrator, with worktree and to. It has no checkout of its own: start a child thread with werk_threads and a branch for work in a new worktree.';
+    },
+  );
+}
+
 /** Applies `ORCHESTRATOR_DENIED` to the tools a normal thread would get. */
 function withoutDenied(
   provider: ToolProvider,
@@ -204,6 +228,7 @@ function withoutDenied(
       const tools = without(ns.tools, setup);
 
       tools[APP_TOOLS.thread] = orchestratorThreadTool(ctx, threadId);
+      tools[APP_TOOLS.worktree] = orchestratorWorktreeTool(ctx, threadId);
       const mcp = tools[APP_TOOLS.mcp];
       if (mcp) tools[APP_TOOLS.mcp] = orchestratorMcpTool(mcp);
 
@@ -547,7 +572,8 @@ export function sessionTools(ctx: AppContext): ExtraTools {
                 follows,
               }),
             }),
-            // An Orchestrator has no setup of its own to change, and no checkout to move.
+            // An Orchestrator has no setup of its own to change, and no checkout to move: its werk_worktree is the
+            // narrowed one withoutDenied gives it, so the prompt here says nothing about moving this thread.
             ...(!orchestrator && {
               settings: {host: ctx.settingsHost, threadId},
               worktree: threadWorktreeHost(ctx, threadId),
