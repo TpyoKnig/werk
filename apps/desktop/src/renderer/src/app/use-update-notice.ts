@@ -63,7 +63,8 @@ export function useUpdateNotice(
                     {
                       label: 'Restart now',
                       detail: nowDetail,
-                      onClick: () => void local.updateInstall('now'),
+                      onClick: () =>
+                        void local.updateInstall('now', work?.queued),
                     },
                   ]
                 : undefined,
@@ -96,7 +97,8 @@ export function useUpdateNotice(
         actions: [
           {
             label: 'Restart now',
-            onClick: () => void local.updateInstall('now'),
+            onClick: () =>
+              void local.updateInstall('now', restart.work?.queued),
           },
           {
             label: 'Cancel',

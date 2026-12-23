@@ -84,8 +84,8 @@ export class Updater {
   private updater?: AppUpdater;
   /** The next look at whether agents are done, while a restart waits for them. */
   private idleTimer?: ReturnType<typeof setTimeout>;
-  /** How many queued messages the windows last heard a restart would lose. */
-  private toldQueued = 0;
+  /** Counts "restart now" clicks and cancels, so one still asking the host knows it was overtaken. */
+  private nowRequest = 0;
 
   constructor(
     private readonly onChange: (state: UpdateState) => void,
@@ -270,34 +270,29 @@ export class Updater {
   }
 
   /**
-   * Restarts without waiting for agents. Queued messages are lost, so when there are more than the user was told of
-   * (one queued just before the click), it waits instead: the windows then say so, and the next click restarts.
+   * Restarts without waiting for agents. Queued messages are lost, so when there are more than the clicked button told
+   * of (one queued just before the click), it waits instead: the windows then say so, and the next click restarts.
    */
-  private async restartNow(): Promise<void> {
+  private async restartNow(toldQueued: number): Promise<void> {
+    const request = ++this.nowRequest;
     const work = await this.runningWork().catch(() => null);
-    if (this.state.status !== 'ready') return;
+    // Called off, or clicked again, while the host answered.
+    if (request !== this.nowRequest || this.state.status !== 'ready') return;
 
     // A host that can't tell mustn't keep the update from installing.
-    if (!work || work.queued <= this.toldQueued) {
+    if (!work || work.queued <= toldQueued) {
       await this.install();
 
       return;
     }
 
     this.stopWaiting();
-    this.toldQueued = work.queued;
     this.set({restart: {work}});
     this.idleTimer = setTimeout(() => void this.lookIfIdle(), IDLE_POLL_MS);
   }
 
-  private async tellRunningWork(): Promise<RunningWork | null> {
-    const work = await this.runningWork();
-    this.toldQueued = work?.queued ?? 0;
-
-    return work;
-  }
-
   private cancelRestart(): void {
+    this.nowRequest++;
     if (!this.state.restart) return;
     this.stopWaiting();
     this.set({});
@@ -331,7 +326,6 @@ export class Updater {
       return;
     }
 
-    this.toldQueued = work?.queued ?? 0;
     const next = {work, ...(at !== undefined && {at})};
     if (first || JSON.stringify(next) !== JSON.stringify(waiting))
       this.set({restart: next});
@@ -412,10 +406,10 @@ export class Updater {
     return {
       updateState: () => this.state,
       updateCheck: () => this.check(),
-      updateInstall: when =>
-        when === 'idle' ? this.restartWhenIdle() : this.restartNow(),
+      updateInstall: (when, toldQueued = 0) =>
+        when === 'idle' ? this.restartWhenIdle() : this.restartNow(toldQueued),
       updateCancelRestart: () => this.cancelRestart(),
-      updateRunningWork: () => this.tellRunningWork(),
+      updateRunningWork: () => this.runningWork(),
     };
   }
 }

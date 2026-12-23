@@ -460,7 +460,9 @@ after(() => {
 });
 
 /** An updater with 0.1.50 downloaded, whose host reports `work()`. */
-async function readyUpdater(work: () => RunningWork | null) {
+async function readyUpdater(
+  work: () => RunningWork | null | Promise<RunningWork | null>,
+) {
   const {Updater} = await load();
   const states: UpdateState[] = [];
   const updater = new Updater(
@@ -571,21 +573,21 @@ test('restarting now first tells of a message queued since the last look', async
   let work = busy;
   const {handlers} = await readyUpdater(() => work);
 
-  // From the offer, before any restart waits.
-  await handlers.updateRunningWork();
+  // From the offer, before any restart waits. Another window hearing of the message doesn't count.
   work = {...busy, queued: 1};
-  await handlers.updateInstall('now');
+  await handlers.updateRunningWork();
+  await handlers.updateInstall('now', 0);
   assert.equal(fakeUpdater.quitCalls, 0);
   assert.deepEqual((await handlers.updateState()).restart, {work});
 
   // And again while it waits.
   work = {...busy, queued: 2};
-  await handlers.updateInstall('now');
+  await handlers.updateInstall('now', 1);
   assert.equal(fakeUpdater.quitCalls, 0);
   assert.deepEqual((await handlers.updateState()).restart, {work});
 
   // Told of both, the user restarts anyway.
-  const installed = handlers.updateInstall('now');
+  const installed = handlers.updateInstall('now', 2);
   await pass(t, 1000);
   await installed;
   assert.equal(fakeUpdater.quitCalls, 1);
@@ -593,7 +595,31 @@ test('restarting now first tells of a message queued since the last look', async
 
 test('restarting now after being told of the queued messages goes ahead', async () => {
   const {handlers} = await readyUpdater(() => ({...busy, queued: 1}));
-  await handlers.updateRunningWork();
-  await handlers.updateInstall('now');
+  await handlers.updateInstall('now', 1);
   assert.equal(fakeUpdater.quitCalls, 1);
 });
+
+for (const queued of [0, 1]) {
+  test(`cancelling while the host is still answering "restart now" calls it off (${queued} queued)`, async t => {
+    t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: 1_000_000});
+    let work: () => RunningWork | Promise<RunningWork> = () => busy;
+    const {handlers} = await readyUpdater(() => work());
+    await handlers.updateInstall('idle');
+
+    let answer: (work: RunningWork) => void = () => {};
+
+    work = () =>
+      new Promise(resolve => {
+        answer = resolve;
+      });
+
+    const clicked = handlers.updateInstall('now', 0);
+    await handlers.updateCancelRestart();
+    answer({...busy, queued});
+    await clicked;
+    await pass(t, 30_000);
+
+    assert.equal(fakeUpdater.quitCalls, 0);
+    assert.equal((await handlers.updateState()).restart, undefined);
+  });
+}

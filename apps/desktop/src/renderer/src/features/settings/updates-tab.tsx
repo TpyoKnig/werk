@@ -224,7 +224,9 @@ export function UpdatesTab({blurb}: {blurb: string}) {
                 <Button
                   className={cn(canWait && 'rounded-r-none')}
                   onClick={() =>
-                    void local?.updateInstall(state.restart ? 'now' : 'idle')
+                    void (state.restart
+                      ? local?.updateInstall('now', state.restart.work?.queued)
+                      : local?.updateInstall('idle'))
                   }
                 >
                   {state.restart
@@ -240,7 +242,8 @@ export function UpdatesTab({blurb}: {blurb: string}) {
                       {
                         label: 'Restart now',
                         detail: nowDetail,
-                        onClick: () => void local?.updateInstall('now'),
+                        onClick: () =>
+                          void local?.updateInstall('now', work?.queued),
                       },
                     ]}
                     trigger={
