@@ -139,7 +139,11 @@ export class AppBrowser {
   private pruneHiddenTabs(keepThreadId: string): void {
     const MAX_HIDDEN_TABS = 4;
     const hidden = [...this.tabs.values()].filter(
-      t => t.threadId !== keepThreadId && !t.placed(),
+      t =>
+        t.threadId !== keepThreadId &&
+        !t.placed() &&
+        this.current.get(t.threadId) !== t.id &&
+        !t.busy(),
     );
 
     while (hidden.length > MAX_HIDDEN_TABS) {
@@ -312,6 +316,19 @@ class BrowserTabView {
     const b = this.bounds;
 
     return b && b.width >= 1 && b.height >= 1 && this.view ? b : null;
+  }
+
+  /** Whether an agent action, navigation, or popup is currently active on this tab. */
+  busy(): boolean {
+    const wc = this.view?.webContents;
+
+    return (
+      this.agentActions > 0 ||
+      this.unlockTimer !== null ||
+      this.cancelPendingLoad !== null ||
+      this.popups.size > 0 ||
+      Boolean(wc && !wc.isDestroyed() && wc.isLoading())
+    );
   }
 
   info(): BrowserTab {

@@ -88,7 +88,14 @@ export interface ToolRunnerHost {
 
 /** Runs a model reply's tool calls for a session: approval, middleware, the tool itself, and its result as history keeps it. */
 export class ToolRunner {
+  private activeFlush: (() => void) | undefined;
+
   constructor(private readonly host: ToolRunnerHost) {}
+
+  /** Flushes any coalesced tool checkpoint immediately (e.g. before app shutdown). */
+  flushCheckpoint(): void {
+    this.activeFlush?.();
+  }
 
   /**
    * Runs a model reply's calls, adding each result to `pending` (and checkpointing) as it comes in. Consecutive calls to
@@ -156,6 +163,8 @@ export class ToolRunner {
       // for long-running sibling tools.
       let dirty = false;
       let coalesceTimer: ReturnType<typeof setTimeout> | undefined;
+      let hasCheckpointError = false;
+      let checkpointError: unknown;
 
       const flushCheckpoint = () => {
         if (coalesceTimer) {
@@ -168,15 +177,27 @@ export class ToolRunner {
         this.host.checkpoint(pending);
       };
 
+      const flushFromTimer = () => {
+        try {
+          flushCheckpoint();
+        } catch (err) {
+          if (!hasCheckpointError) {
+            hasCheckpointError = true;
+            checkpointError = err;
+          }
+        }
+      };
+
       const scheduleCheckpoint = () => {
         dirty = true;
 
         if (!coalesceTimer) {
-          coalesceTimer = setTimeout(flushCheckpoint, CHECKPOINT_COALESCE_MS);
+          coalesceTimer = setTimeout(flushFromTimer, CHECKPOINT_COALESCE_MS);
           coalesceTimer.unref?.();
         }
       };
 
+      this.activeFlush = flushCheckpoint;
       let settled: PromiseSettledResult<void>[];
 
       try {
@@ -184,6 +205,7 @@ export class ToolRunner {
           calls.slice(i, end).map(call => runOne(call, scheduleCheckpoint)),
         );
       } finally {
+        this.activeFlush = undefined;
         flushCheckpoint();
       }
 
@@ -192,6 +214,7 @@ export class ToolRunner {
       );
 
       if (failed) throw failed.reason;
+      if (hasCheckpointError) throw checkpointError;
       i = end;
     }
 

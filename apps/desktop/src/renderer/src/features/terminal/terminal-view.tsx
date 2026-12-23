@@ -64,8 +64,10 @@ export function TerminalView({
   const host = useRef<HTMLDivElement>(null);
   const term = useRef<Terminal | null>(null);
   const activeRef = useRef(active);
-  const hiddenBuf = useRef<string[]>([]);
-  const hiddenLen = useRef(0);
+  const renderingRef = useRef<ReturnType<
+    typeof installTerminalRendering
+  > | null>(null);
+
   const {openFile} = useArtifacts();
   const openFileRef = useRef(openFile);
   useLayoutEffect(() => {
@@ -108,6 +110,8 @@ export function TerminalView({
 
     t.open(el);
     const rendering = installTerminalRendering(t, surface);
+    rendering.setSuspended(!activeRef.current);
+    renderingRef.current = rendering;
     const offInteraction = installTerminalInteraction(t, el);
 
     const fileLinkDisposable = t.registerLinkProvider(
@@ -187,17 +191,6 @@ export function TerminalView({
 
       if (!live) {
         early.push(e);
-
-        return;
-      }
-
-      if (!activeRef.current) {
-        hiddenBuf.current.push(e.data);
-        hiddenLen.current += e.data.length;
-
-        while (hiddenLen.current > 512 * 1024 && hiddenBuf.current.length > 1) {
-          hiddenLen.current -= hiddenBuf.current.shift()!.length;
-        }
 
         return;
       }
@@ -315,6 +308,7 @@ export function TerminalView({
     return () => {
       disposed = true;
       offInteraction();
+      renderingRef.current = null;
       rendering.dispose();
       observer.disconnect();
       offAccessibility();
@@ -333,13 +327,7 @@ export function TerminalView({
 
   useEffect(() => {
     activeRef.current = active;
-
-    if (active && hiddenBuf.current.length > 0 && term.current) {
-      const data = hiddenBuf.current.join('');
-      hiddenBuf.current = [];
-      hiddenLen.current = 0;
-      term.current.write(data);
-    }
+    renderingRef.current?.setSuspended(!active);
   }, [active]);
 
   useEffect(() => {

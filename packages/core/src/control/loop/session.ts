@@ -619,6 +619,11 @@ export class Session {
     return true;
   }
 
+  /** Flushes any pending coalesced tool checkpoints before shutdown marks the journal closed. */
+  flushPendingCheckpoints(): void {
+    this.runner.flushCheckpoint();
+  }
+
   cancel(): void {
     this.abort?.abort();
     this.approvals.cancelAll();

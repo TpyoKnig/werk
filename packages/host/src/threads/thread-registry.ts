@@ -1065,6 +1065,7 @@ export class ThreadRegistry {
    */
   async shutdown(): Promise<void> {
     const running = [...this.live].filter(([, t]) => t.session?.running);
+    for (const [, t] of running) t.session?.flushPendingCheckpoints();
     for (const [id] of running) this.journal(id);
     this.quitting = true;
     for (const [, t] of running) t.session?.cancel();
