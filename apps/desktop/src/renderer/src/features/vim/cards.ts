@@ -34,8 +34,12 @@ export function focusAfterAnswer(card: Element): void {
   const box = paneContentOf(card);
   const scope = box ?? card.closest(NAV.transcript) ?? document;
 
+  // Only cards with an answer left to press: one that's busy answering has its buttons turned off.
   const waiting = [...scope.querySelectorAll(NAV.card)].filter(
-    other => other !== card && !card.contains(other),
+    other =>
+      other !== card &&
+      !card.contains(other) &&
+      ANSWERS.some(answer => answerIn(other, answer)),
   );
 
   const next =

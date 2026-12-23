@@ -8,7 +8,7 @@ import {local} from '@/lib/host';
 import {IS_MAC} from '@/lib/platform';
 import {isShortcutsCaptureActive} from '@/lib/shortcuts-capture';
 
-import {CARD_ARM_MS, pressCardAnswer} from './cards';
+import {CARD_ARM_MS, focusAfterAnswer, pressCardAnswer} from './cards';
 import {
   contextsFor,
   focusKind,
@@ -385,9 +385,19 @@ export function useVimNavigation(enabled: boolean, actions: VimActions): void {
     };
 
     /** Presses a card's answer; not for a card that only just took the keyboard, whose key goes on as if it weren't. */
-    const answerCard = (command: keyof typeof CARD_ANSWERS): boolean =>
-      performance.now() - onCardSince >= CARD_ARM_MS &&
-      pressCardAnswer(CARD_ANSWERS[command]);
+    const answerCard = (command: keyof typeof CARD_ANSWERS): boolean => {
+      if (performance.now() - onCardSince < CARD_ARM_MS) return false;
+      const card = document.activeElement?.closest(NAV.card);
+      const answer = CARD_ANSWERS[command];
+      if (!card || !pressCardAnswer(answer)) return false;
+
+      // A card that kept the keyboard while it answers (a proposal saving) hands it on, as the approval card does;
+      // Always allow may only have opened its list of rules.
+      if (answer !== 'always' && card.contains(document.activeElement))
+        focusAfterAnswer(card);
+
+      return true;
+    };
 
     /** Runs a command; false when there was nothing for it to do, and the key goes on to the page. */
     const runCommand = (

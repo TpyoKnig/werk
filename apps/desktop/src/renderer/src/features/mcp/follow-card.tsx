@@ -23,6 +23,8 @@ import {
 } from '@/components/icons';
 import {ProposalNote} from '@/components/proposal-card';
 import {Button} from '@/components/ui/button';
+import {CARD_TARGET, cardAnswerTarget} from '@/features/vim/nav-targets';
+import {VimKeyHint} from '@/features/vim/vim-key-hint';
 import {focusArrived} from '@/lib/focus';
 
 import {McpLogo} from './mcp-icons';
@@ -66,7 +68,10 @@ function Decision({
   };
 
   return (
-    <section className="w-[512px] max-w-full overflow-hidden rounded-[16px] border border-hairline bg-surface-card wrap-anywhere text-ink">
+    <section
+      {...CARD_TARGET}
+      className="w-[512px] max-w-full overflow-hidden rounded-[16px] border border-hairline bg-surface-card wrap-anywhere text-ink"
+    >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 pt-3 pb-2.5">
         <Icon size={15} strokeWidth={1.8} className="shrink-0 text-muted-ink" />
         <h2 className="min-w-0 type-body font-medium">{title}</h2>
@@ -102,19 +107,23 @@ function Decision({
             variant="ghost"
             size="sm"
             disabled={busy !== null}
+            {...cardAnswerTarget('reject')}
             onClick={() => answer(false)}
           >
             {busy === 'cancel' && <SpinnerIcon size={13} />}
             {cancel}
+            <VimKeyHint command="card.reject" />
           </Button>
           <Button
             size="sm"
             disabled={busy !== null}
+            {...cardAnswerTarget('allow')}
             onClick={() => answer(true)}
             ref={focusArrived}
           >
             {busy === 'confirm' && <SpinnerIcon size={13} />}
             {confirm}
+            <VimKeyHint command="card.allow" />
           </Button>
         </div>
       </div>
