@@ -73,6 +73,11 @@ export {
   isBifrostAdapterSupported,
   normalizeBifrostGatewayURL,
 } from './intelligence/models/bifrost.ts';
+export {
+  canListEndpointModels,
+  configFromEndpointModel,
+  discoverEndpointModels,
+} from './intelligence/models/endpoint-models.ts';
 export {modelHarnessFor} from './intelligence/models/harness/registry.ts';
 export {
   configFromCatalog,

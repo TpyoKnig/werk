@@ -9,6 +9,7 @@ import {
   bifrostEndpointForAdapter,
   type Catalog,
   type CatalogModel,
+  canListEndpointModels,
   chatGptOAuthSchema,
   chatgptRefresh,
   claudeCliAuthSchema,
@@ -16,6 +17,7 @@ import {
   isBifrostChatModel,
   configFromCatalog,
   configFromCustom,
+  configFromEndpointModel,
   DEFAULT_MODELS,
   findApiKey,
   HARNESS_DEFAULTS,
@@ -143,6 +145,8 @@ interface StoredCredential {
   gatewayModelIds?: string[];
   /** Models offered by a Claude subscription from the last successful CLI discovery. */
   subscriptionModelIds?: string[];
+  /** Models a custom OpenAI-compatible endpoint listed at `GET {baseURL}/models` the last time it was asked. */
+  endpointModelIds?: string[];
   /** Previous credentialId (or null if unbound) for pre-existing catalog models adopted when this subscription was connected. */
   adoptedModelBindings?: Record<string, string | null>;
   /** The last connection check of this key and endpoint; dropped when either changes. */
@@ -775,6 +779,8 @@ export class SettingsStore {
     // Filtered here too: a list saved by an earlier version still holds the batch routes.
     if (c.providerId === BIFROST_PROVIDER_ID)
       return (c.gatewayModelIds ?? []).filter(isBifrostChatModel);
+    if (canListEndpointModels(c))
+      return (c.endpointModelIds ?? []).filter(isBifrostChatModel);
 
     if (
       this.isSubscriptionCredential(c) &&
@@ -808,9 +814,12 @@ export class SettingsStore {
   }
 
   private catalogModelIdForCredential(
-    c: Pick<StoredCredential, 'providerId' | 'authKind'>,
+    c: Pick<StoredCredential, 'id' | 'providerId' | 'authKind'>,
     modelId: string,
   ): string {
+    // Several custom endpoints can list the same model id.
+    if (c.providerId === 'custom') return `custom/${c.id}/${modelId}`;
+
     return this.isSubscriptionCredential(c)
       ? `${c.authKind}/${modelId}`
       : `${c.providerId}/${modelId}`;
@@ -832,6 +841,15 @@ export class SettingsStore {
       m.providerId === BIFROST_PROVIDER_ID &&
       c.gatewayModelIds &&
       !c.gatewayModelIds.includes(m.modelId)
+    ) {
+      return true;
+    }
+
+    // A model the endpoint no longer lists keeps its saved settings, but isn't offered.
+    if (
+      m.providerId === 'custom' &&
+      c.endpointModelIds &&
+      !c.endpointModelIds.includes(m.modelId)
     ) {
       return true;
     }
@@ -875,7 +893,9 @@ export class SettingsStore {
         const config =
           c.providerId === BIFROST_PROVIDER_ID
             ? configFromBifrostModel(id, this.catalog)
-            : configFromCatalog(this.catalog, c.providerId, id);
+            : c.providerId === 'custom'
+              ? configFromEndpointModel(c.id, c.adapter, id, this.catalog)
+              : configFromCatalog(this.catalog, c.providerId, id);
 
         if (config)
           models.set(fullId, {...config, id: fullId, credentialId: c.id});
@@ -1562,7 +1582,8 @@ export class SettingsStore {
     return undefined;
   }
 
-  private credentialHasAuth(id: string): boolean {
+  /** Whether a credential can sign a request here: a readable key, Vertex ADC, or a subscription on this host. */
+  credentialHasAuth(id: string): boolean {
     const c = this.data.credentials.find(x => x.id === id);
 
     if (
@@ -1651,6 +1672,8 @@ export class SettingsStore {
     if (baseURLChanged) {
       credential.baseURL = nextBaseURL;
       delete credential.check;
+      // Another server may serve other models.
+      delete credential.endpointModelIds;
     }
 
     if (credential.adapter === 'google-vertex') {
@@ -2234,6 +2257,9 @@ export class SettingsStore {
 
     const model =
       this.data.models.find(m => m.credentialId === id) ??
+      (credential.providerId === 'custom'
+        ? this.models.find(m => m.credentialId === id)
+        : undefined) ??
       [
         credential.subscriptionModelIds?.[0],
         ...(credential.authKind === 'chatgpt-subscription'
@@ -2331,6 +2357,7 @@ export class SettingsStore {
   credentialDiscoveryTarget(id: string):
     | {
         providerId: string;
+        adapter: AdapterId;
         authKind?: CredentialAuthKind;
         baseURL?: string;
         apiKey?: string;
@@ -2343,6 +2370,7 @@ export class SettingsStore {
 
     return {
       providerId: credential.providerId,
+      adapter: credential.adapter,
       authKind: credential.authKind,
       baseURL: credential.baseURL,
       apiKey: this.decrypt(this.auth.credentials?.[id]),
@@ -2393,6 +2421,19 @@ export class SettingsStore {
       ? {ok: true}
       : {ok: false, message: result.message};
 
+    this.save();
+  }
+
+  /** Saves the models a custom endpoint listed, unless its key or endpoint changed meanwhile. */
+  setEndpointModels(
+    id: string,
+    models: readonly CatalogModel[],
+    fingerprint: string,
+  ): void {
+    const credential = this.data.credentials.find(c => c.id === id);
+    if (!credential || this.credentialFingerprint(credential) !== fingerprint)
+      return;
+    credential.endpointModelIds = models.map(m => m.id);
     this.save();
   }
 
