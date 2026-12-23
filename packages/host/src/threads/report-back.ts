@@ -29,7 +29,7 @@ export interface WorkOutcome {
 }
 
 /**
- * The one way delegated work reports back, for a thread a bot handed work to and a project Orchestrator's child alike.
+ * The one way delegated work reports back, for a thread a bot handed work to and one another thread started alike.
  * Reads the turn that just finished (or its resumption), and when `parent.asked` says the parent started that work,
  * posts the message `parent.report` builds to the parent. Nothing goes back for a turn someone else started there
  * (the user's own follow-up), one the user stopped, or one cut off by the app closing, which is picked up later.
@@ -65,7 +65,7 @@ export function reportBack(
 }
 
 /**
- * The one message a round of held child reports goes out as, so the Orchestrator answers them in one turn: each report
+ * The one message a round of held child reports goes out as, so the thread that started them answers them in one turn: each report
  * under its own heading, with the link to its child it already ends in. A single report goes out as it was written.
  * Either way a report says how many earlier ones from the same child it replaced, and the message ends with `note`.
  */
@@ -100,7 +100,7 @@ export function joinReports(
         .join('\n\n') +
       end,
     attachments: reports.flatMap(m => m.attachments),
-    // Still a message from the project's threads rather than one the user typed, but from no single one: its card
+    // Still a message from other threads rather than one the user typed, but from no single one: its card
     // names how many and opens none, and each report's own link does.
     intent: {
       kind: 'thread',

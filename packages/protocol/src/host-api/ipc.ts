@@ -455,7 +455,6 @@ export const invokes = {
     name: string;
     worktrees: number;
     threads: number;
-    hasOrchestrator: boolean;
     /** Active entries in the project's own memory, deleted with it. */
     memories: number;
     links: number;
@@ -463,16 +462,6 @@ export const invokes = {
   }>()(z.tuple([Id, GroupId])),
   deleteWorkspaceGroup: returns()(
     z.tuple([Id, GroupId, z.string().length(64)]),
-  ),
-  openProjectOrchestrator: returns<string>()(z.tuple([Id, GroupId])),
-  /** Archives the project's Orchestrator conversation and starts a fresh one, returning its thread id. */
-  newProjectOrchestrator: returns<string>()(z.tuple([Id, GroupId])),
-  setProjectOrchestration: returns()(
-    z.tuple([
-      Id,
-      GroupId,
-      z.object({autoReplies: z.boolean(), askBeforeStart: z.boolean()}),
-    ]),
   ),
   saveWorkspaceGroup: returns()(
     z.tuple([
@@ -526,6 +515,8 @@ export const invokes = {
   /** A page covers the open thread (true) or no longer does, so the host knows whether the user can see it. */
   coverThread: returns()(z.tuple([z.boolean()])),
   renameThread: returns()(z.tuple([Id, z.string().max(200)])),
+  /** Pins a thread to the top of its project, or lets it go again. */
+  pinThread: returns()(z.tuple([Id, z.boolean()])),
   deleteThread: returns()(z.tuple([Id])),
   /** Copies a thread's first `turns` finished turns into a new thread and opens it. */
   forkThread: returns()(z.tuple([Id, z.number().int().min(1).max(100_000)])),

@@ -7,7 +7,6 @@ import type {Mount} from '@n8n-werk/sandbox';
 import type {AppContext} from '../app-context';
 import {isBotWork} from '../full-access-gate';
 import {type Git} from '../git/git';
-import {refreshOrchestratorFolders} from '../issues/orchestrator-context';
 import {projectsEnabled, requireProjects} from '../issues/projects-flag';
 import {sandboxMounts, type StoredWorktree} from '../sources';
 import type {StoredProject} from '../stores/workspace-store';
@@ -138,12 +137,9 @@ export function threadWorktreeHost(
   const {project, worktree, machineFor, exclusive, changed} =
     worktreePlaces(ctx);
 
-  /** `membershipOnly`: for a move between projects, which a project orchestrator may make though it has no checkout. */
-  function here(membershipOnly = false) {
+  function here() {
     const t = store.thread(threadId);
     if (!t) throw new Error('Thread not found.');
-    if (t.orchestratorGroupId && !membershipOnly)
-      throw new Error('A project orchestrator cannot move to a checkout.');
     const placement = ctx.effectivePlacement(t.placement);
     const p = project(t.projectId);
     const w = t.worktreeId ? worktree(p, t.worktreeId) : undefined;
@@ -160,34 +156,8 @@ export function threadWorktreeHost(
     };
   }
 
-  /** A project orchestrator stays in its project: it brings a worktree in or lets one go, and moves no others. */
-  function requireOwnProject(from: string, to: string) {
-    const own = store.thread(threadId)?.orchestratorGroupId;
-    if (own && from !== own && to !== own)
-      throw new Error(
-        'A project orchestrator moves worktrees only into or out of its own project.',
-      );
-  }
-
   return {
     async show() {
-      // A project orchestrator has no checkout to describe: it gets the workspace's projects and their worktrees.
-      if (store.thread(threadId)?.orchestratorGroupId) {
-        requireProjects(ctx);
-        const {p} = here(true);
-        const groups = groupsOf(p);
-
-        return [
-          `Projects in workspace ${p.name}: ${groups.map(g => `${g.name} (id ${g.id})`).join(', ')}.`,
-          ...(p.worktrees ?? []).map(tree => {
-            const owner = membership(groups, tree.id);
-
-            return `- ${nameOf(tree)} (id ${tree.id}, ${placementOf(tree)}, branches: ${branchesOf(tree).join(', ') || 'none'}) in ${owner.name} (id ${owner.id})`;
-          }),
-          ...(p.worktrees?.length ? [] : ['The workspace has no worktrees.']),
-        ].join('\n');
-      }
-
       const {p, w, placement, label} = here();
       const m = machineFor(p.id, placement);
       const checkouts = await placeCheckouts(m, w);
@@ -236,9 +206,7 @@ export function threadWorktreeHost(
     },
 
     async plan(input) {
-      const {t, p, w, placement, mainLabel, label} = here(
-        input.action === 'move_to_project',
-      );
+      const {t, p, w, placement, mainLabel, label} = here();
 
       if (input.action === 'move_to_project') {
         requireProjects(ctx);
@@ -262,7 +230,6 @@ export function threadWorktreeHost(
 
         if (from.id === to.id)
           throw new Error('That worktree is already in this project.');
-        requireOwnProject(from.id, to.id);
 
         return {
           action: input.action,
@@ -389,7 +356,7 @@ export function threadWorktreeHost(
       if (proposal.action === 'move_to_project') {
         requireProjects(ctx);
         await store.refresh();
-        const {p} = here(true);
+        const {p} = here();
         if (p.id !== proposal.workspaceId)
           throw new Error('The thread changed workspaces. Use show again.');
         const tree = worktree(p, proposal.worktreeId);
@@ -407,10 +374,7 @@ export function threadWorktreeHost(
           throw new Error(
             'The worktree or projects changed since approval was requested. Use show again.',
           );
-        requireOwnProject(from.id, to.id);
         store.moveWorktreesToGroup(p.id, to.id, [tree.id]);
-        // An orchestrator reads its project's worktrees, so its folders follow the move in this same turn.
-        refreshOrchestratorFolders(ctx, threadId);
         ctx.broadcastWorkspace();
 
         return `Moved worktree ${nameOf(tree)} from ${from.name} to ${to.name}. Only project membership changed. All paths, checkouts and thread locations are unchanged.`;

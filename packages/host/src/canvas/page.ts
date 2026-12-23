@@ -193,15 +193,12 @@ export function pageTools({
   choices,
   inspect,
   blobs,
-  pagesFolder = true,
   deferred = false,
   onShown,
 }: {
   threadId: string;
   threadDir: string;
   sandbox: Sandbox;
-  /** False for a thread that can't write its project folder: it has no pages folder there, only html pages. */
-  pagesFolder?: boolean;
   /** A project folder on this computer, to find its design system for canvases; absent for none. */
   designDir?: string;
   /** Fallback key for saving/recalling canvas theme choices on cloud-only projects without a local folder. */
@@ -215,7 +212,7 @@ export function pageTools({
   onShown?: (kind: 'page' | 'prototype') => void;
 }): ExtraTools {
   const mounts = sandbox.mounts;
-  const projectDir = pagesFolder ? mounts[0]?.path : undefined;
+  const projectDir = mounts[0]?.path;
   // A cloud thread's files are on another machine: its paths aren't this computer's, and only its shell reaches them.
   const remote = sandbox instanceof CloudSandbox;
 

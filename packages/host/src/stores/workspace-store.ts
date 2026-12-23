@@ -247,11 +247,7 @@ export class WorkspaceStore {
     const project = this.project(projectId);
     if (!project) return [];
     // A cloud thread's folders are on its machine, not on this computer.
-    if (
-      this.placement(threadId) === 'cloud' ||
-      this.thread(threadId)?.orchestratorGroupId
-    )
-      return [];
+    if (this.placement(threadId) === 'cloud') return [];
 
     return sandboxMounts(project.sources, this.worktreeOf(projectId, threadId));
   }
@@ -370,10 +366,8 @@ export class WorkspaceStore {
     const thread = this.thread(threadId);
     if (!thread || thread.projectId !== projectId)
       throw new Error('Thread not found in this workspace.');
-    if (thread.worktreeId || thread.orchestratorGroupId)
-      throw new Error(
-        'Cannot move a worktree thread or orchestrator independently.',
-      );
+    if (thread.worktreeId)
+      throw new Error('Cannot move a worktree thread independently.');
     if (target) thread.workspaceGroupId = target;
     else delete thread.workspaceGroupId;
     this.file.save({kind: 'threads', ids: [threadId]});
@@ -387,11 +381,9 @@ export class WorkspaceStore {
     this.projectRepo.moveWorktreesToGroup(projectId, groupId, worktreeIds);
   }
 
-  deleteWorkspaceGroup(projectId: string, groupId: string): string[] {
+  /** Deletes a named project; its threads and worktrees go back to No project. */
+  deleteWorkspaceGroup(projectId: string, groupId: string): void {
     const threads = this.threadIndex.inProject(projectId);
-    const ids = threads
-      .filter(t => t.orchestratorGroupId === groupId)
-      .map(t => t.id);
 
     this.batch(() => {
       this.projectRepo.deleteWorkspaceGroup(projectId, groupId);
@@ -401,23 +393,7 @@ export class WorkspaceStore {
       }
 
       this.selection.check();
-
-      // Retain the marker: history must never become an ordinary Local thread.
-      if (ids.length) {
-        for (const id of ids) this.selection.closeThread(id);
-        this.updateThreads(ids, {archivedAt: Date.now()});
-      }
     });
-
-    return ids;
-  }
-
-  setProjectOrchestration(
-    projectId: string,
-    groupId: string,
-    settings: NonNullable<WorkspaceGroup['orchestration']>,
-  ): void {
-    this.projectRepo.setProjectOrchestration(projectId, groupId, settings);
   }
 
   saveWorkspaceGroup(projectId: string, group: WorkspaceGroup): void {
@@ -561,10 +537,8 @@ export class WorkspaceStore {
         : undefined);
 
     if (groupId !== undefined) {
-      if (worktreeId || run?.orchestratorGroupId)
-        throw new Error(
-          'Cannot assign a worktree thread or orchestrator to a project.',
-        );
+      if (worktreeId)
+        throw new Error('Cannot assign a worktree thread to a project.');
       run = {...run, workspaceGroupId: this.threadGroup(projectId, groupId)};
     }
 
@@ -641,10 +615,6 @@ export class WorkspaceStore {
     this.file.refresh();
     const source = this.thread(sourceId);
     if (!source) throw new Error('Thread not found.');
-    if (source.orchestratorGroupId)
-      throw new Error(
-        'A project orchestrator cannot be forked into a checkout.',
-      );
     const id = randomUUID();
     const data = cut(id);
     const thread = this.threadIndex.fork(source, id, turns, title);
@@ -673,10 +643,7 @@ export class WorkspaceStore {
     }
 
     // Its snapshots, kept in the repositories it worked in: the worktree's, or the project's own for Local.
-    const project =
-      meta && !meta.orchestratorGroupId
-        ? this.project(meta.projectId)
-        : undefined;
+    const project = meta ? this.project(meta.projectId) : undefined;
 
     const worktree = meta
       ? this.projectRepo.worktree(meta.projectId, meta.worktreeId)

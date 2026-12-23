@@ -1,23 +1,14 @@
-import {
-  APP_TOOLS,
-  type AppProposal,
-  ASK_USER,
-  ContextLimit,
-} from '@n8n-werk/protocol';
+import {type AppProposal, ContextLimit} from '@n8n-werk/protocol';
 import {ScheduleInput} from '@n8n-werk/protocol/host-api/schedule';
 import {z} from 'zod';
 
-import {askUserTools} from '../tools/ask-user.ts';
-import {fail, ok, type RunContext, type Tool} from '../tools/define-tool.ts';
+import {fail, ok} from '../tools/define-tool.ts';
 import {appTool} from './app-tool.ts';
 
 type Proposal = Extract<AppProposal, {domain: 'thread'}> & {
-  /** Host-only binding retained when the approval card revises the title. */
-  orchestratorGroupId?: string;
   /**
    * Host-only, start: the project (group) of `projectId` the child would be in, 'default' for none: the one asked
-   * for, else the starting thread's. The card names it by `groupName`, and the two are dropped together. Unlike
-   * `orchestratorGroupId` it links the child to nothing.
+   * for, else the starting thread's. The card names it by `groupName`, and the two are dropped together.
    */
   groupId?: string;
 };
@@ -48,14 +39,8 @@ export interface ThreadStarterHost {
     contextLimit?: number;
   }): ThreadPlan | Promise<ThreadPlan>;
   /** Starts the thread the user approved, without opening it, making its worktree first when it asks for a new one. */
-  start(proposal: Proposal, automatic?: boolean): string | Promise<string>;
-  /** Present only for a live project orchestrator. */
-  orchestration?():
-    | {groupId: string; askBeforeStart: boolean; sharedFolder?: boolean}
-    | undefined;
-  /** Live group authorizing messages between this orchestrator and a direct child, in either direction. */
-  autoReplyGroup?(threadId: string): string | undefined;
-  /** Checks a child or, for orchestrators, a project thread by id. Without an id, checks children only. */
+  start(proposal: Proposal): string | Promise<string>;
+  /** Checks a thread this one started, by id; without an id, all of them. */
   check(threadId?: string): string | Promise<string>;
   /** The user's recent threads, in one project when named, as text for the agent. */
   list?(project?: string): string;
@@ -64,16 +49,8 @@ export interface ThreadStarterHost {
     threadId: string,
     text: string,
   ): ThreadPlan | Promise<ThreadPlan>;
-  /**
-   * Sends an existing thread a message; for a bot, its answer comes back here. `report` marks a child's automatic
-   * outcome for its Orchestrator, which waits for the other children's.
-   */
-  message?(
-    threadId: string,
-    text: string,
-    orchestratorGroupId?: string,
-    report?: boolean,
-  ): string | Promise<string>;
+  /** Sends an existing thread a message; for a bot, its answer comes back here. */
+  message?(threadId: string, text: string): string | Promise<string>;
   /** Lists bot-queued messages on a thread (or all threads with queued bot messages when `threadId` is absent). */
   queueList?(threadId?: string): string;
   /** Updates the text of a queued bot message that this bot created. */
@@ -118,7 +95,6 @@ export interface ScheduleCall {
 const Input = z.object({
   action: z.enum([
     'start',
-    'plan',
     'check',
     'list',
     'message',
@@ -130,21 +106,6 @@ const Input = z.object({
     'schedules',
     'unschedule',
   ]),
-  items: z
-    .array(
-      z.object({
-        title: z.string().trim().min(1).max(190),
-        branch: z.string().trim().min(1).max(200).optional(),
-        prompt: z.string().trim().min(1).max(500),
-        in_project: z.string().trim().min(1).max(200).optional(),
-      }),
-    )
-    .min(1)
-    .max(5)
-    .optional()
-    .describe(
-      'plan: up to five independent tasks, each with a self-contained brief. In a Git workspace, a task with a new branch starts in a new worktree; without branch it starts in the main checkout. Keep branch and prompt together under 470 characters. Every task starts in your own project; in_project may only name that one.',
-    ),
   title: z
     .string()
     .max(200)
@@ -216,7 +177,7 @@ const Input = z.object({
     .string()
     .optional()
     .describe(
-      'check: a child id or, for orchestrators, a project thread id (all children when absent). message/queue_update/queue_remove: the id of the thread. queue_list: optional thread id (all threads with queued bot messages when absent). update, schedule, schedules, unschedule: the id of the thread (this thread when absent).',
+      'check: the id of a thread you started (all of them when absent). message/queue_update/queue_remove: the id of the thread. queue_list: optional thread id (all threads with queued bot messages when absent). update, schedule, schedules, unschedule: the id of the thread (this thread when absent).',
     ),
   schedule: ScheduleInput.optional().describe(
     'schedule: when it fires, on the local clock: {kind:"once", inMinutes:30} or {kind:"once", date:"YYYY-MM-DD", time:"HH:MM"} for a reminder (removed once it fires), or {kind:"daily"|"weekdays", time:"09:00"}, {kind:"weekly", day:0-6 (0 Sunday), time}, {kind:"hourly", minute}.',
@@ -258,23 +219,17 @@ const Input = z.object({
     ),
 });
 
-/** What the tool takes while workspace projects are off: no plans. */
+/** What the tool takes while workspace projects are off. */
 const InputWithoutProjects = Input.omit({
-  items: true,
   in_project: true,
-}).extend({
-  action: Input.shape.action.exclude(['plan']),
 }) as unknown as typeof Input;
-
-const PROJECT_MESSAGES =
-  "Asks first unless automatic replies are enabled between a project orchestrator and its direct child. Send useful progress or questions to the orchestrator and answers or direction to children. Don't acknowledge acknowledgments or echo status back and forth.";
 
 const description = (
   projects: boolean,
 ) => `Starts a new thread that works on its own, alongside this one, as if the user had sent it a first message; lists, messages, or updates existing threads; and checks on the threads this one started.
-- start: proposes a new thread with title and prompt, in this thread's place, or with branch in a new worktree made for it. It runs on this thread's model, effort and context limit unless the user asked for others: then pass model, effort or context_limit (the enabled models are listed by werk_settings show). The user approves it on a card, and may pick another workspace or worktree for it there, unless they chose to start threads without asking; you get the outcome once they answer. The new thread runs in the background, shows in the sidebar like any thread, and can do everything a thread can, including asking the user. It doesn't report back here${projects ? " except in project orchestration mode. A thread started in this workspace, or the new worktree made for it, stays in the project this thread is in; pass in_project to put it in another one, or 'default' for No project (werk_worktree show lists projects and ids). One started in an existing worktree keeps that worktree's project" : ''}.
+- start: proposes a new thread with title and prompt, in this thread's place, or with branch in a new worktree made for it. It runs on this thread's model, effort and context limit unless the user asked for others: then pass model, effort or context_limit (the enabled models are listed by werk_settings show). The user approves it on a card, and may pick another workspace or worktree for it there, unless they chose to start threads without asking; you get the outcome once they answer. The new thread runs in the background, shows in the sidebar like any thread, and can do everything a thread can, including asking the user. When it finishes a turn you asked for, its outcome arrives here as a new message, together with the outcomes of the other threads you started that were still working: end your turn and wait for it rather than polling with check${projects ? ". A thread started in this workspace, or the new worktree made for it, stays in the project this thread is in; pass in_project to put it in another one, or 'default' for No project (werk_worktree show lists projects and ids). One started in an existing worktree keeps that worktree's project" : ''}.
 - list: the user's recent threads, with their ids, in workspace when given. Runs right away.
-- message: proposes sending message to an existing thread, by its id in thread, as its next turn (it waits for a turn running there). ${projects ? PROJECT_MESSAGES : "The user approves it on a card. It doesn't report back here."}
+- message: proposes sending message to an existing thread, by its id in thread, as its next turn (it waits for a turn running there). The user approves it on a card. A thread you started reports back when it finishes; any other doesn't report back here.
 - update: proposes renaming or archiving/unarchiving this thread (or another thread named in \`thread\`). Shown to the user as a card before saving.
 - check: how the threads you started are doing (running, waiting on the user, finished) and the last thing each wrote. Runs right away.
 - schedule: puts a reminder or a recurring ask on this thread (or another, by id in thread): at that time prompt arrives here as a new message and the agent works on it, even if nobody is watching, and the thread shows as unread. Use it when the user asks to be reminded or to come back to something later ("remind me in an hour", "check this again tomorrow at 9", "every Monday look at..."), rather than making a bot. Pass schedule_id to change one. On this thread it runs right away; on another thread the user approves it on a card.
@@ -305,76 +260,27 @@ export interface ThreadToolOptions {
   autoApprove?: () => boolean;
   /** Whether the user lets worktrees be made without a card; a thread proposed in a new worktree needs this too. */
   autoApproveWorktree?: () => boolean;
-  /** Whether workspace projects are on. Off, the agent is told nothing of plans or orchestrators. */
+  /** Whether workspace projects are on. Off, the agent is told nothing of them. */
   projects?: boolean;
-}
-
-/** A child starts in a new worktree on a new branch, or without one in the orchestrator's own checkout or folder. */
-function matchesDelegation(plan: ThreadPlan, sharedFolder = false): boolean {
-  return (
-    plan.worktreeId === null &&
-    (!plan.newWorktree || (!sharedFolder && !plan.newWorktree.existing))
-  );
-}
-
-/** Where a planned child starts, said plainly on the card. */
-function startsIn(plan: ThreadPlan): string {
-  if (plan.newWorktree) return `a new worktree on ${plan.newWorktree.branch}`;
-  const main = plan.places.find(
-    p => p.projectId === plan.projectId && p.worktreeId === null,
-  );
-
-  return `${main?.name ?? 'the main checkout'} (no worktree)`;
 }
 
 export function threadAppTool(
   host: ThreadStarterHost,
   opts: ThreadToolOptions = {},
 ) {
-  // Keep standing permission distinct from a user-approved card, without accepting flags from tool input.
-  const automatic = new WeakMap<Proposal, string>();
-  const orchestration = host.orchestration?.();
-  const projects = Boolean(opts.projects || orchestration);
-
-  const tool: Tool = appTool({
+  return appTool({
     domain: 'thread',
     description: opts.reportsBack
       ? BOT_DESCRIPTION
-      : description(projects) +
-        (orchestration
-          ? '\nProject orchestrator: ' +
-            (orchestration.sharedFolder
-              ? 'Children share the workspace folder. Omit branch.'
-              : 'In this Git workspace a child starts either with branch, in a new worktree on that new branch, or without branch, in the main checkout with no worktree. Prefer a distinct branch for each child; use the main checkout only when the user asks for no worktree.') +
-            ' Use plan with items to let the user select which tasks to launch together. Tell children to message you with progress and questions. Use check or message by id for any active thread in this project. Only direct children can reply automatically. Wait for results rather than polling.'
-          : ''),
-    schema: projects ? Input : InputWithoutProjects,
-    noRemember: (p: Proposal) => Boolean(p.orchestratorGroupId),
-    // "Ask before starting" and "Automatic replies" are choices about the project itself, so Full access keeps them.
-    needsUser: (p: Proposal) => Boolean(p.orchestratorGroupId),
+      : description(Boolean(opts.projects)),
+    schema: opts.projects ? Input : InputWithoutProjects,
     autoApprove(p: Proposal) {
-      if (p.action === 'update' || p.action === 'schedule') return false;
-
-      if (p.action === 'message') {
-        const group = host.autoReplyGroup?.(p.threadId);
-        if (!group || group !== p.orchestratorGroupId) return false;
-        automatic.set(p, group);
-
-        return true;
-      }
-
-      if (p.orchestratorGroupId) {
-        const live = host.orchestration?.();
-        if (
-          live?.groupId !== p.orchestratorGroupId ||
-          !matchesDelegation(p, live.sharedFolder) ||
-          live.askBeforeStart
-        )
-          return false;
-        automatic.set(p, live.groupId);
-
-        return true;
-      }
+      if (
+        p.action === 'update' ||
+        p.action === 'schedule' ||
+        p.action === 'message'
+      )
+        return false;
 
       return (
         Boolean(opts.autoApprove?.()) &&
@@ -534,11 +440,8 @@ export function threadAppTool(
         title,
       };
     },
-    async run(input, approved, ctx) {
+    async run(input, approved) {
       try {
-        if (input.action === 'plan')
-          return await runPlan(host, input.items, ctx, tool);
-
         if (input.action === 'list') {
           if (!host.list) return fail('This host cannot list threads.');
           const workspace = input.workspace?.trim() || input.project?.trim();
@@ -629,18 +532,8 @@ export function threadAppTool(
           if (!thread || !text)
             return fail('message needs a thread id and a message.');
 
-          const group = approved && automatic.get(approved.proposal);
-          if (group && host.autoReplyGroup?.(thread) !== group)
-            return fail(
-              'Automatic replies are no longer allowed. Propose the message again.',
-            );
-
           return ok(
-            await host.message(
-              thread,
-              text,
-              (approved?.proposal as Proposal | undefined)?.orchestratorGroupId,
-            ),
+            await host.message(thread, text),
             approved
               ? `Messaged ${approved.proposal.title}`
               : 'Messaged a thread',
@@ -661,7 +554,7 @@ export function threadAppTool(
           return ok(await host.check(input.thread), 'Checked threads');
 
         return ok(
-          await host.start(approved.proposal, automatic.has(approved.proposal)),
+          await host.start(approved.proposal),
           `Started ${approved.proposal.title}`,
         );
       } catch (err) {
@@ -669,8 +562,6 @@ export function threadAppTool(
       }
     },
   });
-
-  return tool;
 }
 
 /** The schedule a `schedule` or `unschedule` call asks for. */
@@ -696,145 +587,4 @@ function scheduleCall(input: z.infer<typeof Input>): ScheduleCall {
     ...(prompt && {prompt}),
     ...(input.schedule && {schedule: input.schedule}),
   };
-}
-
-/** The choices themselves approve exactly the displayed briefs. No selection, including Skip, starts nothing. */
-async function runPlan(
-  host: ThreadStarterHost,
-  items: z.infer<typeof Input>['items'],
-  ctx: RunContext,
-  tool: Tool,
-) {
-  const group = host.orchestration?.();
-  if (!group || !ctx.authorizeTool)
-    return fail(
-      'A selectable plan requires an interactive project orchestrator.',
-    );
-  if (!items?.length || items.length > 5)
-    return fail('plan needs one to five items.');
-  const branches = items.flatMap(i => (i.branch ? [i.branch] : []));
-  if (!group.sharedFolder && new Set(branches).size !== branches.length)
-    return fail(
-      'Each child with a branch needs its own: two items name the same branch.',
-    );
-  const plans: {
-    plan: ThreadPlan;
-    option: {label: string; description: string};
-  }[] = [];
-
-  for (const {title, branch, prompt, in_project} of items) {
-    const plan = await host.plan({
-      title,
-      branch,
-      prompt,
-      ...(in_project && {inProject: in_project}),
-    });
-
-    if (
-      plan.orchestratorGroupId !== group.groupId ||
-      !matchesDelegation(plan, group.sharedFolder)
-    )
-      return fail('The project changed. Propose the plan again.');
-    // Every Git item says where it starts: "In a new worktree on <branch>" or "In <default branch> (no worktree)".
-    const description = group.sharedFolder
-      ? plan.prompt
-      : `In ${startsIn(plan)}: ${plan.prompt}`;
-
-    if (description.length > 500)
-      return fail(
-        'Each branch and prompt together must fit 470 characters. Shorten the prompt of "' +
-          plan.title +
-          '".',
-      );
-    plans.push({
-      plan,
-      option: {label: `${plans.length + 1}. ${plan.title}`, description},
-    });
-  }
-
-  const options = plans.map(p => p.option);
-  const single = options.length === 1 ? options[0] : undefined;
-  const question = single
-    ? {
-        type: 'confirm',
-        threadPlan: true,
-        prompt: group.sharedFolder
-          ? 'Start this thread in the shared folder?'
-          : `Start this thread in ${startsIn(plans[0]!.plan)}?`,
-        details: single.label + '\n\n' + single.description,
-      }
-    : {
-        type: 'choice',
-        multiple: true,
-        threadPlan: true,
-        prompt: group.sharedFolder
-          ? 'Which threads should start in the shared folder?'
-          : 'Which threads should start? Each says where it runs: in a new worktree on its branch, or in the main checkout with no worktree.',
-        options,
-      };
-
-  const ask = askUserTools().tools[ASK_USER]!;
-  const parsed = ask.spec.parse({questions: [question]});
-  if (!parsed.ok) return fail(parsed.error);
-  const auth = await ctx.authorizeTool(ask, parsed.input, ASK_USER);
-  if ('refused' in auth) return fail(auth.refused.reason);
-  const action = auth.approved;
-  const answer =
-    action?.kind === 'question' && !action.skipped ? action.answers?.[0] : null;
-
-  const selected = new Set(answer?.choices);
-  const results: string[] = [];
-  let started = 0;
-
-  for (const {plan: p, option} of plans) {
-    if (!(single ? answer?.yes === true : selected.has(option.label))) continue;
-    if (ctx.signal.aborted) break;
-
-    try {
-      // The selection is consent for this exact proposal. Still run app rules and middleware,
-      // including any deny added while the card was open, without asking for a second card.
-      const proposal: Proposal = {domain: 'thread', ...p};
-      const authorization = await ctx.authorizeTool(
-        {
-          ...tool,
-          policy: {
-            ...tool.policy,
-            approval: async () => ({
-              decision: 'allow',
-              noRemember: true,
-              action: {kind: 'app', proposal},
-            }),
-          },
-        },
-        {
-          action: 'start',
-          title: p.title,
-          branch: p.newWorktree?.branch,
-          prompt: p.prompt,
-        },
-        APP_TOOLS.thread,
-      );
-
-      if ('refused' in authorization)
-        throw new Error(authorization.refused.reason);
-      if (
-        authorization.approved?.kind !== 'app' ||
-        authorization.approved.proposal !== proposal ||
-        ctx.signal.aborted ||
-        host.orchestration?.()?.groupId !== group.groupId
-      )
-        throw new Error('The selected start is no longer authorized.');
-      results.push(await host.start(proposal));
-      started++;
-    } catch (err) {
-      results.push(p.title + ': ' + (err as Error).message);
-    }
-  }
-
-  if (!started && results.length) return fail(results.join('\n'));
-
-  return ok(
-    results.join('\n') || 'No threads started.',
-    'Started ' + started + ' threads',
-  );
 }

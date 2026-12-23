@@ -309,20 +309,10 @@ test("a named project's entries are checked only against that project's own thre
   const inB = store.createThread(id, 'In B');
   store.moveThreadToGroup(id, 'b', inB.id);
   const loose = store.createThread(id, 'No project');
-  const orchestrator = store.createThread(
-    id,
-    'A',
-    undefined,
-    undefined,
-    'local',
-    {orchestratorGroupId: 'a'},
-  );
-
   const from = (threadId: string, on = true) =>
     memorySourceThread(store, a, `thread:${threadId}`, on);
 
   assert.equal(from(inA.id), inA.id);
-  assert.equal(from(orchestrator.id), orchestrator.id);
   assert.equal(from(inB.id), undefined);
   assert.equal(from(loose.id), undefined);
   assert.equal(from('missing'), undefined);
@@ -356,16 +346,14 @@ test("a named project's entries are checked only against that project's own thre
     ))!;
 
   const mine = await learned(inA.id);
-  const orchestrated = await learned(orchestrator.id);
   const foreign = await learned(inB.id);
   await f.handlers.memoryCleanup(id, 'a');
 
   // B's thread was never opened or shown, so its entry was not checked.
-  assert.deepEqual([...f.read].sort(), [inA.id, orchestrator.id].sort());
+  assert.deepEqual([...f.read], [inA.id]);
   assert.match(f.asked[0]!, new RegExp(`## Source ${inA.id}`));
   assert.doesNotMatch(f.asked[0]!, new RegExp(`## Source ${inB.id}`));
   assert.ok((await f.memory.get(mine.id))?.checkedAt);
-  assert.ok((await f.memory.get(orchestrated.id))?.checkedAt);
   assert.equal((await f.memory.get(foreign.id))?.checkedAt, undefined);
 
   // A file an entry was read from is looked up in the workspace's folders, for a project that exists.

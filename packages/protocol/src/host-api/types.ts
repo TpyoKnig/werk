@@ -355,8 +355,6 @@ export interface WorkspaceGroup {
   notes: string;
   /** Off only when the user turned it off: Loop moves linked tickets in Linear as agents work. */
   autoLinearStatus?: boolean;
-  /** Both options default to true when no settings have been saved. */
-  orchestration?: {autoReplies: boolean; askBeforeStart: boolean};
 }
 
 /** A folder without a Git checkout hosts project threads directly. */
@@ -473,11 +471,11 @@ export interface ProjectIssues {
 export interface ThreadSummary {
   id: string;
   projectId: string;
-  /** A named project's coordinator has no checkout, even though worktreeId is null. */
-  orchestratorGroupId?: string;
   /** Named project for a thread without a worktree. Absent for Default. */
   workspaceGroupId?: string;
-  /** The worktree the thread works in, or null for Local on ordinary threads. */
+  /** The user pinned it: it stays at the top of its project. Any thread may be, several per project. */
+  pinned?: boolean;
+  /** The worktree the thread works in, or null for Local. */
   worktreeId: string | null;
   /** Where its files and commands are: this computer, or its own cloud sandbox. Fixed when it's created. */
   placement: Placement;
@@ -1176,8 +1174,8 @@ export interface EarlierEventsPage {
 }
 
 /**
- * Why a thread's bot message queue is paused. `children`: only a project Orchestrator's child reports wait, for its
- * other children to finish.
+ * Why a thread's bot message queue is paused. `children`: only the reports of the threads it started wait, for the
+ * others of them to finish.
  */
 export type BotQueuePauseReason = 'working' | 'typing' | 'manual' | 'children';
 
@@ -1196,7 +1194,7 @@ export interface QueuedMessage {
   /** Held in the special bot queue rather than the user's own message queue. */
   botQueue?: boolean;
   /**
-   * A child thread's outcome for its project Orchestrator: held until the round of reports goes out as one turn.
+   * A child thread's outcome for the thread that started it: held until the round of reports goes out as one turn.
    * `replaced` counts the earlier reports from the same child that this one stands in for.
    */
   report?: {replaced: number};

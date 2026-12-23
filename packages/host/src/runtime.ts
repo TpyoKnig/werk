@@ -17,7 +17,7 @@ import {allowedFolders, type PermissionRule} from '@n8n-werk/protocol';
 import type {Sandbox, SandboxFactory} from '@n8n-werk/sandbox';
 
 import {CloudSetupError, type CloudThreads} from './cloud/cloud';
-import {sandboxMounts, sourceProblem, worktreeProblem} from './sources';
+import {sourceProblem, worktreeProblem} from './sources';
 import type {SettingsStore} from './stores/settings-store';
 import type {StoredProject, WorkspaceStore} from './stores/workspace-store';
 import type {ThreadMeta} from './stores/workspace/types';
@@ -29,112 +29,6 @@ export class ProjectError extends Error {}
 export {CloudSetupError};
 
 export type Runtime = ReturnType<typeof resolveRuntime>;
-
-// No mounts, permission escalation or retargeting, even on hosts that normally disable isolation.
-function noCheckoutSandbox(): Sandbox {
-  const deny = (): never => {
-    throw new Error(
-      'This project has no folder on this computer, so its orchestrator has no filesystem or shell access.',
-    );
-  };
-
-  const reject = async () => deny();
-
-  return {
-    mounts: [],
-    description:
-      'Project coordination only. No folder on this computer, so no files or commands.',
-    platform: {os: 'none', release: '', shell: 'none'},
-    resolve: deny,
-    locate: deny,
-    readFile: reject,
-    writeFile: reject,
-    exec: reject,
-    run: reject,
-    readDir: reject,
-    stat: reject,
-    readAbsolute: reject,
-  };
-}
-
-/**
- * The folders a project Orchestrator reads on this computer: the workspace's main checkout first, then every local
- * worktree of its project, each under its own name. Empty when none of them is here.
- */
-export function orchestratorMounts(
-  project: StoredProject,
-  groupId: string,
-): {name: string; path: string}[] {
-  const mounts = sandboxMounts(project.sources).filter(m => existsSync(m.path));
-  const members = new Set(
-    project.groups?.find(g => g.id === groupId)?.worktreeIds,
-  );
-
-  for (const tree of project.worktrees ?? []) {
-    if (!members.has(tree.id) || tree.placement === 'cloud') continue;
-    // A mount's name is one path segment, and a branch may have several.
-    const label = (tree.name ?? tree.repos[0]?.branch ?? tree.id).replace(
-      /[\\/]/g,
-      '-',
-    );
-
-    for (const m of sandboxMounts(project.sources, tree)) {
-      // A source the worktree has no copy of stays the main checkout's folder, which is mounted already.
-      if (mounts.some(x => x.path === m.path) || !existsSync(m.path)) continue;
-      const name = `${m.name}@${label}`;
-
-      mounts.push({
-        name: mounts.some(x => x.name === name)
-          ? `${name}-${tree.id.slice(0, 8)}`
-          : name,
-        path: m.path,
-      });
-    }
-  }
-
-  return mounts;
-}
-
-/**
- * A project Orchestrator's sandbox: it reads and runs commands in its project's folders and writes in none of them,
- * since every change to a checkout goes to a child thread. `readOnlyMounts` makes the OS sandbox enforce that and
- * refuses commands where there is none. Without a folder on this computer (a cloud-only host, a project kept on
- * another computer) it has no files or shell at all.
- */
-function orchestratorSandbox(
-  settings: SettingsStore,
-  sandboxes: SandboxFactory,
-  project: StoredProject,
-  thread: ThreadMeta,
-  extraRules: readonly PermissionRule[],
-  readOnly: readonly string[],
-): Sandbox {
-  const mounts = orchestratorMounts(project, thread.orchestratorGroupId!);
-  if (mounts.length === 0) return noCheckoutSandbox();
-  let sandbox: Sandbox;
-
-  try {
-    sandbox = sandboxes({
-      mounts,
-      allowNetwork: thread.network || settings.network,
-      isolation: settings.sandbox ? 'auto' : 'none',
-      readOnly,
-      readOnlyMounts: true,
-    });
-  } catch {
-    // A host that makes no sandbox on these folders still coordinates.
-    return noCheckoutSandbox();
-  }
-
-  // Folders the user always allows are read without asking, as in any thread; none of them becomes writable.
-  for (const dir of allowedFolders(
-    [...extraRules, ...settings.rules],
-    project.id,
-  ))
-    sandbox.allowFolder?.(dir);
-
-  return sandbox;
-}
 
 /** The model and sandbox for a thread (or a blank one) in a project, or why the agent can't run there. */
 export function resolveRuntime(
@@ -167,19 +61,7 @@ export function resolveRuntime(
   const thread = threadId ? store.thread(threadId) : undefined;
   let sandbox: Sandbox;
 
-  if (thread?.orchestratorGroupId)
-    sandbox =
-      placement === 'cloud'
-        ? noCheckoutSandbox()
-        : orchestratorSandbox(
-            settings,
-            sandboxes,
-            project,
-            thread,
-            extraRules,
-            readOnly,
-          );
-  else if (placement === 'cloud') {
+  if (placement === 'cloud') {
     if (!cloud) throw new Error('This host has no cloud sandboxes.');
     // Turned off, or a missing Daytona key or GitHub token, are settings problems, not the project's: thrown so the
     // page offers Settings.

@@ -106,6 +106,7 @@ test('every new worktree is reported once with its kind and source across all cr
     const imported = await host.handlers.importWorktrees(project.id, [
       outside1,
     ]);
+
     assert.match(imported.message, /Added 1 worktree/);
     assert.deepEqual(drain(), [{kind: 'local', source: 'import'}]);
 
@@ -170,7 +171,7 @@ test('every new worktree is reported once with its kind and source across all cr
       branch: 'feat/agent-child',
     });
 
-    await starter.start({domain: 'thread', ...agentPlan}, false);
+    await starter.start({domain: 'thread', ...agentPlan});
     assert.deepEqual(drain(), [{kind: 'local', source: 'agent'}]);
 
     // 7. Bot starts a child thread in a new worktree (werk_threads).
@@ -190,7 +191,7 @@ test('every new worktree is reported once with its kind and source across all cr
       branch: 'feat/bot-child',
     });
 
-    await botStarter.start({domain: 'thread', ...botPlan}, false);
+    await botStarter.start({domain: 'thread', ...botPlan});
     assert.deepEqual(drain(), [{kind: 'local', source: 'bot'}]);
 
     // 8. Cloud placement worktree reports kind: 'cloud'.

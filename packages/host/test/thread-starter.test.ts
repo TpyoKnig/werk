@@ -16,17 +16,12 @@ import {MAX_THREAD_ROUTINES} from '@n8n-werk/protocol/host-api/thread-routines';
 import type {AppContext} from '../src/app-context.ts';
 import {MemoryDocuments} from '../src/data/memory-storage.ts';
 import {GitLocks} from '../src/git/git-locks.ts';
-import {projectHandlers} from '../src/handlers/project-handlers.ts';
+import {WorkspaceStore} from '../src/stores/workspace-store.ts';
 import {
-  projectOrchestratorContext,
   reportChildOutcome,
   reportRoundNote,
   reportRoundOpen,
-} from '../src/issues/orchestrator-context.ts';
-import {isPastOrchestrator} from '../src/issues/project-members.ts';
-import {memorySourceThread} from '../src/memory/memory-source.ts';
-import {WorkspaceStore} from '../src/stores/workspace-store.ts';
-import {purgeExpiredArchivedThreads} from '../src/threads/archive-purge.ts';
+} from '../src/threads/child-reports.ts';
 import {MessageQueue} from '../src/threads/message-queue.ts';
 import {ThreadRoutines} from '../src/threads/thread-routines.ts';
 import {threadStarterHost} from '../src/threads/thread-starter.ts';
@@ -178,6 +173,8 @@ async function setup(
   }[] = [];
 
   const events = new Map<string, CoreEvent[]>();
+  /** Who each started thread's first message says it is from. */
+  const intents = new Map<string, unknown>();
 
   const ctx = {
     store,
@@ -216,7 +213,6 @@ async function setup(
       allBotQueues: () => [],
       updateBotMessage: () => {},
       removeBotMessage: () => {},
-      moveReports: () => {},
       clear: () => {},
     },
     attention: {markUnread: () => false},
@@ -227,9 +223,10 @@ async function setup(
     },
     broadcastWorkspace: () => {},
     threadRoutines,
-    startTurn: (threadId: string, m: {text: string}) => {
+    startTurn: (threadId: string, m: {text: string; intent?: unknown}) => {
       if (opts.failStart) throw new Error('No key for that model.');
       started.push({threadId, text: m.text});
+      intents.set(threadId, m.intent);
     },
     threads: {
       status: () => 'idle',
@@ -249,6 +246,7 @@ async function setup(
     started,
     queued,
     events,
+    intents,
     scout,
     threadRoutines,
     host: threadStarterHost(ctx, parent.id),
@@ -279,7 +277,7 @@ test('a new thread runs where this one does by default, and can go to any projec
 });
 
 test('starting a thread makes it with the planned id, links it to its parent and sends the prompt', async () => {
-  const {host, store, parent, started} = await setup();
+  const {host, store, parent, started, intents} = await setup();
   const plan = await host.plan({
     title: 'Write notes',
     prompt: 'Draft the notes.',
@@ -292,11 +290,24 @@ test('starting a thread makes it with the planned id, links it to its parent and
   assert.equal(child.startedBy, parent.id);
   assert.equal(child.title, 'Write notes');
   assert.equal(child.modelId, 'model-1');
+  // The prompt, then who started it and that its last answer goes back there by itself.
   assert.deepEqual(started, [
-    {threadId: plan.threadId, text: 'Draft the notes.'},
+    {
+      threadId: plan.threadId,
+      text: `Draft the notes.\n\nThe thread "Plan the release" (id ${parent.id}) started this one. What you write last when you finish is reported to it by itself: don't message it to say you are done or to acknowledge a message.`,
+    },
   ]);
 
+  // Marked as this thread's message, never as one the user typed.
+  assert.deepEqual(intents.get(plan.threadId), {
+    kind: 'thread',
+    threadId: parent.id,
+    title: 'Plan the release',
+  });
+
   assert.match(text, /Started the thread "Write notes"/);
+  assert.match(text, /its outcome arrives here as a new message/);
+  assert.doesNotMatch(text, /doesn't report back/);
   await assert.rejects(
     async () => host.start({domain: 'thread', ...plan}),
     /already been started/,
@@ -374,7 +385,7 @@ test('a place that is not offered is refused', async () => {
 });
 
 test('with a branch, the thread starts in a new worktree cut from the default branch', async () => {
-  const {host, store, app, repo, started} = await setup();
+  const {host, store, app, repo, started, parent} = await setup();
   git(repo, 'switch', '-q', '-c', 'spike');
 
   const plan = await host.plan({
@@ -395,12 +406,19 @@ test('with a branch, the thread starts in a new worktree cut from the default br
   assert.ok(existsSync(made.repos[0]!.path));
   const child = store.thread(plan.threadId)!;
   assert.equal(child.worktreeId, made.id);
-  // Spawned in a new worktree/branch: detached from the spawning thread.
-  assert.equal(child.startedBy, undefined);
-  assert.deepEqual(started, [{threadId: plan.threadId, text: 'Fix login.'}]);
+  // In a worktree of its own it still knows which thread started it, and reports back there.
+  assert.equal(child.startedBy, parent.id);
+  assert.equal(started.length, 1);
+  assert.equal(started[0]?.threadId, plan.threadId);
+  assert.match(
+    started[0]!.text,
+    /^Fix login\.\n\nThe thread "Plan the release"/,
+  );
+
   assert.match(text, /a new worktree on fix\/login, cut from main/);
-  assert.match(text, /runs detached/);
-  assert.equal(await host.check(), "This thread hasn't started any threads.");
+  assert.match(text, /its outcome arrives here as a new message/);
+  // So check finds it too.
+  assert.match(await host.check(), /^- Login fix \(id /);
 });
 
 test('with a branch, from picks the base; a taken or unknown branch is refused when planned', async () => {
@@ -428,7 +446,7 @@ test('with a branch, from picks the base; a taken or unknown branch is refused w
 });
 
 test('with existing: true, the thread starts in a new worktree on an existing branch', async () => {
-  const {host, store, app, repo, started} = await setup();
+  const {host, store, app, repo, started, parent} = await setup();
   git(repo, 'branch', 'stack/1-split');
 
   const plan = await host.plan({
@@ -453,14 +471,13 @@ test('with existing: true, the thread starts in a new worktree on an existing br
   assert.ok(existsSync(made.repos[0]!.path));
   const child = store.thread(plan.threadId)!;
   assert.equal(child.worktreeId, made.id);
-  assert.equal(child.startedBy, undefined);
-  assert.deepEqual(started, [
-    {threadId: plan.threadId, text: 'Review stack/1-split.'},
-  ]);
+  assert.equal(child.startedBy, parent.id);
+  assert.equal(started.length, 1);
+  assert.match(started[0]!.text, /^Review stack\/1-split\.\n\nThe thread/);
 
   assert.match(text, /a new worktree on stack\/1-split/);
   assert.doesNotMatch(text, /cut from/);
-  assert.match(text, /runs detached/);
+  assert.match(text, /its outcome arrives here as a new message/);
 
   await assert.rejects(
     async () =>
@@ -725,8 +742,8 @@ test("a bot's thread that appears in a project inherits the project's permission
   assert.deepEqual(store.thread(scratch.threadId)?.mcpServers, ['slack']);
 });
 
-test('spawning a thread in another existing worktree or project leaves it detached, while a bot stays linked', async () => {
-  const {host, store, app, docs, repo} = await setup();
+test("a thread started in another worktree or workspace stays linked to the one that started it, as a bot's does", async () => {
+  const {host, store, app, docs, repo, parent} = await setup();
   // Add an existing worktree to app.
   store.addWorktree(app.id, {
     id: 'wt-other',
@@ -744,8 +761,8 @@ test('spawning a thread in another existing worktree or project leaves it detach
   });
 
   assert.equal(store.thread(plan.threadId)!.worktreeId, 'wt-other');
-  assert.equal(store.thread(plan.threadId)!.startedBy, undefined);
-  assert.match(wtText, /runs detached/);
+  assert.equal(store.thread(plan.threadId)!.startedBy, parent.id);
+  assert.match(wtText, /its outcome arrives here as a new message/);
 
   const otherProjPlan = await host.plan({
     title: 'Docs task',
@@ -755,7 +772,7 @@ test('spawning a thread in another existing worktree or project leaves it detach
 
   await host.start({domain: 'thread', ...otherProjPlan});
   assert.equal(store.thread(otherProjPlan.threadId)!.projectId, docs.id);
-  assert.equal(store.thread(otherProjPlan.threadId)!.startedBy, undefined);
+  assert.equal(store.thread(otherProjPlan.threadId)!.startedBy, parent.id);
 
   // A bot lives in its own place, so threads it hands off into a project/worktree stay linked to it.
   const botSetup = await setup({asBot: true});
@@ -787,7 +804,7 @@ test('a non-bot thread still passes its own permissions to threads it starts', a
   assert.equal(store.thread(plan.threadId)!.network, 'off');
 });
 
-test("a thread started during a bot's work remembers it, even detached in another project", async () => {
+test("a thread started during a bot's work remembers it, also in another workspace", async () => {
   const {host, store, parent, events, docs} = await setup();
 
   const start = async (title: string) => {
@@ -807,7 +824,7 @@ test("a thread started during a bot's work remembers it, even detached in anothe
   ]);
 
   const child = await start('For Mira');
-  assert.equal(child.startedBy, undefined);
+  assert.equal(child.startedBy, parent.id);
   assert.equal(child.fromBot, true);
 
   // And so do the ones a thread like that starts.
@@ -947,322 +964,37 @@ test('a full thread is refused when a schedule on it is planned, before any card
   assert.equal(remove?.changes?.[0]?.label, 'Remove schedule');
 });
 
-async function coordinator(workspace: 'app' | 'docs' = 'app') {
-  const fixture = await setup();
-  const {store, ctx} = fixture;
-  const app = fixture[workspace];
-  const group = {
-    id: 'release',
-    name: 'Release',
-    description: '',
-    notes: '',
-    worktreeIds: [],
-    issueIds: [],
-    linearProjectIds: [],
-  };
-
-  store.saveWorkspaceGroup(app.id, group);
-  const parent = store.createThread(
-    app.id,
-    'Coordinate',
-    'model-1',
-    undefined,
-    'local',
-    {orchestratorGroupId: group.id},
-  );
-
-  return {...fixture, group, parent, host: threadStarterHost(ctx, parent.id)};
-}
-
-test('an orchestrator can check and message existing project threads without delegation privileges', async () => {
-  const {host, store, ctx, docs, app, parent, group, queued, scout} =
-    await coordinator('docs');
-
-  const member = {workspaceGroupId: group.id};
-  const {id} = store.createThread(
-    docs.id,
-    'Notes',
-    'model-1',
-    undefined,
-    'local',
-    member,
-  );
-
-  assert.match(await host.check(id), /Notes/);
-  assert.doesNotMatch(await host.check(), /Notes/);
-  const plan = await host.planMessage!(id, 'Update notes');
-  assert.equal(plan.orchestratorGroupId, undefined);
-  assert.equal(host.autoReplyGroup?.(id), undefined);
-  await host.message!(id, plan.prompt, plan.orchestratorGroupId);
-  assert.equal(queued[0]?.threadId, id);
-  // An orchestrator's message waits for the user like a bot's, and still says which thread sent it.
-  assert.equal(queued[0]?.via, 'bot');
-  assert.deepEqual(queued[0]?.intent, {
-    kind: 'thread',
-    threadId: parent.id,
-    title: 'Coordinate',
-  });
-
-  const peer = threadStarterHost(ctx, id);
-  await assert.rejects(
-    async () => peer.planMessage!(parent.id, 'reply'),
-    /not an active/,
-  );
-
-  const checking = host.check(id);
-  store.moveThreadToGroup(docs.id, 'default', id);
-  await assert.rejects(async () => checking, /not an active/);
-  store.saveWorkspaceGroup(app.id, group);
-  const other = store.createThread(
-    app.id,
-    'Other',
-    'model-1',
-    undefined,
-    'local',
-    member,
-  );
-
-  const hidden = [
-    {automationId: 'run'},
-    {privateTo: scout.id},
-    {fromBot: true},
-    {reviewOf: id},
-    {},
-  ].map(
-    opts =>
-      store.createThread(docs.id, 'Hidden', 'model-1', undefined, 'local', {
-        ...member,
-        ...opts,
-      }).id,
-  );
-
-  store.updateThreads([hidden.at(-1)!], {archivedAt: Date.now()});
-
-  for (const target of [id, parent.id, other.id, scout.threadId, ...hidden]) {
-    await assert.rejects(async () => host.check(target), /not an active/);
-    await assert.rejects(
-      async () => host.planMessage!(target, plan.prompt),
-      /not an active/,
-    );
-
-    await assert.rejects(
-      async () => host.message!(target, plan.prompt),
-      /not an active/,
-    );
-  }
-
-  assert.equal(queued.length, 1);
-});
-
-test('plain folder delegates without Git and stops sharing after the child moves', async () => {
-  const {host, ctx, docs, parent, group, store, events, queued} =
-    await coordinator('docs');
-
-  const input = {title: 'Draft notes', prompt: 'Write notes.'};
-  const plan = {domain: 'thread' as const, ...(await host.plan(input))};
-  assert.equal(plan.newWorktree, undefined);
-  assert.equal(plan.worktreeId, null);
-  assert.equal(plan.places.length, 1);
-  await assert.rejects(async () => host.start(plan, true), /no longer allowed/);
-  await assert.rejects(
-    async () =>
-      host.start({...plan, newWorktree: {branch: 'redirect', base: null}}),
-    /no longer allowed/,
-  );
-
-  store.setProjectOrchestration(docs.id, group.id, {
-    askBeforeStart: false,
-    autoReplies: true,
-  });
-
-  await host.start(plan, true);
-  const id = plan.threadId;
-  assert.equal(store.thread(id)?.workspaceGroupId, group.id);
-  assert.equal(store.thread(id)?.worktreeId, null);
-  assert.equal(host.autoReplyGroup?.(id), group.id);
-  assert.match(
-    await projectOrchestratorContext(ctx, parent.id),
-    new RegExp(id),
-  );
-
-  events.set(id, [
-    {
-      type: 'turn.started',
-      intent: {kind: 'thread', threadId: parent.id, title: 'Orchestrator'},
-    },
-    {type: 'assistant.delta', text: 'Notes ready.'},
-    {type: 'turn.finished', status: 'completed'},
-  ] as unknown as CoreEvent[]);
-
-  await reportChildOutcome(ctx, id);
-  assert.equal(queued[0]?.threadId, parent.id);
-  assert.match(queued[0]!.text, /Notes ready/);
-  assert.equal(queued[0]?.via, 'bot');
-  const child = threadStarterHost(ctx, id);
-  const reply = await child.planMessage!(parent.id, 'More notes');
-  store.moveThreadToGroup(docs.id, 'default', id);
-  assert.equal(host.autoReplyGroup?.(id), undefined);
-  assert.doesNotMatch(
-    await projectOrchestratorContext(ctx, parent.id),
-    new RegExp(id),
-  );
-
-  await assert.rejects(async () => host.check(id), /not an active/);
-  await assert.rejects(
-    async () =>
-      child.message!(parent.id, reply.prompt, reply.orchestratorGroupId),
-    /not an active/,
-  );
-
-  await reportChildOutcome(ctx, id);
-  assert.equal(queued.length, 1);
-});
-
-test('orchestrator starts each child linked in a separate group worktree before the first turn', async () => {
-  const {host, ctx, store, app, group, parent, started} = await coordinator();
-  const start = ctx.startTurn;
-
-  ctx.startTurn = (...args) => {
-    const t = store.thread(args[0])!;
-    assert.equal(t.startedBy, parent.id);
-    assert.ok(
-      store
-        .project(app.id)
-        ?.groups?.find(g => g.id === group.id)
-        ?.worktreeIds.includes(t.worktreeId!),
-    );
-
-    return start(...args);
-  };
-
-  const input = {title: 'Check', prompt: 'Run checks.'};
-  await assert.rejects(
-    async () => host.plan({...input, project: 'Docs'}),
-    /own workspace/,
-  );
-
-  await assert.rejects(
-    async () => host.plan({...input, branch: 'main', existing: true}),
-    /new branch/,
-  );
-
-  const a = await host.plan({...input, branch: 'check/a'});
-  const b = await host.plan({...input, branch: 'check/b'});
-  assert.ok(a.newWorktree);
-  assert.deepEqual(a.places, []);
-  await host.start({domain: 'thread', ...a});
-  await host.start({domain: 'thread', ...b});
-  assert.notEqual(
-    store.thread(a.threadId)?.worktreeId,
-    store.thread(b.threadId)?.worktreeId,
-  );
-
-  assert.match(started[0]!.text, new RegExp(parent.id));
-  const worktree = store.thread(a.threadId)!.worktreeId!;
-  const existing = store.createThread(app.id, 'Existing', 'model-1', worktree);
-  const message = await host.planMessage!(existing.id, 'Update');
-  assert.equal(message.orchestratorGroupId, undefined);
-  assert.equal(host.autoReplyGroup?.(existing.id), undefined);
-  assert.match(await host.check(existing.id), /Existing/);
-  const child = threadStarterHost(ctx, a.threadId);
-  assert.equal(host.autoReplyGroup?.(a.threadId), group.id);
-  assert.equal(child.autoReplyGroup?.(parent.id), group.id);
-  assert.equal(child.autoReplyGroup?.(b.threadId), undefined);
-  store.saveWorkspaceGroup(app.id, {
-    ...group,
-    orchestration: {askBeforeStart: true, autoReplies: false},
-  });
-
-  assert.equal(child.autoReplyGroup?.(parent.id), undefined);
-  store.saveWorkspaceGroup(app.id, {
-    ...group,
-    orchestration: {askBeforeStart: true, autoReplies: true},
-  });
-
-  store.moveWorktreesToGroup(app.id, 'default', [
-    store.thread(a.threadId)!.worktreeId!,
-  ]);
-
-  await assert.rejects(async () => host.check(existing.id), /not an active/);
-  await assert.rejects(
-    async () => host.message!(existing.id, message.prompt),
-    /not an active/,
-  );
-
-  await assert.rejects(async () => host.check(a.threadId), /not an active/);
-  await assert.rejects(
-    async () => host.message?.(a.threadId, 'Status?'),
-    /not an active/,
-  );
-
-  assert.equal(host.autoReplyGroup?.(a.threadId), undefined);
-  assert.equal(child.autoReplyGroup?.(parent.id), undefined);
-});
-
-const finishedTurn = (parentId: string, answer: string, status = 'completed') =>
+/** A turn that `fromId`'s message started, ended with `answer`. */
+const finishedTurn = (fromId: string, answer: string, status = 'completed') =>
   [
     {
       type: 'turn.started',
-      intent: {kind: 'thread', threadId: parentId, title: 'Orchestrator'},
+      intent: {kind: 'thread', threadId: fromId, title: 'Parent'},
     },
     {type: 'assistant.delta', text: answer},
     {type: 'turn.finished', status},
   ] as unknown as CoreEvent[];
 
-test('in a Git workspace an orchestrator starts a child without a branch on the main checkout, in its project', async () => {
-  const {host, ctx, store, app, repo, group, parent, started, events, queued} =
-    await coordinator();
+test('a child in another worktree reports the turns its parent asked for, with a link, and no others', async () => {
+  const {host, ctx, store, app, parent, queued, events} = await setup();
+  const plan = await host.plan({
+    title: 'Research',
+    prompt: 'Read the code.',
+    branch: 'research/code',
+  });
 
-  const plan = await host.plan({title: 'Research', prompt: 'Read the code.'});
-  assert.equal(plan.newWorktree, undefined);
-  assert.equal(plan.worktreeId, null);
-  assert.equal(plan.orchestratorGroupId, group.id);
-  // The one place offered is the main checkout, by its default branch: what the card names.
-  assert.deepEqual(
-    plan.places.map(p => [p.worktreeId, p.name]),
-    [[null, 'main']],
-  );
-
-  const said = await host.start({domain: 'thread', ...plan});
-  assert.match(said, /in main \(no worktree\)/);
+  await host.start({domain: 'thread', ...plan});
   const id = plan.threadId;
-  const child = store.thread(id)!;
-  assert.equal(child.worktreeId, null);
-  assert.equal(child.workspaceGroupId, group.id);
-  assert.equal(child.startedBy, parent.id);
-  assert.match(started[0]!.text, new RegExp(parent.id));
-  // No worktree and no branch were made for it.
-  assert.equal(store.project(app.id)?.worktrees?.length ?? 0, 0);
-  assert.equal(git(repo, 'branch', '--format=%(refname:short)'), 'main');
-  assert.equal(git(repo, 'worktree', 'list').split('\n').length, 1);
+  assert.ok(store.thread(id)?.worktreeId);
+  assert.equal(store.thread(id)?.startedBy, parent.id);
+  // No project is involved: the two are in "No project".
+  assert.equal(store.thread(id)?.workspaceGroupId, undefined);
 
-  // It is a member of the project: listed, checked, messaged, and its replies are automatic.
-  const context = await projectOrchestratorContext(ctx, parent.id);
-  assert.match(context, new RegExp(id));
-  assert.match(
-    context,
-    /Do not start children in the main checkout unless the user explicitly asks/,
-  );
-
-  assert.match(await host.check(id), /Research/);
-  assert.equal(host.autoReplyGroup?.(id), group.id);
-  assert.match(
-    await host.message!(id, 'Also read the tests.'),
-    /Sent the message to Research/,
-  );
-
-  assert.equal(queued.at(-1)?.via, 'bot');
-
-  // A thread the user keeps in the same checkout, outside the project, is not.
-  const outside = store.createThread(app.id, 'Mine', 'model-1');
-  await assert.rejects(async () => host.check(outside.id), /not an active/);
-
-  // Its report reaches the orchestrator, through the queue that waits for the user, with a link to the child.
-  queued.length = 0;
-  events.set(id, finishedTurn(parent.id, 'The parser is in src/parse.ts.'));
-  await reportChildOutcome(ctx, id);
+  events.set(id, finishedTurn(parent.id, 'Found it.'));
+  reportChildOutcome(ctx, id);
   assert.equal(queued.length, 1);
   assert.equal(queued[0]?.threadId, parent.id);
+  // In the queue that waits while the user works or types in the parent.
   assert.equal(queued[0]?.via, 'bot');
   assert.deepEqual(queued[0]?.intent, {
     kind: 'thread',
@@ -1270,334 +1002,89 @@ test('in a Git workspace an orchestrator starts a child without a branch on the 
     title: 'Research',
   });
 
-  assert.equal(
-    stripHandoff(queued[0]!.text),
-    'The parser is in src/parse.ts.\n\n' +
-      `Continue in the child thread: [Research](werk://thread/${id})`,
-  );
-
-  // A long answer is cut at the cap, and still ends with the link. A failed turn says so, with the link.
-  events.set(id, finishedTurn(parent.id, 'x'.repeat(5000)));
-  await reportChildOutcome(ctx, id);
-  const long = stripHandoff(queued[1]!.text);
-  assert.ok(long.startsWith('x'.repeat(4000) + '…\n\n'));
-  assert.ok(long.endsWith(`[Research](werk://thread/${id})`));
-  events.set(id, finishedTurn(parent.id, 'Half done', 'failed'));
-  await reportChildOutcome(ctx, id);
-  assert.match(queued[2]!.text, /The delegated turn failed/);
-  assert.match(queued[2]!.text, new RegExp(`werk://thread/${id}\\)$`));
-
-  // The user's own follow-up there, a turn they stopped, and one with automatic replies off report nothing.
-  for (const turn of [
-    [
-      {type: 'turn.started'},
-      {type: 'assistant.delta', text: 'Private'},
-      {type: 'turn.finished', status: 'completed'},
-    ] as unknown as CoreEvent[],
-    finishedTurn(parent.id, 'Stopped', 'cancelled'),
-  ]) {
-    events.set(id, turn);
-    await reportChildOutcome(ctx, id);
-  }
-
-  store.setProjectOrchestration(app.id, group.id, {
-    askBeforeStart: true,
-    autoReplies: false,
-  });
-
-  events.set(id, finishedTurn(parent.id, 'Quiet'));
-  await reportChildOutcome(ctx, id);
-  assert.equal(queued.length, 3);
-  store.setProjectOrchestration(app.id, group.id, {
-    askBeforeStart: true,
-    autoReplies: true,
-  });
-
-  // Next to it, a child that changes code gets its worktree: exactly one is made, and it joins the project.
-  const fix = await host.plan({
-    title: 'Fix',
-    prompt: 'Fix it.',
-    branch: 'fix/it',
-  });
-
-  await host.start({domain: 'thread', ...fix});
-  const tree = store.thread(fix.threadId)!.worktreeId!;
-  assert.deepEqual(
-    store.project(app.id)?.worktrees?.map(w => w.id),
-    [tree],
-  );
-
-  assert.deepEqual(
-    store.project(app.id)?.groups?.find(g => g.id === group.id)?.worktreeIds,
-    [tree],
-  );
-
-  assert.equal(store.thread(fix.threadId)?.workspaceGroupId, undefined);
-  assert.equal(git(repo, 'worktree', 'list').split('\n').length, 2);
-  assert.match(
-    await projectOrchestratorContext(ctx, parent.id),
-    new RegExp(fix.threadId),
-  );
-
-  // Moved out of the project, the branchless child is no longer the orchestrator's to reach.
-  store.moveThreadToGroup(app.id, 'default', id);
-  await assert.rejects(async () => host.check(id), /not an active/);
-  assert.equal(host.autoReplyGroup?.(id), undefined);
-  events.set(id, finishedTurn(parent.id, 'Late'));
-  await reportChildOutcome(ctx, id);
-  assert.equal(queued.length, 3);
-});
-
-test('a new Orchestrator conversation archives the old one, keeps its settings and takes over its children', async () => {
-  const {host, ctx, store, app, group, parent, events, queued} =
-    await coordinator();
-
-  store.updateThread(parent.id, {effort: 'high'});
-  const plan = await host.plan({title: 'Research', prompt: 'Read the code.'});
-  await host.start({domain: 'thread', ...plan});
-  const child = plan.threadId;
-  // A child archived before the switch stays with the conversation that started it.
-  const done = await host.plan({title: 'Done', prompt: 'Finished long ago.'});
-  await host.start({domain: 'thread', ...done});
-  store.updateThread(done.threadId, {archivedAt: 1});
-
-  let status = 'running';
-  let starting = false;
-  const cleared: string[] = [];
-  Object.assign(ctx, {
-    activate: store.setActive.bind(store),
-    isStartingTurn: () => starting,
-    queue: {...ctx.queue, clear: (id: string) => cleared.push(id)},
-    threads: {
-      ...ctx.threads,
-      status: (id: string) => (id === parent.id ? status : 'idle'),
-      stopJobs() {},
-    },
-  });
-
-  const api = projectHandlers(ctx);
-
-  // Refused while the Orchestrator works, waits on a card or is starting a turn: nothing changes.
-  for (const busy of ['running', 'waiting', 'starting']) {
-    status = busy === 'starting' ? 'idle' : busy;
-    starting = busy === 'starting';
-    await assert.rejects(
-      async () => api.newProjectOrchestrator(app.id, group.id),
-      /still working or waiting/,
-    );
-  }
-
-  assert.equal(store.thread(parent.id)?.archivedAt, undefined);
-  assert.equal(store.thread(child)?.startedBy, parent.id);
-  status = 'idle';
-  starting = false;
-
-  const fresh = await api.newProjectOrchestrator(app.id, group.id);
-  assert.notEqual(fresh, parent.id);
-  // The old conversation is archived, not deleted, and its queue is cleared.
-  assert.ok(store.thread(parent.id)?.archivedAt);
-  assert.equal(store.thread(parent.id)?.orchestratorGroupId, group.id);
-  assert.deepEqual(cleared, [parent.id]);
-  assert.ok(isPastOrchestrator(store, store.thread(parent.id)));
-  // The new one is the project's Orchestrator, with the old one's own model and effort, and is the one opened.
-  const now = store.thread(fresh)!;
-  assert.equal(now.orchestratorGroupId, group.id);
-  assert.equal(now.archivedAt, undefined);
-  assert.equal(now.title, 'Release orchestrator');
-  assert.equal(now.modelId, 'model-1');
-  assert.equal(now.effort, 'high');
-  assert.equal(store.activeThreadId, fresh);
-  assert.equal(await api.openProjectOrchestrator(app.id, group.id), fresh);
-  assert.ok(store.thread(parent.id)?.archivedAt);
-
-  // Live children go with the Orchestrator; the archived one stays where it was.
-  assert.equal(store.thread(child)?.startedBy, fresh);
-  assert.equal(store.thread(done.threadId)?.startedBy, parent.id);
-  // A live child whose initial prompt still names the archived Orchestrator id routes questions to the new one.
-  const childHost = threadStarterHost(ctx, child);
-  assert.equal(childHost.autoReplyGroup?.(parent.id), group.id);
-  const plannedToOld = await childHost.planMessage!(
-    parent.id,
-    'Need a decision.',
-  );
-
-  assert.equal(plannedToOld.threadId, fresh);
-  assert.match(
-    await childHost.message!(parent.id, 'Need a decision.', group.id),
-    /Sent the message to Release orchestrator/,
-  );
-
-  assert.equal(queued.at(-1)?.threadId, fresh);
-  const next = threadStarterHost(ctx, fresh);
-  assert.match(await next.check(child), /Research/);
-  assert.match(await next.check(), /Research/);
-  assert.equal(next.autoReplyGroup?.(child), group.id);
-  assert.match(
-    await next.message!(child, 'Also read the tests.'),
-    /Sent the message to Research/,
-  );
-
-  // A child finishing work the old conversation asked for reports to the new one, with its link.
-  queued.length = 0;
-  events.set(child, finishedTurn(parent.id, 'The parser is in src/parse.ts.'));
-  await reportChildOutcome(ctx, child);
-  assert.equal(queued.length, 1);
-  assert.equal(queued[0]?.threadId, fresh);
+  assert.match(queued[0]!.text, /Child outcome \(information only/);
+  assert.match(queued[0]!.text, /Found it\./);
   assert.match(
     queued[0]!.text,
-    new RegExp(`\\[Research\\]\\(werk://thread/${child}\\)$`),
+    new RegExp(`\\[Research\\]\\(werk://thread/${id}\\)`),
   );
 
-  // So does work the new conversation asks for; a thread outside the Orchestrator's conversations still doesn't count.
-  events.set(child, finishedTurn(fresh, 'Tests read.'));
-  await reportChildOutcome(ctx, child);
-  assert.equal(queued.at(-1)?.threadId, fresh);
+  // A failed turn says so; one the user stopped, or started there themselves, reports nothing.
+  events.set(id, finishedTurn(parent.id, 'Half done.', 'failed'));
+  reportChildOutcome(ctx, id);
+  assert.match(queued[1]!.text, /The delegated turn failed/);
+  events.set(id, finishedTurn(parent.id, 'Stopped.', 'cancelled'));
+  reportChildOutcome(ctx, id);
+  events.set(id, [
+    {type: 'turn.started', text: 'One more thing'},
+    {type: 'assistant.delta', text: 'Done too.'},
+    {type: 'turn.finished', status: 'completed'},
+  ] as unknown as CoreEvent[]);
+
+  reportChildOutcome(ctx, id);
+  // Nor a turn some other thread's message started.
+  const other = store.createThread(app.id, 'Unrelated');
+  events.set(id, finishedTurn(other.id, 'For someone else.'));
+  reportChildOutcome(ctx, id);
   assert.equal(queued.length, 2);
-  events.set(child, finishedTurn(done.threadId, 'Not asked by it.'));
-  await reportChildOutcome(ctx, child);
+
+  // An archived parent hears nothing more.
+  store.updateThread(parent.id, {archivedAt: Date.now()});
+  events.set(id, finishedTurn(parent.id, 'Too late.'));
+  reportChildOutcome(ctx, id);
   assert.equal(queued.length, 2);
-
-  // The archived conversation is history: it is not the project's Orchestrator and cannot delegate or reach threads.
-  assert.equal(host.orchestration?.(), undefined);
-  assert.equal(host.autoReplyGroup?.(child), undefined);
-  await assert.rejects(async () => host.check(child), /not an active/);
-  await assert.rejects(
-    async () => host.message!(child, 'Status?'),
-    /not an active/,
-  );
-
-  await assert.rejects(async () =>
-    host.plan({title: 'More', prompt: 'More work.'}),
-  );
-
-  assert.match(
-    await projectOrchestratorContext(ctx, parent.id),
-    /no longer active\. Do not delegate/,
-  );
-
-  // What it remembered in the project still names it as its source, and it is kept past the archive's retention.
-  assert.equal(
-    memorySourceThread(
-      store,
-      {kind: 'group', projectId: app.id, groupId: group.id},
-      'thread:' + parent.id,
-      true,
-    ),
-    parent.id,
-  );
-
-  store.updateThread(done.threadId, {archivedAt: undefined});
-  Object.assign(ctx.settings, {archiveRetentionDays: 3});
-  assert.deepEqual(
-    (
-      await purgeExpiredArchivedThreads(ctx, {
-        now: Date.now() + 30 * 24 * 60 * 60 * 1000,
-      })
-    ).deletedThreads.includes(parent.id),
-    false,
-  );
-
-  assert.ok(store.thread(parent.id));
-
-  // A second new conversation leaves two archived ones and one current.
-  const third = await api.newProjectOrchestrator(app.id, group.id);
-  assert.equal(await api.openProjectOrchestrator(app.id, group.id), third);
-  assert.equal(store.thread(child)?.startedBy, third);
-  assert.deepEqual(
-    store.threads
-      .filter(t => t.orchestratorGroupId === group.id && !t.archivedAt)
-      .map(t => t.id),
-    [third],
-  );
 });
 
-test("a child's report waits while the user is typing in the orchestrator, and goes out once they stop", async () => {
-  const {host, ctx, store, parent, events} = await coordinator();
-  const sent: {threadId: string; text: string}[] = [];
-  const queue = new MessageQueue({
-    running: () => false,
-    held: () => false,
-    start: (threadId, m) => sent.push({threadId, text: m.text}),
-    steer: () => false,
-    unsteer: () => false,
-    cancel: () => {},
-    onChanged: () => {},
-    stallMs: 20,
-  });
+test("a bot's thread answers it on the bot's own path, not as a child report", async () => {
+  const {host, ctx, queued, events} = await setup({asBot: true});
+  const plan = await host.plan({title: 'Task', prompt: 'Go.', project: 'App'});
+  await host.start({domain: 'thread', ...plan});
+  events.set(plan.threadId, [
+    {
+      type: 'turn.started',
+      intent: {kind: 'task', fromId: 'bot-mira', fromName: 'Mira'},
+    },
+    {type: 'assistant.delta', text: 'Done.'},
+    {type: 'turn.finished', status: 'completed'},
+  ] as unknown as CoreEvent[]);
 
-  (ctx as {queue: MessageQueue}).queue = queue;
+  reportChildOutcome(ctx, plan.threadId);
+  assert.deepEqual(queued, []);
+});
+
+test('a message to a thread this one started says its outcome comes back', async () => {
+  const {host, queued, parent} = await setup();
   const plan = await host.plan({title: 'Research', prompt: 'Read the code.'});
   await host.start({domain: 'thread', ...plan});
-  const id = plan.threadId;
-  assert.equal(store.thread(id)?.workspaceGroupId, 'release');
-
-  // The user has a draft in the orchestrator's input box when the child finishes.
-  queue.setComposing(parent.id, true);
-  events.set(id, finishedTurn(parent.id, 'Found it.'));
-  await reportChildOutcome(ctx, id);
-  assert.equal(sent.length, 0);
-  assert.deepEqual(queue.botQueueState(parent.id), {
-    paused: true,
-    reason: 'typing',
+  const text = await host.message!(plan.threadId, 'Also the tests.');
+  assert.match(text, /its outcome arrives here as a new message/);
+  // As from any thread: the normal queue, with a card first (see the thread tool).
+  assert.equal(queued[0]?.via, 'regular');
+  assert.deepEqual(queued[0]?.intent, {
+    kind: 'thread',
+    threadId: parent.id,
+    title: parent.title,
   });
-
-  assert.equal(queue.list(parent.id).length, 1);
-  await new Promise(resolve => setTimeout(resolve, 60));
-  assert.equal(sent.length, 0);
-
-  // The box is empty again: the report goes out.
-  queue.setComposing(parent.id, false);
-  await new Promise(resolve => setTimeout(resolve, 80));
-  assert.equal(sent.length, 1);
-  assert.equal(sent[0]?.threadId, parent.id);
-  assert.match(sent[0]!.text, /Found it\./);
-  assert.match(sent[0]!.text, new RegExp(`werk://thread/${id}`));
-
-  // The same holds the other way: the orchestrator's message waits while the user types in the child.
-  queue.setComposing(id, true);
-  assert.match(
-    await host.message!(id, 'Status?'),
-    /Queued the message to Research\. The queue is paused while the user is typing/,
-  );
-
-  assert.equal(sent.length, 1);
-  queue.setComposing(id, false);
-  await new Promise(resolve => setTimeout(resolve, 80));
-  assert.deepEqual(
-    sent.map(m => m.threadId),
-    [parent.id, id],
-  );
-
-  // Deleting the project clears the orchestrator's queue first: a report still waiting there is dropped with it.
-  queue.setComposing(parent.id, true);
-  events.set(id, finishedTurn(parent.id, 'Too late.'));
-  await reportChildOutcome(ctx, id);
-  assert.equal(queue.list(parent.id).length, 1);
-  queue.clear(parent.id);
-  queue.setComposing(parent.id, false);
-  await new Promise(resolve => setTimeout(resolve, 80));
-  assert.equal(sent.length, 2);
-  queue.dispose();
 });
 
-/** An Orchestrator on a real queue wired as the app wires it, with children whose turns the test runs by hand. */
+/** A thread on a real queue wired as the app wires it, with children whose turns the test runs by hand. */
 async function round() {
-  const fixture = await coordinator();
+  const fixture = await setup();
   const {host, ctx, store, parent, events} = fixture;
-  const sent: {threadId: string; text: string}[] = [];
+  const sent: {threadId: string; text: string; intent?: unknown}[] = [];
   const running = new Set<string>();
   const waiting = new Set<string>();
   /** How a child's last turn ended, where the test says. */
   const lastStatus = new Map<string, string>();
 
-  /** The child is in a turn the Orchestrator asked for, or with `asked` false one the user started there. */
-  const work = (id: string, asked = true) => {
+  /** The thread is in a turn `from`'s message started, or with `from` null one the user started there. */
+  const work = (id: string, from: string | null = parent.id) => {
     running.add(id);
     events.set(id, [
       {
         type: 'turn.started',
-        ...(asked && {
-          intent: {kind: 'thread', threadId: parent.id, title: 'Coordinate'},
+        ...(from !== null && {
+          intent: {kind: 'thread', threadId: from, title: 'Sender'},
         }),
       },
     ] as unknown as CoreEvent[]);
@@ -1608,18 +1095,21 @@ async function round() {
     held: () => false,
     roundOpen: id => reportRoundOpen(ctx, id),
     roundNote: id => reportRoundNote(ctx, id),
-    // A child is in its turn from the moment the Orchestrator's message goes out.
+    // A thread is in its turn from the moment a message goes out to it.
     start: (threadId, m) => {
-      if (threadId !== parent.id) work(threadId);
-      sent.push({threadId, text: m.text});
+      const from = m.intent?.kind === 'thread' ? m.intent.threadId : null;
+      work(threadId, from);
+      sent.push({threadId, text: m.text, intent: m.intent});
     },
     steer: () => false,
     unsteer: () => false,
     cancel: () => {},
-    // As the app does: a child's queue changing may settle its Orchestrator's round.
+    // As the app does: a thread's queue changing may settle the round of whoever started it, and so on up.
     onChanged: id => {
-      const by = store.thread(id)?.startedBy;
-      if (by) queue.recheckReports(by);
+      for (let by = store.thread(id)?.startedBy; by;) {
+        queue.recheckReports(by);
+        by = store.thread(by)?.startedBy;
+      }
     },
     stallMs: 0,
   });
@@ -1636,23 +1126,34 @@ async function round() {
     },
   });
 
-  const start = async (title: string) => {
-    const plan = await host.plan({title, prompt: 'Do it.'});
-    await host.start({domain: 'thread', ...plan});
-    work(plan.threadId);
+  const start = async (title: string, from = host, by = parent.id) => {
+    const plan = await from.plan({title, prompt: 'Do it.'});
+    await from.start({domain: 'thread', ...plan});
+    work(plan.threadId, by);
 
     return plan.threadId;
   };
 
-  /** The child's turn ends with this answer, and its outcome is reported. */
-  const finish = async (id: string, answer: string) => {
+  /** The thread's turn ends with this answer, and its outcome is reported; the queue hears the turn is over. */
+  const finish = (id: string, answer: string) => {
+    const [started] = events.get(id) ?? [];
     running.delete(id);
     waiting.delete(id);
-    events.set(id, finishedTurn(parent.id, answer));
-    await reportChildOutcome(ctx, id);
+    events.set(id, [
+      started!,
+      {type: 'assistant.delta', text: answer},
+      {type: 'turn.finished', status: 'completed'},
+    ] as unknown as CoreEvent[]);
+
+    reportChildOutcome(ctx, id);
+    queue.onEvent({
+      type: 'turn.finished',
+      sessionId: id,
+      status: 'completed',
+    } as CoreEvent);
   };
 
-  const toParent = () => sent.filter(m => m.threadId === parent.id);
+  const to = (id: string) => sent.filter(m => m.threadId === id);
 
   return {
     ...fixture,
@@ -1664,29 +1165,19 @@ async function round() {
     work,
     start,
     finish,
-    toParent,
+    toParent: () => to(parent.id),
+    to,
   };
 }
 
-test("children's reports wait for the round to settle and reach the orchestrator as one turn", async () => {
-  const {
-    host,
-    ctx,
-    store,
-    app,
-    group,
-    parent,
-    queue,
-    sent,
-    running,
-    start,
-    finish,
-  } = await round();
+test("children's reports wait for the round to settle and reach the thread that started them as one turn", async () => {
+  const {host, ctx, parent, queue, sent, running, start, finish, toParent} =
+    await round();
 
   const [a, b] = [await start('Parser'), await start('Tests')];
 
   // Parser finishes while Tests still works: its report is held, and says why.
-  await finish(a, 'Parser done.');
+  finish(a, 'Parser done.');
   assert.equal(reportRoundOpen(ctx, parent.id), true);
   assert.equal(sent.length, 0);
   assert.deepEqual(queue.botQueueState(parent.id), {
@@ -1694,53 +1185,79 @@ test("children's reports wait for the round to settle and reach the orchestrator
     reason: 'children',
   });
 
-  // The Orchestrator's message waiting in Parser's queue keeps the round open after Tests finishes too.
-  queue.setComposing(a, true);
+  // The parent sends Parser more work: it is at work again, which keeps the round open after Tests finishes too.
   await host.message!(a, 'Also handle tabs.');
-  await finish(b, 'Tests done.');
-  assert.equal(reportRoundOpen(ctx, parent.id), true);
-  assert.equal(sent.length, 0);
-
-  // Parser takes the message, works and reports again. Now nobody is busy: one turn, with both, Parser's latest only.
-  queue.setComposing(a, false);
   assert.deepEqual(
     sent.map(m => m.threadId),
     [a],
   );
 
   assert.equal(running.has(a), true);
-  await finish(a, 'Tabs handled.');
-  assert.equal(sent.length, 2);
-  assert.equal(sent[1]?.threadId, parent.id);
-  const text = sent[1]!.text;
+  finish(b, 'Tests done.');
+  assert.equal(reportRoundOpen(ctx, parent.id), true);
+  assert.equal(toParent().length, 0);
+
+  // Parser reports again. Now nobody is busy: one turn, with both, Parser's latest only.
+  finish(a, 'Tabs handled.');
+  assert.equal(toParent().length, 1);
+  const {text, intent} = toParent()[0]!;
   assert.match(text, /^Child outcomes from 2 threads/);
   assert.match(text, new RegExp(`from the thread "Tests" \\(id ${b}\\)`));
   assert.match(text, new RegExp(`\\[Tests\\]\\(werk://thread/${b}\\)`));
   assert.match(text, new RegExp(`\\[Parser\\]\\(werk://thread/${a}\\)`));
   assert.match(text, /Tabs handled\.[\s\S]*This replaces 1 earlier report/);
   assert.doesNotMatch(text, /Parser done/);
+  assert.deepEqual(intent, {kind: 'thread', threadId: '', title: '2 threads'});
   assert.deepEqual(queue.list(parent.id), []);
 
-  // With automatic replies off, nothing is reported at all.
-  store.setProjectOrchestration(app.id, group.id, {
-    askBeforeStart: true,
-    autoReplies: false,
-  });
-
-  await finish(b, 'Quiet.');
-  assert.equal(sent.length, 2);
-  assert.deepEqual(queue.list(parent.id), []);
+  // A single report goes out as it was written, at once: nothing else is out.
+  running.delete(parent.id);
+  await host.message!(b, 'Run them again.');
+  finish(b, 'Green.');
+  assert.equal(toParent().length, 2);
+  assert.match(toParent()[1]!.text, /Child outcome \(information only/);
   queue.dispose();
 });
 
-test('a child waiting on the user, a private turn or a hand-paused queue does not hold the round', async () => {
+test('a message queued for a busy child holds the round until that child has answered it', async () => {
+  const {host, ctx, parent, queue, running, work, start, finish, toParent, to} =
+    await round();
+
+  const [a, b] = [await start('Parser'), await start('Tests')];
+  finish(a, 'Parser done.');
+  finish(b, 'Tests done.');
+  assert.equal(toParent().length, 1);
+  running.delete(parent.id);
+
+  // The user has a turn of their own running in Parser when the parent's next message arrives: it waits there.
+  work(a, null);
+  assert.match(await host.message!(a, 'Also handle tabs.'), /^Queued it for/);
+  await host.message!(b, 'Run them again.');
+  finish(b, 'Green.');
+  assert.equal(reportRoundOpen(ctx, parent.id), true);
+  assert.equal(toParent().length, 1);
+
+  // The user's turn ends and reports nothing; the queued message goes out, and its answer closes the round.
+  finish(a, 'For the user.');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(to(a).length, 1);
+  assert.equal(toParent().length, 1);
+  finish(a, 'Tabs handled.');
+  assert.equal(toParent().length, 2);
+  assert.match(toParent()[1]!.text, /^Child outcomes from 2 threads/);
+  assert.doesNotMatch(toParent()[1]!.text, /For the user/);
+  queue.dispose();
+});
+
+test('a child waiting on the user, in a private turn, out of context or archived does not hold the round', async () => {
   const {
-    host,
     ctx,
+    store,
     parent,
     queue,
     running,
     waiting,
+    lastStatus,
     work,
     start,
     finish,
@@ -1754,9 +1271,9 @@ test('a child waiting on the user, a private turn or a hand-paused queue does no
   ];
 
   // Tests finished its work, and the user now has a turn of their own running there: only Docs holds the round.
-  await finish(a, 'Parser done.');
+  finish(a, 'Parser done.');
   running.delete(b);
-  work(b, false);
+  work(b, null);
   assert.equal(reportRoundOpen(ctx, parent.id), true);
   assert.equal(toParent().length, 0);
 
@@ -1773,146 +1290,90 @@ test('a child waiting on the user, a private turn or a hand-paused queue does no
   );
 
   assert.doesNotMatch(toParent()[0]!.text, /Tests/);
+  running.delete(parent.id);
 
   // Answered, Docs finishes: its report is the next round, which nothing holds.
-  await finish(c, 'Docs done.');
+  finish(c, 'Docs done.');
   assert.equal(toParent().length, 2);
   assert.doesNotMatch(toParent()[1]!.text, /Still out/);
-
-  // The Orchestrator's message waits in Parser's queue while the user types there: that holds a report.
+  running.delete(parent.id);
   running.delete(b);
-  queue.setComposing(a, true);
-  await host.message!(a, 'Also handle tabs.');
+
+  // A message for Parser waits in its queue, but Parser is out of context: the queue keeps it, so nothing waits for it.
   work(c);
-  await finish(c, 'Docs again.');
-  assert.equal(reportRoundOpen(ctx, parent.id), true);
-  assert.equal(toParent().length, 2);
-
-  // Paused by hand, that message goes nowhere until the user acts: the report no longer waits for it.
-  queue.setBotQueuePaused(a, true);
-  assert.equal(reportRoundOpen(ctx, parent.id), false);
-  assert.equal(toParent().length, 3);
-  assert.match(toParent()[2]!.text, /Docs again\./);
-  queue.dispose();
-});
-
-test('a queued message for a child that cannot take it, or that is archived or moved out, does not hold the round', async () => {
-  const {
-    host,
-    ctx,
-    store,
-    app,
-    parent,
-    queue,
-    waiting,
-    lastStatus,
-    work,
-    start,
-    finish,
-    toParent,
-  } = await round();
-
-  const [a, b] = [await start('Parser'), await start('Tests')];
-
-  /** Tests reports while a message from the Orchestrator waits in Parser's queue, and the report is held for it. */
-  const held = async (n: number) => {
-    await host.message!(a, 'Also handle tabs.');
-    work(b);
-    await finish(b, `Tests done ${n}.`);
-    assert.equal(reportRoundOpen(ctx, parent.id), true);
-    assert.equal(toParent().length, n - 1);
-  };
-
-  // Parser's turn asks the user something: the message queued behind it no longer holds Tests' report.
-  await finish(b, 'Tests done 0.');
-  assert.equal(toParent().length, 0);
-  await held(1);
-  waiting.add(a);
-  assert.equal(reportRoundOpen(ctx, parent.id), false);
-  queue.recheckReports(parent.id);
-  assert.equal(toParent().length, 1);
-  assert.match(
-    toParent()[0]!.text,
-    /Tests done 1\.[\s\S]*Still out: the thread "Parser"/,
+  queue.add(
+    a,
+    {
+      text: 'Also handle tabs.',
+      attachments: [],
+      intent: {kind: 'thread', threadId: parent.id, title: 'Parent'},
+    },
+    {hold: true},
   );
 
-  // Parser ran out of context, so the queue keeps the message from it.
-  await finish(a, 'Parser done.');
-  queue.clear(a);
-  queue.setComposing(a, true);
-  const before = toParent().length;
-  await held(before + 1);
+  finish(c, 'Docs again.');
+  assert.equal(reportRoundOpen(ctx, parent.id), true);
+  assert.equal(toParent().length, 2);
   lastStatus.set(a, 'context-full');
   assert.equal(reportRoundOpen(ctx, parent.id), false);
   queue.recheckReports(parent.id);
-  assert.equal(toParent().length, before + 1);
+  assert.equal(toParent().length, 3);
+  assert.match(toParent()[2]!.text, /Docs again\./);
   lastStatus.clear();
-
-  // Parser is archived with the message still queued: clearing its queue lets the report go.
-  await held(before + 2);
   queue.clear(a);
-  store.updateThread(a, {archivedAt: Date.now()});
-  assert.equal(toParent().length, before + 2);
+  running.delete(parent.id);
 
-  // Moved out of the project while at work, Tests holds nothing either.
-  const c = await start('Docs');
+  // Archived while at work, Tests holds nothing either; moving it to another project changes nothing.
   work(b);
-  await finish(c, 'Docs done.');
-  assert.equal(toParent().length, before + 2);
-  store.moveThreadToGroup(app.id, 'default', b);
+  work(c);
+  finish(c, 'Docs once more.');
+  assert.equal(reportRoundOpen(ctx, parent.id), true);
+  store.saveWorkspaceGroup(parent.projectId, RELEASE);
+  store.moveThreadToGroup(parent.projectId, 'release', b);
+  assert.equal(reportRoundOpen(ctx, parent.id), true);
+  store.updateThread(b, {archivedAt: Date.now()});
   assert.equal(reportRoundOpen(ctx, parent.id), false);
+  queue.recheckReports(parent.id);
+  assert.equal(toParent().length, 4);
   queue.dispose();
 });
 
-test('stale or redirected orchestrator starts fail before creating any worktree', async () => {
-  const {host, store, app, docs, group, started} = await coordinator();
-  const p = {
-    domain: 'thread' as const,
-    ...(await host.plan({title: 'Fix', prompt: 'Fix it.', branch: 'fix'})),
-  };
+test('reports go up the chain of who started whom, once per round, and never back down', async () => {
+  const {ctx, parent, queue, sent, running, start, finish, toParent, to} =
+    await round();
 
-  await assert.rejects(
-    async () => host.start({...p, projectId: docs.id}),
-    /no longer allowed/,
+  // The parent starts Middle, which starts Leaf and ends its turn to wait for it.
+  const middle = await start('Middle');
+  const leaf = await start('Leaf', threadStarterHost(ctx, middle), middle);
+  finish(middle, 'Started Leaf; waiting.');
+  // Middle's own round is open, so the parent's is too: its interim report is held.
+  assert.equal(reportRoundOpen(ctx, middle), true);
+  assert.equal(reportRoundOpen(ctx, parent.id), true);
+  assert.equal(sent.length, 0);
+
+  // Leaf reports to Middle, whose turn on that report is still the work the parent asked for.
+  finish(leaf, 'Leaf done.');
+  assert.equal(to(middle).length, 1);
+  assert.match(to(middle)[0]!.text, /Leaf done\./);
+  assert.equal(running.has(middle), true);
+  assert.equal(toParent().length, 0);
+
+  // Middle's answer goes up as one report, in place of the interim one.
+  finish(middle, 'All done.');
+  assert.equal(toParent().length, 1);
+  assert.match(toParent()[0]!.text, /All done\.[\s\S]*This replaces 1 earlier/);
+  assert.doesNotMatch(toParent()[0]!.text, /waiting/);
+
+  // The parent answers that report and has nobody above it. Nothing goes back down: no thread got a new turn.
+  finish(parent.id, 'Noted.');
+  assert.deepEqual(
+    sent.map(m => m.threadId),
+    [middle, parent.id],
   );
 
-  // A start redirected to an existing branch, or to another machine's main checkout, is not what was planned.
-  await assert.rejects(
-    async () =>
-      host.start({...p, newWorktree: {...p.newWorktree!, existing: true}}),
-    /no longer allowed/,
-  );
-
-  await assert.rejects(
-    async () => host.start({...p, newWorktree: undefined, placement: 'cloud'}),
-    /no longer allowed/,
-  );
-
-  await assert.rejects(async () => host.start(p, true), /no longer allowed/);
-  store.deleteWorkspaceGroup(app.id, group.id);
-  await assert.rejects(async () => host.start(p), /no longer allowed/);
-  assert.equal(store.project(app.id)?.worktrees?.length ?? 0, 0);
-  assert.equal(started.length, 0);
-});
-
-test('a deleted project cannot be restored through a stale thread update', async () => {
-  const {store, app, parent, host, group} = await coordinator();
-  store.updateThread(parent.id, {archivedAt: Date.now()});
-  const request = {threadId: parent.id, title: 'Renamed', archived: false};
-  const update = await host.planUpdate!(request);
-  store.deleteWorkspaceGroup(app.id, group.id);
-  await assert.rejects(
-    async () => host.update!({domain: 'thread', action: 'update', ...update}),
-    /no longer exists/,
-  );
-
-  await assert.rejects(
-    async () => host.planUpdate!(request),
-    /no longer exists/,
-  );
-
-  assert.ok(store.thread(parent.id)?.archivedAt);
-  assert.equal(store.thread(parent.id)?.title, 'Coordinate');
+  assert.deepEqual(queue.list(middle), []);
+  assert.deepEqual(queue.list(leaf), []);
+  queue.dispose();
 });
 
 const RELEASE = {
@@ -1945,8 +1406,6 @@ test('a thread in a named project starts its children there, unless in_project s
 
   const start = async (extra: Partial<Parameters<typeof host.plan>[0]>) => {
     const plan = await host.plan({...input, ...extra});
-    // Never the Orchestrator's link: a normal thread's child doesn't report to it.
-    assert.equal(plan.orchestratorGroupId, undefined);
     const text = await host.start({domain: 'thread', ...plan});
 
     return {plan, text, id: plan.threadId};
@@ -1961,7 +1420,6 @@ test('a thread in a named project starts its children there, unless in_project s
   assert.match(branched.text, /in the project Release/);
   const plain = await start({});
   assert.equal(projectOf(store, plain.id), 'release');
-  assert.equal(store.thread(plain.id)!.orchestratorGroupId, undefined);
 
   // Asked for: by name or id, and 'default' for No project.
   const named = await start({branch: 'feat/b', inProject: 'spike'});
@@ -2045,21 +1503,4 @@ test("a bot's thread in a user workspace joins no project unless asked", async (
   const asked = await host.plan({...input, inProject: 'Release'});
   await host.start({domain: 'thread', ...asked});
   assert.equal(projectOf(store, asked.threadId), 'release');
-});
-
-test("an Orchestrator's children stay in its project whatever in_project says", async () => {
-  const {host, store, app, group} = await coordinator();
-  store.saveWorkspaceGroup(app.id, {...RELEASE, id: 'spike', name: 'Spike'});
-  const input = {title: 'Check', prompt: 'Run checks.', branch: 'check/a'};
-  await assert.rejects(
-    async () => host.plan({...input, inProject: 'Spike'}),
-    /own project/,
-  );
-
-  const plan = await host.plan({...input, inProject: 'Release'});
-  assert.equal(plan.orchestratorGroupId, group.id);
-  assert.equal(plan.groupId, undefined);
-  assert.equal(plan.groupName, 'Release');
-  await host.start({domain: 'thread', ...plan});
-  assert.equal(projectOf(store, plan.threadId), group.id);
 });

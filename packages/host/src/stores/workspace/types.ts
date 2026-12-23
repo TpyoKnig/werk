@@ -41,11 +41,9 @@ export interface StoredCloud {
 export interface ThreadMeta {
   id: string;
   projectId: string;
-  /** A coordinator belongs to a named project, never a checkout. */
-  orchestratorGroupId?: string;
   /** Named project for a thread without a worktree. Absent for Default. */
   workspaceGroupId?: string;
-  /** Null for Local or a coordinator without a checkout. */
+  /** Null for Local. */
   worktreeId: string | null;
   /** Where it runs: this computer, or a cloud machine. */
   placement: 'local' | 'cloud';
@@ -66,6 +64,8 @@ export interface ThreadMeta {
   /** The reasoning effort this thread's subagents run at, in place of their model's setting. */
   subagentEffort?: string;
   archivedAt?: number;
+  /** The user pinned it to the top of its project. */
+  pinned?: boolean;
   /** A turn finished while the user wasn't looking at the thread, and they haven't opened it since. */
   unread?: boolean;
   /** Start sequence invalidates both cached and in-flight outcomes, including after a rewind. */
@@ -138,8 +138,8 @@ export type StoredThreadMeta = Omit<ThreadMeta, 'worktreeId' | 'placement'> & {
 /** What a thread keeps of its own when it's made: the settings it runs with, and who started it if not the user. */
 export type ThreadRunOptions = Pick<
   ThreadMeta,
-  | 'orchestratorGroupId'
   | 'workspaceGroupId'
+  | 'pinned'
   | 'automationId'
   | 'startedBy'
   | 'fromBot'

@@ -229,7 +229,7 @@ export const FEATURE_FLAGS: Record<
   projects: {
     label: 'Projects',
     description:
-      'Group worktrees and tasks into named projects with a project overview, Catch-up summaries, Linear ticket launches, and a project orchestrator chat.',
+      'Group worktrees and tasks into named projects with a project overview, Catch-up summaries, and Linear ticket launches.',
   },
 };
 

@@ -193,8 +193,6 @@ export function threadProjectHost(
   function here() {
     const t = store.thread(threadId);
     if (!t) throw new Error('Thread not found.');
-    if (t.orchestratorGroupId)
-      throw new Error('A project orchestrator cannot move to a checkout.');
     const p = store.project(t.projectId);
     if (!p) throw new Error("This thread's workspace is gone.");
 

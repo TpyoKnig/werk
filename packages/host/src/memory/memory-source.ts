@@ -36,7 +36,7 @@ function projectsOf(store: WorkspaceStore, scope: MemoryScope) {
 
 /**
  * The thread a memory entry's source names (`thread:<id>`), when `scope` may read it to check the entry. A named
- * project's memory reads only threads that are in that project now, its Orchestrator's included: never one in
+ * project's memory reads only threads that are in that project now: never one in
  * another named project, in "No project" or in another workspace, and none while Projects or the workspace's memory
  * is off. Other scopes read any thread, as before.
  */

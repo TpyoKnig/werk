@@ -35,18 +35,11 @@ test('thread project IPC keeps the fourth argument for the parent and the fifth 
   assert.equal(move.safeParse(['p', 'bad id', 'thread']).success, false);
 });
 
-test('orchestrator IPC requires a project, group and explicit boolean settings', () => {
-  const open = invokes.openProjectOrchestrator.args;
-  const set = invokes.setProjectOrchestration.args;
-  const settings = {autoReplies: false, askBeforeStart: true};
-  assert.deepEqual(open.parse(['p', 'g']), ['p', 'g']);
-  assert.equal(open.safeParse(['p', '']).success, false);
-  assert.deepEqual(set.parse(['p', 'g', settings])[2], settings);
-  assert.equal(set.safeParse(['p', 'g', {autoReplies: true}]).success, false);
-  assert.equal(
-    set.safeParse(['p', 'g', {...settings, autoReplies: 1}]).success,
-    false,
-  );
+test('pinThread takes a thread id and an explicit boolean', () => {
+  const pin = invokes.pinThread.args;
+  assert.deepEqual(pin.parse(['t', true]), ['t', true]);
+  assert.equal(pin.safeParse(['t']).success, false);
+  assert.equal(pin.safeParse(['t', 1]).success, false);
 });
 
 test('workspace group IPC trims names, normalizes issue keys and rejects malformed groups', () => {

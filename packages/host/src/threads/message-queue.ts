@@ -32,8 +32,8 @@ export interface MessageQueueDeps {
   /** True while bot messages should stay queued without blocking human messages (e.g. board stage bot check-in). */
   botHeld?(threadId: string): boolean;
   /**
-   * True while a round of reports to the thread is still open (a project Orchestrator with a child still at work):
-   * reports wait for the rest, then go out as one turn. Other bot messages are not held by it.
+   * True while a round of reports to the thread is still open (a thread it started is still at work): reports wait
+   * for the rest, then go out as one turn. Other bot messages are not held by it.
    */
   roundOpen?(threadId: string): boolean;
   /** A closing line for the round's message: what it did not wait for. */
@@ -95,7 +95,7 @@ interface ThreadQueue {
  *   empty.
  * - Bots can inspect the queue, update messages they created, or remove messages they created.
  *
- * Reports (`report` set: a child's outcome for its project Orchestrator) are bot messages that go out together, as one
+ * Reports (`report` set: a child's outcome for the thread that started it) are bot messages that go out together, as one
  * turn: once their round has settled (`roundOpen` is false), without the stall wait, or steered into a turn the user
  * starts there. A later report from the same thread replaces its earlier one.
  */
@@ -377,22 +377,6 @@ export class MessageQueue {
     if (this.list(threadId).some(m => m.report)) this.onStall(threadId);
   }
 
-  /** Hands the reports held on one thread to the one that replaces it, where they wait as before. */
-  moveReports(from: string, to: string): void {
-    const q = this.threads.get(from);
-    const reports =
-      q?.messages.filter(m => m.report && !m.steering && !m.interrupting) ?? [];
-
-    if (!q || reports.length === 0) return;
-    q.messages = q.messages.filter(m => !reports.includes(m));
-    const target = this.queue(to);
-    target.messages.push(...reports);
-    // Paused by the user, they stay paused: moving is not a reason to send.
-    if (q.botManualPaused === true) target.botManualPaused = true;
-    this.changed(from);
-    this.recheckReports(to);
-  }
-
   /** Manually pauses or resumes the bot queue for a thread. */
   setBotQueuePaused(threadId: string, paused: boolean): void {
     const q = this.queue(threadId);
@@ -623,7 +607,10 @@ export class MessageQueue {
   private nextBot(threadId: string): QueuedMessage | undefined {
     const q = this.threads.get(threadId);
     const reportsWait =
-      q?.botManualPaused !== false && Boolean(this.deps.roundOpen?.(threadId));
+      q?.botManualPaused !== false &&
+      // Asked only with a report waiting: any thread can have a round, and most queues hold none.
+      Boolean(q?.messages.some(m => m.botQueue && m.report)) &&
+      Boolean(this.deps.roundOpen?.(threadId));
 
     return q?.messages.find(m => m.botQueue && !(reportsWait && m.report));
   }

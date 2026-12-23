@@ -613,7 +613,7 @@ test('botHeld keeps bot messages queued on idle threads without blocking regular
   queue.dispose();
 });
 
-/** A queue on an Orchestrator's thread `T`, whose round of child reports is open while `state.open`. */
+/** A queue on a thread `T` that started others, whose round of child reports is open while `state.open`. */
 function reportSetup() {
   const state = {
     open: true,
@@ -806,36 +806,6 @@ test('typing, a manual pause and Resume still rule over held reports; other bot 
     [true],
   );
 
-  queue.dispose();
-});
-
-test('held reports move to the conversation that replaces their thread', () => {
-  const {state, queue, report} = reportSetup();
-  report('a', 'A is done.');
-  queue.moveReports(T, 'fresh');
-  assert.deepEqual(queue.list(T), []);
-  assert.equal(queue.list('fresh').length, 1);
-  assert.equal(state.started.length, 0);
-  state.open = false;
-  queue.recheckReports('fresh');
-  assert.match(state.started[0]!.text, /A is done\./);
-  queue.dispose();
-});
-
-test('reports the user paused by hand stay paused when they move to a new conversation', () => {
-  const {state, queue, report} = reportSetup();
-  report('a', 'A is done.');
-  queue.setBotQueuePaused(T, true);
-  state.open = false;
-  queue.moveReports(T, 'fresh');
-  assert.equal(state.started.length, 0);
-  assert.deepEqual(queue.botQueueState('fresh'), {
-    paused: true,
-    reason: 'manual',
-  });
-
-  queue.setBotQueuePaused('fresh', false);
-  assert.match(state.started[0]!.text, /A is done\./);
   queue.dispose();
 });
 

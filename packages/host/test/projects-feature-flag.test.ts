@@ -85,20 +85,6 @@ test('projects feature flag off blocks group handlers, catch-up, launches, outco
       /Projects is turned off/,
     );
 
-    await assert.rejects(
-      async () => handlers.openProjectOrchestrator(projectId, 'g'),
-      /Projects is turned off/,
-    );
-
-    await assert.rejects(
-      async () =>
-        handlers.setProjectOrchestration(projectId, 'g', {
-          autoReplies: false,
-          askBeforeStart: true,
-        }),
-      /Projects is turned off/,
-    );
-
     const catchUp = projectCatchUpHandlers(ctx);
     await assert.rejects(
       async () => catchUp.projectCatchUp(projectId, 'default'),
