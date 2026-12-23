@@ -565,3 +565,35 @@ test('a waiting restart can be hurried', async t => {
   await pass(t, 5000);
   assert.equal(fakeUpdater.quitCalls, 1);
 });
+
+test('restarting now first tells of a message queued since the last look', async t => {
+  t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: 1_000_000});
+  let work = busy;
+  const {handlers} = await readyUpdater(() => work);
+
+  // From the offer, before any restart waits.
+  await handlers.updateRunningWork();
+  work = {...busy, queued: 1};
+  await handlers.updateInstall('now');
+  assert.equal(fakeUpdater.quitCalls, 0);
+  assert.deepEqual((await handlers.updateState()).restart, {work});
+
+  // And again while it waits.
+  work = {...busy, queued: 2};
+  await handlers.updateInstall('now');
+  assert.equal(fakeUpdater.quitCalls, 0);
+  assert.deepEqual((await handlers.updateState()).restart, {work});
+
+  // Told of both, the user restarts anyway.
+  const installed = handlers.updateInstall('now');
+  await pass(t, 1000);
+  await installed;
+  assert.equal(fakeUpdater.quitCalls, 1);
+});
+
+test('restarting now after being told of the queued messages goes ahead', async () => {
+  const {handlers} = await readyUpdater(() => ({...busy, queued: 1}));
+  await handlers.updateRunningWork();
+  await handlers.updateInstall('now');
+  assert.equal(fakeUpdater.quitCalls, 1);
+});

@@ -1485,7 +1485,8 @@ export const invokes = {
   updateCheck: returns<UpdateState>()(none),
   /**
    * Restarts into a downloaded update: at once, or (`idle`) as soon as no agent is working. Agents cut off by a
-   * restart continue in the new version.
+   * restart continue in the new version. With more queued messages than the windows were told of, `now` waits as `idle`
+   * does, so they can say what would be lost; asked again, it restarts.
    */
   updateInstall: returns()(z.tuple([z.enum(['now', 'idle']).optional()])),
   /** Takes back a restart that waits for agents to finish; the update stays ready. */

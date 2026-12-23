@@ -84,6 +84,8 @@ export class Updater {
   private updater?: AppUpdater;
   /** The next look at whether agents are done, while a restart waits for them. */
   private idleTimer?: ReturnType<typeof setTimeout>;
+  /** How many queued messages the windows last heard a restart would lose. */
+  private toldQueued = 0;
 
   constructor(
     private readonly onChange: (state: UpdateState) => void,
@@ -267,6 +269,34 @@ export class Updater {
     await this.lookIfIdle(true);
   }
 
+  /**
+   * Restarts without waiting for agents. Queued messages are lost, so when there are more than the user was told of
+   * (one queued just before the click), it waits instead: the windows then say so, and the next click restarts.
+   */
+  private async restartNow(): Promise<void> {
+    const work = await this.runningWork().catch(() => null);
+    if (this.state.status !== 'ready') return;
+
+    // A host that can't tell mustn't keep the update from installing.
+    if (!work || work.queued <= this.toldQueued) {
+      await this.install();
+
+      return;
+    }
+
+    this.stopWaiting();
+    this.toldQueued = work.queued;
+    this.set({restart: {work}});
+    this.idleTimer = setTimeout(() => void this.lookIfIdle(), IDLE_POLL_MS);
+  }
+
+  private async tellRunningWork(): Promise<RunningWork | null> {
+    const work = await this.runningWork();
+    this.toldQueued = work?.queued ?? 0;
+
+    return work;
+  }
+
   private cancelRestart(): void {
     if (!this.state.restart) return;
     this.stopWaiting();
@@ -301,6 +331,7 @@ export class Updater {
       return;
     }
 
+    this.toldQueued = work?.queued ?? 0;
     const next = {work, ...(at !== undefined && {at})};
     if (first || JSON.stringify(next) !== JSON.stringify(waiting))
       this.set({restart: next});
@@ -382,9 +413,9 @@ export class Updater {
       updateState: () => this.state,
       updateCheck: () => this.check(),
       updateInstall: when =>
-        when === 'idle' ? this.restartWhenIdle() : this.install(),
+        when === 'idle' ? this.restartWhenIdle() : this.restartNow(),
       updateCancelRestart: () => this.cancelRestart(),
-      updateRunningWork: () => this.runningWork(),
+      updateRunningWork: () => this.tellRunningWork(),
     };
   }
 }
