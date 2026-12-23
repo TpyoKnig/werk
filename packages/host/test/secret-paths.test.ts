@@ -56,6 +56,7 @@ test('secret paths name the secret files of every data folder and the user-wide 
   ]) {
     assert.ok(paths.includes(join(dir, 'mcp-auth.json')));
     assert.ok(paths.includes(join(dir, 'mcp.json')));
+    assert.ok(paths.includes(join(dir, 'trusted-mcp.json')));
   }
 
   // What threads work in stays reachable.

@@ -43,5 +43,13 @@ export const SECRET_DATA_ENTRIES = [
   'database.sqlite',
 ] as const;
 
-/** What in the user-wide folder (`~/.n8n-werk`) holds secrets: MCP OAuth tokens and MCP config with headers and env. */
-export const SECRET_HOME_ENTRIES = ['mcp-auth.json', 'mcp.json'] as const;
+/**
+ * What in the user-wide folder (`~/.n8n-werk`) an agent must not touch: MCP OAuth tokens, MCP config with headers and
+ * env, and which repository `.mcp.json` files the user trusts. That last one holds no secret, but an agent that could
+ * write it would approve a `.mcp.json` of its own, and the host would start that server outside the sandbox.
+ */
+export const SECRET_HOME_ENTRIES = [
+  'mcp-auth.json',
+  'mcp.json',
+  'trusted-mcp.json',
+] as const;
