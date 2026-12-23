@@ -12,7 +12,11 @@ import {getMainTelemetry} from './telemetry';
 
 type UpdateHandlers = Pick<
   Handlers,
-  'updateState' | 'updateCheck' | 'updateInstall' | 'updateCancelRestart'
+  | 'updateState'
+  | 'updateCheck'
+  | 'updateInstall'
+  | 'updateCancelRestart'
+  | 'updateRunningWork'
 >;
 
 /** How often a running app looks for a new release. */
@@ -380,6 +384,7 @@ export class Updater {
       updateInstall: when =>
         when === 'idle' ? this.restartWhenIdle() : this.install(),
       updateCancelRestart: () => this.cancelRestart(),
+      updateRunningWork: () => this.runningWork(),
     };
   }
 }

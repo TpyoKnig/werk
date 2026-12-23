@@ -3,7 +3,8 @@ import {useEffect} from 'react';
 
 import {useLatest} from '@/lib/hooks';
 import {dismissNotice, showNotice} from '@/lib/notify';
-import {restartProgress} from '@/lib/restart-copy';
+import {restartOffer, restartProgress} from '@/lib/restart-copy';
+import {watchRunningWork} from '@/lib/running-work';
 
 const NOTICE = 'update-ready';
 
@@ -12,8 +13,9 @@ let updateOffered: string | undefined;
 
 /**
  * A downloaded update offers a restart in a notice that stays until dismissed, once per version, so the 30-minute
- * checks don't bring a dismissed one back. A restart that waits for agents takes the notice over, to follow it or call it
- * off; dismissed, it only comes back for the last seconds before the restart.
+ * checks don't bring a dismissed one back. While agents work it offers to wait for them or restart anyway. A restart
+ * that waits for agents takes the notice over, to follow it or call it off; dismissed, it only comes back for the last
+ * seconds before the restart.
  */
 export function useUpdateNotice(
   local: LocalApi | undefined,
@@ -27,6 +29,50 @@ export function useUpdateNotice(
     /** What the notice showed of the waiting restart; undefined when there's none. */
     let following: 'waiting' | 'soon' | undefined;
     let hidden = false;
+    let gone = false;
+    /** Set while the offer shows: its buttons depend on whether agents are working. */
+    let stopWatching: (() => void) | undefined;
+
+    const endOffer = () => {
+      stopWatching?.();
+      stopWatching = undefined;
+    };
+
+    const showOffer = (version: string | undefined) => {
+      endOffer();
+      let shown: string | undefined;
+      stopWatching = watchRunningWork(local, work => {
+        const {detail, canWait} = restartOffer(work);
+        if (detail === shown) return;
+        shown = detail;
+        showNotice({
+          id: NOTICE,
+          sticky: true,
+          tone: 'info',
+          title: `n8n Werk ${version} is ready`,
+          lines: [detail],
+          actions: [
+            {
+              label: canWait ? 'Restart when agents finish' : 'Restart',
+              primary: true,
+              // Waits too if an agent started a moment ago.
+              onClick: () => void local.updateInstall('idle'),
+            },
+            ...(canWait
+              ? [
+                  {
+                    label: 'Restart now',
+                    onClick: () => void local.updateInstall('now'),
+                  },
+                ]
+              : []),
+            // The notice stays, so Restart is still there after reading them.
+            {label: 'Release notes', onClick: () => releaseNotes.current()},
+          ],
+          onDismiss: endOffer,
+        });
+      });
+    };
 
     const follow = (restart: NonNullable<UpdateState['restart']>) => {
       const phase = restart.at === undefined ? 'waiting' : 'soon';
@@ -58,7 +104,10 @@ export function useUpdateNotice(
     };
 
     const offer = (s: UpdateState) => {
+      if (gone) return;
+
       if (s.restart) {
+        endOffer();
         // Asked for from Settings before the offer was drawn, or for a version that a newer one replaced.
         updateOffered = s.next;
         follow(s.restart);
@@ -75,27 +124,20 @@ export function useUpdateNotice(
 
       if (s.status !== 'ready' || s.next === updateOffered) return;
       updateOffered = s.next;
-      showNotice({
-        id: NOTICE,
-        sticky: true,
-        tone: 'info',
-        title: `n8n Werk ${s.next} is ready`,
-        lines: ['Running agents finish before it restarts.'],
-        actions: [
-          {
-            label: 'Restart',
-            primary: true,
-            onClick: () => void local.updateInstall('idle'),
-          },
-          // The notice stays, so Restart is still there after reading them.
-          {label: 'Release notes', onClick: () => releaseNotes.current()},
-        ],
-      });
+      showOffer(s.next);
     };
 
     // One that finished downloading before the app drew is offered too.
     void local.updateState().then(offer);
 
-    return local.onUpdateChanged(offer);
+    const off = local.onUpdateChanged(offer);
+
+    return () => {
+      gone = true;
+      off();
+      // Still offered: whoever takes over keeps its buttons current.
+      if (stopWatching) updateOffered = undefined;
+      endOffer();
+    };
   }, [local, releaseNotes]);
 }

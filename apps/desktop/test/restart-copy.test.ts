@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
-import {restartProgress} from '../src/renderer/src/lib/restart-copy.ts';
+import {
+  restartOffer,
+  restartProgress,
+} from '../src/renderer/src/lib/restart-copy.ts';
 
 const agent = (title: string, waiting = false) => ({
   threadId: title,
@@ -29,4 +32,25 @@ test('says that restarting now loses queued messages', () => {
 
   assert.equal(p.title, 'Restarting when the agent finishes');
   assert.equal(p.detail, 'Restarting now loses 2 queued messages.');
+});
+
+test('offers to wait only while there is something to wait for', () => {
+  const one = restartOffer({agents: [agent('A')], commands: 0, queued: 0});
+  assert.equal(one.canWait, true);
+  assert.match(one.detail, /^1 agent is still working\./);
+  const two = restartOffer({
+    agents: [agent('A'), agent('B')],
+    commands: 0,
+    queued: 1,
+  });
+
+  assert.match(two.detail, /^2 agents are still working\./);
+  assert.match(two.detail, /loses 1 queued message\./);
+
+  // Background commands may never end, so there's no waiting for them.
+  for (const work of [null, {agents: [], commands: 2, queued: 0}])
+    assert.deepEqual(restartOffer(work), {
+      detail: 'Restart to install the update.',
+      canWait: false,
+    });
 });

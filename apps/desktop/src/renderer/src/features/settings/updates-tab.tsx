@@ -1,4 +1,8 @@
-import type {ReleaseInfo, UpdateState} from '@n8n-werk/protocol/host-api/ipc';
+import type {
+  ReleaseInfo,
+  RunningWork,
+  UpdateState,
+} from '@n8n-werk/protocol/host-api/ipc';
 import {ChevronRightIcon} from 'lucide-react';
 import {useEffect, useState} from 'react';
 
@@ -12,7 +16,8 @@ import {
 import {Badge} from '@/components/ui/badge';
 import {Button} from '@/components/ui/button';
 import {local as localApi} from '@/lib/host';
-import {restartProgress} from '@/lib/restart-copy';
+import {restartOffer, restartProgress} from '@/lib/restart-copy';
+import {watchRunningWork} from '@/lib/running-work';
 import {cn} from '@/lib/utils';
 
 /** The app's update state, kept current by main's pushes; null where the host can't update (the web client). */
@@ -30,7 +35,20 @@ function useUpdateState(): UpdateState | null {
   return state;
 }
 
-function describe(s: UpdateState): string {
+/** What a restart would cut short, kept current while `on`. */
+function useRunningWork(on: boolean): RunningWork | null {
+  const local = localApi();
+  const [work, setWork] = useState<RunningWork | null>(null);
+
+  useEffect(
+    () => (local && on ? watchRunningWork(local, setWork) : undefined),
+    [local, on],
+  );
+
+  return work;
+}
+
+function describe(s: UpdateState, work: RunningWork | null): string {
   if (s.restart && s.status === 'ready') {
     const {title, detail} = restartProgress(s.restart);
 
@@ -49,7 +67,7 @@ function describe(s: UpdateState): string {
     case 'downloading':
       return `Downloading ${s.next ?? 'update'}… ${s.percent ?? 0}%`;
     case 'ready':
-      return `Version ${s.next} is ready. Restarting waits for running agents to finish.`;
+      return `Version ${s.next} is ready. ${restartOffer(work).detail}`;
     case 'installing':
       return `Installing ${s.next ?? 'the update'}… the app will reopen.`;
     case 'error':
@@ -134,6 +152,9 @@ function ReleaseRow({
 export function UpdatesTab({blurb}: {blurb: string}) {
   const local = localApi();
   const state = useUpdateState();
+  const offered = state?.status === 'ready' && !state.restart;
+  const work = useRunningWork(offered);
+  const canWait = offered && restartOffer(work).canWait;
   const [checking, setChecking] = useState(() => Boolean(local));
 
   const checkForUpdates = () => {
@@ -173,10 +194,12 @@ export function UpdatesTab({blurb}: {blurb: string}) {
           <SettingsRow
             title={state ? `Version ${state.version}` : 'Updates'}
             description={
-              state ? describe(state) : 'Only the desktop app updates itself.'
+              state
+                ? describe(state, work)
+                : 'Only the desktop app updates itself.'
             }
           >
-            {!state?.restart && (
+            {!state?.restart && !canWait && (
               <Button
                 variant="outline"
                 disabled={checkDisabled}
@@ -195,13 +218,25 @@ export function UpdatesTab({blurb}: {blurb: string}) {
                 Cancel restart
               </Button>
             )}
+            {canWait && (
+              <Button
+                variant="outline"
+                onClick={() => void local?.updateInstall('now')}
+              >
+                Restart now
+              </Button>
+            )}
             {state?.status === 'ready' && (
               <Button
                 onClick={() =>
                   void local?.updateInstall(state.restart ? 'now' : 'idle')
                 }
               >
-                {state.restart ? 'Restart now' : 'Restart to update'}
+                {state.restart
+                  ? 'Restart now'
+                  : canWait
+                    ? 'Restart when agents finish'
+                    : 'Restart to update'}
               </Button>
             )}
           </SettingsRow>

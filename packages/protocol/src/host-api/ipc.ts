@@ -1490,6 +1490,8 @@ export const invokes = {
   updateInstall: returns()(z.tuple([z.enum(['now', 'idle']).optional()])),
   /** Takes back a restart that waits for agents to finish; the update stays ready. */
   updateCancelRestart: returns()(none),
+  /** What restarting now would cut short; null when the host can't say. */
+  updateRunningWork: returns<RunningWork | null>()(none),
   /** macOS only: whether the app currently has Full Disk Access (checked without triggering a TCC prompt). */
   fullDiskAccessStatus: returns<boolean>()(none),
   /** macOS only: opens System Settings to Privacy & Security > Full Disk Access. */

@@ -1,7 +1,31 @@
-import type {UpdateState} from '@n8n-werk/protocol/host-api/ipc';
+import type {RunningWork, UpdateState} from '@n8n-werk/protocol/host-api/ipc';
 
 const count = (n: number, one: string, many = `${one}s`) =>
   `${n} ${n === 1 ? one : many}`;
+
+/** What restarting into a downloaded update means right now, and whether there's anything to wait for first. */
+export function restartOffer(work: RunningWork | null): {
+  detail: string;
+  canWait: boolean;
+} {
+  const agents = work?.agents.length ?? 0;
+  const queued = work?.queued ?? 0;
+  const lines: string[] = [];
+
+  if (agents)
+    lines.push(
+      agents === 1
+        ? '1 agent is still working. If you restart now, it stops and picks up again after the update.'
+        : `${agents} agents are still working. If you restart now, they stop and pick up again after the update.`,
+    );
+  if (queued)
+    lines.push(`Restarting now loses ${count(queued, 'queued message')}.`);
+
+  return {
+    detail: lines.join(' ') || 'Restart to install the update.',
+    canWait: lines.length > 0,
+  };
+}
 
 /** What a restart that waits for agents is up to: a headline, and what the user can do to move it along. */
 export function restartProgress({
