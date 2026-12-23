@@ -82,11 +82,17 @@ export function PlaceGroup({
     else folded = defaultFolded ? !openedHere : folds.has(key);
   }
 
+  // A project's Threads group has neither the line nor the indent: it isn't a checkout its threads hang from.
+  const guide = cn(GUIDE, groupId && 'place-threads-plain');
   const own = [...threads].sort(pinnedThenRecent);
-  // Folded, the place keeps its pinned threads and the open one in view under its row.
+  // Folded, a checkout keeps the open thread in view under its row; a project's Threads group folds it away too, as
+  // its own row is the only sign of the fold when the project has few threads.
+  const staysOpen = (t: ThreadSummary) => !groupId && t.id === activeThreadId;
+  // Pinned threads stay in view as well, unless they're all the fold would hide: folding must hide something.
+  const pinnedStay = own.some(t => !t.pinned && !staysOpen(t));
   const peeking =
     folded && !forceFolded
-      ? own.filter(t => t.pinned || t.id === activeThreadId)
+      ? own.filter(t => (pinnedStay && t.pinned) || staysOpen(t))
       : [];
 
   const peekIds = new Set(peeking.map(t => t.id));
@@ -222,7 +228,7 @@ export function PlaceGroup({
         draft={peekingDraft}
         threads={peeking}
         activeThreadId={activeThreadId}
-        className={header && GUIDE}
+        className={header && guide}
         onOpenThread={onOpenThread}
       />
       {/* Folding slides the place's contents shut; folded, they are out of reach of the keyboard and screen readers. */}
@@ -234,7 +240,7 @@ export function PlaceGroup({
         )}
       >
         <div
-          className={cn('min-h-0 overflow-hidden', header && GUIDE)}
+          className={cn('min-h-0 overflow-hidden', header && guide)}
           inert={folded}
         >
           {/* A new thread being shaped here, above the threads already started. */}

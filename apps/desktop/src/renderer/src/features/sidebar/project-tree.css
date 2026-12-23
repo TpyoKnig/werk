@@ -43,3 +43,12 @@
   left: 15.5px;
   bottom: 9px;
 }
+
+/* A project's Threads group has no guide, so its rows start at its own row's edge. */
+.project-tree .place-threads-plain {
+  padding-left: 0;
+}
+
+.project-tree .place-threads-plain::after {
+  content: none;
+}
