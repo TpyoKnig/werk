@@ -227,12 +227,20 @@ export class Session {
         (this.opts.modelInputs ?? DEFAULT_MODEL_INPUTS).image,
     });
 
-    if (
-      this.messages.length > 0 &&
+    if (typeof initialContextTokens === 'number') {
+      if (this.messages.length > 0 && initialContextTokens > 0) {
+        this.budget.measure(initialContextTokens, this.messages.length);
+      }
+    } else if (
       initialContextTokens &&
-      initialContextTokens > 0
+      initialContextTokens.tokens > 0 &&
+      initialContextTokens.messages > 0 &&
+      initialContextTokens.messages <= this.messages.length
     ) {
-      this.budget.measure(initialContextTokens, this.messages.length);
+      this.budget.measure(
+        initialContextTokens.tokens,
+        initialContextTokens.messages,
+      );
     }
 
     this.memory = new MemoryScheduler({
@@ -741,6 +749,14 @@ export class Session {
         usage,
         durationMs: result.durationMs,
         ...(withdrawn ? {withdrawn} : {}),
+        ...(this.budget.contextTokens > 0 && this.budget.measuredMessages > 0
+          ? {
+              measuredContext: {
+                tokens: this.budget.contextTokens,
+                messages: this.budget.measuredMessages,
+              },
+            }
+          : {}),
       });
 
       // A full window needs observations to continue from, however small the last measured call was.

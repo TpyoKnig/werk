@@ -28,25 +28,10 @@ const turnStarted = (seq: number, modelId?: string): CoreEvent => ({
     : {}),
 });
 
-const contextEvent = (seq: number, contextTokens: number): CoreEvent => ({
-  type: 'context.updated',
-  sessionId: 't1',
-  seq,
-  contextTokens,
-  breakdown: {
-    system: 1000,
-    rules: 0,
-    tools: 500,
-    skills: 0,
-    mcp: 0,
-    mcpServers: [],
-    conversation: contextTokens - 1500,
-  },
-});
-
 const turnFinished = (
   seq: number,
   status: 'completed' | 'cancelled' | 'failed',
+  measuredContext?: {tokens: number; messages: number},
 ): CoreEvent => ({
   type: 'turn.finished',
   sessionId: 't1',
@@ -54,43 +39,63 @@ const turnFinished = (
   status,
   usage: {inputTokens: 471_571, outputTokens: 1_779},
   durationMs: 1000,
+  ...(measuredContext ? {measuredContext} : {}),
 });
 
-test('lastMeasuredContextTokens returns the latest provider measurement after a completed turn on the same model', () => {
+test('lastMeasuredContextTokens restores {tokens, messages} at the exact measured history position', () => {
   const events: CoreEvent[] = [
     turnStarted(0, 'anthropic/claude-opus-5-6'),
-    contextEvent(1, 20_000),
-    contextEvent(2, 473_350),
-    turnFinished(3, 'completed'),
+    turnFinished(1, 'completed', {tokens: 473_350, messages: 2}),
     {
       type: 'memory.updated',
       sessionId: 't1',
-      seq: 4,
+      seq: 2,
       phase: 'observed',
       reflected: false,
       tokensBefore: 0,
       tokensAfter: 2_292,
-      messages: 132,
+      messages: 2,
     },
   ];
 
-  assert.equal(
+  assert.deepEqual(
     lastMeasuredContextTokens(
       events,
       [{role: 'user'}, {role: 'assistant'}],
       'anthropic/claude-opus-5-6',
     ),
-    473_350,
+    {tokens: 473_350, messages: 2},
+  );
+
+  // When a turn had unmeasured messages after the last provider call (e.g. cancelled partial reply or steer),
+  // restore at the earlier message count so ContextBudget estimates the unmeasured tail.
+  const partialEvents: CoreEvent[] = [
+    turnStarted(0, 'anthropic/claude-opus-5-6'),
+    turnFinished(1, 'cancelled', {tokens: 20_000, messages: 2}),
+  ];
+
+  assert.deepEqual(
+    lastMeasuredContextTokens(
+      partialEvents,
+      [
+        {role: 'user'},
+        {role: 'assistant'},
+        {role: 'user'},
+        {role: 'assistant'},
+      ],
+      'anthropic/claude-opus-5-6',
+    ),
+    {tokens: 20_000, messages: 2},
   );
 });
 
-test('lastMeasuredContextTokens returns undefined when the model changed', () => {
+test('lastMeasuredContextTokens returns undefined on model switch, post-turn resume, or stale/missing position', () => {
   const events: CoreEvent[] = [
     turnStarted(0, 'anthropic/claude-opus-5-6'),
-    contextEvent(1, 473_350),
-    turnFinished(2, 'completed'),
+    turnFinished(1, 'completed', {tokens: 473_350, messages: 2}),
   ];
 
+  // Model switched.
   assert.equal(
     lastMeasuredContextTokens(
       events,
@@ -99,99 +104,47 @@ test('lastMeasuredContextTokens returns undefined when the model changed', () =>
     ),
     undefined,
   );
-});
 
-test('lastMeasuredContextTokens returns undefined after a cancelled partial reply, resume, or interrupted turn', () => {
-  // Turn 1 completed with a measurement, then Turn 2 was cancelled mid-stream with a partial assistant reply.
-  const cancelledPartial: CoreEvent[] = [
-    turnStarted(0, 'anthropic/claude-opus-5-6'),
-    contextEvent(1, 20_000),
-    turnFinished(2, 'completed'),
-    turnStarted(3),
-    turnFinished(4, 'cancelled'),
-  ];
-
+  // Saved position exceeds current history (e.g. history rewound).
   assert.equal(
     lastMeasuredContextTokens(
-      cancelledPartial,
-      [
-        {role: 'user'},
-        {role: 'assistant'},
-        {role: 'user'},
-        {role: 'assistant'},
-      ],
+      events,
+      [{role: 'user'}],
       'anthropic/claude-opus-5-6',
     ),
     undefined,
   );
 
-  // Step 1 was measured, then a tool ran and Step 2's final reply had no usage measurement.
-  const unmeasuredFinalStep: CoreEvent[] = [
-    turnStarted(0, 'anthropic/claude-opus-5-6'),
-    contextEvent(1, 20_000),
-    {
-      type: 'tool.finished',
-      sessionId: 't1',
-      seq: 2,
-      callId: 'c1',
-      ok: true,
-      summary: 'read_file',
-      output: 'large file contents',
-    },
-    turnFinished(3, 'completed'),
-  ];
-
+  // Post-turn resume invalidated the measurement.
   assert.equal(
     lastMeasuredContextTokens(
-      unmeasuredFinalStep,
       [
-        {role: 'user'},
-        {role: 'assistant'},
-        {role: 'tool'},
-        {role: 'assistant'},
+        ...events,
+        {
+          type: 'memory.updated',
+          sessionId: 't1',
+          seq: 2,
+          phase: 'resumed',
+          tokensBefore: 473_350,
+          tokensAfter: 2_292,
+        },
       ],
-      'anthropic/claude-opus-5-6',
-    ),
-    undefined,
-  );
-
-  // Completed turn followed by a resume from observations.
-  const afterResume: CoreEvent[] = [
-    turnStarted(0, 'anthropic/claude-opus-5-6'),
-    contextEvent(1, 473_350),
-    turnFinished(2, 'completed'),
-    {
-      type: 'memory.updated',
-      sessionId: 't1',
-      seq: 3,
-      phase: 'resumed',
-      tokensBefore: 473_350,
-      tokensAfter: 2_292,
-    },
-  ];
-
-  assert.equal(
-    lastMeasuredContextTokens(
-      afterResume,
       [{role: 'user'}, {role: 'assistant'}],
       'anthropic/claude-opus-5-6',
     ),
     undefined,
   );
 
-  // Interrupted mid-turn after tool results were appended (last message is not assistant).
+  // Older turn.finished without measuredContext.
   assert.equal(
     lastMeasuredContextTokens(
-      [turnStarted(0, 'anthropic/claude-opus-5-6'), contextEvent(1, 473_350)],
-      [{role: 'user'}, {role: 'assistant'}, {role: 'tool'}],
+      [
+        turnStarted(0, 'anthropic/claude-opus-5-6'),
+        turnFinished(1, 'completed'),
+      ],
+      [{role: 'user'}, {role: 'assistant'}],
       'anthropic/claude-opus-5-6',
     ),
-    undefined,
-  );
-
-  // Empty history.
-  assert.equal(
-    lastMeasuredContextTokens([contextEvent(1, 473_350)], []),
     undefined,
   );
 });

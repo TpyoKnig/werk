@@ -765,6 +765,13 @@ export const CoreEvent = z.discriminatedUnion('type', [
      * clients drop the turn and give the message back to the user. Only on `cancelled` turns.
      */
     withdrawn: z.boolean().optional(),
+    /** Provider-measured context size and the history length it covers, for restoring the budget on reload. */
+    measuredContext: z
+      .object({
+        tokens: z.number().nonnegative(),
+        messages: z.number().int().nonnegative(),
+      })
+      .optional(),
   }),
   /**
    * A subagent started working on a task for a `spawn_agent` call. Its own transcript is saved apart from the thread's;

@@ -41,6 +41,11 @@ export class ContextBudget {
     return this._contextTokens;
   }
 
+  /** Number of history messages covered by `contextTokens`. */
+  get measuredMessages(): number {
+    return this.measuredAt;
+  }
+
   /**
    * By how many tokens the next request would go over the context window, estimated: the last call's measured size
    * plus what was added since, or when nothing's measured (a new session, or after a resume) the whole request.

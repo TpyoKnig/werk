@@ -10,7 +10,6 @@ import {
   modelView,
   requestPreamble,
   REVIEW_PROFILE,
-  ROLE,
   Session,
   type SessionOptions,
   type ThreadHistoryReader,
@@ -46,18 +45,15 @@ import {rewindThreadData} from './fork';
 import {changedTurnRuntime, lastTurnRuntime, turnRuntime} from './turn-runtime';
 
 /**
- * The provider-measured context size covering `history` when reopening a saved thread, or undefined when the latest
- * turn did not complete with a measurement on `currentModelId` (e.g. a model switch, post-call resume, or cancelled
- * partial reply).
+ * The provider-measured context size and exact history position it covers when reopening a saved thread, or undefined
+ * when the model changed, a resume happened after the last measurement, or no positioned measurement was recorded.
  */
 export function lastMeasuredContextTokens(
   events: readonly CoreEvent[],
   history: readonly {role: string}[],
   currentModelId?: string,
-): number | undefined {
-  if (history.length === 0 || history.at(-1)?.role !== ROLE.assistant) {
-    return undefined;
-  }
+): {tokens: number; messages: number} | undefined {
+  if (history.length === 0) return undefined;
 
   if (
     currentModelId !== undefined &&
@@ -66,36 +62,21 @@ export function lastMeasuredContextTokens(
     return undefined;
   }
 
-  let sawCompletedFinish = false;
-
   for (let i = events.length - 1; i >= 0; i--) {
     const event = events[i]!;
 
+    if (event.type === 'memory.updated' && event.phase === 'resumed') {
+      return undefined;
+    }
+
     if (event.type === 'turn.finished') {
-      if (sawCompletedFinish) return undefined;
-      if (event.status !== 'completed') return undefined;
-      sawCompletedFinish = true;
-      continue;
-    }
+      const m = event.measuredContext;
 
-    if (event.type === 'turn.started') {
+      if (m && m.tokens > 0 && m.messages > 0 && m.messages <= history.length) {
+        return m;
+      }
+
       return undefined;
-    }
-
-    if (
-      event.type === 'tool.started' ||
-      event.type === 'tool.finished' ||
-      (event.type === 'memory.updated' && event.phase === 'resumed')
-    ) {
-      return undefined;
-    }
-
-    if (
-      sawCompletedFinish &&
-      event.type === 'context.updated' &&
-      event.contextTokens > 0
-    ) {
-      return event.contextTokens;
     }
   }
 
