@@ -248,6 +248,30 @@ test('repeated text leaks fail closed instead of executing the payload or retryi
   assert.doesNotMatch(JSON.stringify(session.history), /oops|Qqqfunction/);
 });
 
+test('a bare leaked header with a normal stop retries, then fails closed', async () => {
+  const model = new MockLanguageModelV4({
+    doStream: async () =>
+      textStream('Here is the view.\n\nto=functions.echo {"content":"oops"}'),
+  });
+
+  const {session, events} = makeSession(model);
+  const result = await session.run('go');
+  assert.equal(result.status, 'failed');
+  assert.equal(model.doStreamCalls.length, 3);
+  assert.match(
+    JSON.stringify(model.doStreamCalls[1]?.prompt),
+    /structured tool call/,
+  );
+
+  assert.ok(!events.some(e => e.type === 'tool.started'));
+  const visible = events
+    .flatMap(e => (e.type === 'assistant.delta' ? [e.text] : []))
+    .join('');
+
+  assert.doesNotMatch(visible, /to=functions|oops/);
+  assert.doesNotMatch(JSON.stringify(session.history), /to=functions|oops/);
+});
+
 test('checkpoints rebuild the merged assistant message and tool call after a leak retry', async () => {
   let call = 0;
 

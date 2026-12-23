@@ -47,6 +47,46 @@ test('chunking cannot expose a leaked header, stray token or trailing payload', 
   }
 });
 
+test('chunking catches a bare header, or another channel word, before a payload', () => {
+  const prefix = 'Here is the comparison:\n\n';
+
+  for (const leak of [
+    'to=functions.show_view {"view":"table"}',
+    'to=functions.show_view{}',
+    '  to=functions.show_view \t {}',
+    'to=functions.show_view json {}',
+    'to=functions.show_view:json{}',
+    'to=functions.show_view\tanalysis\t{}',
+    'Qqqfunction to=functions.show_view {}',
+    '𐐀'.repeat(32) +
+      '    to=functions.' +
+      'x'.repeat(64) +
+      '    ' +
+      '𐐀'.repeat(32) +
+      '    {}',
+  ]) {
+    checkChunks(prefix + leak, prefix);
+    checkChunks(leak, '');
+  }
+});
+
+test('bare header near misses stay visible', () => {
+  for (const ordinary of [
+    'to=functions.show_view\n{}',
+    'to=functions.show_view: {}',
+    'to=functions.show_view json  text {}',
+    'to=functions.show_view json-ld {}',
+    'to=functions.show_view     {}',
+    'to=functions.show_view (see {})',
+    'The model printed to=functions.show_view {} here.',
+    '    to=functions.show_view {}',
+    '- to=functions.show_view {}',
+    '`to=functions.show_view {}`',
+    '```json\nto=functions.show_view {"view":"table"}\n```\nDone.',
+  ])
+    checkChunks(ordinary);
+});
+
 test('chunking leaves prose, near misses and code examples untouched', () => {
   const header = 'to=functions.echo commentary';
   const example = '~~~text\n' + header + '\n   ~~~\n';
