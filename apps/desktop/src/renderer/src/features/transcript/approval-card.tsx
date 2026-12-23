@@ -17,8 +17,12 @@ import {
 import {Button} from '@/components/ui/button';
 import {type ArtifactFix, useArtifacts} from '@/features/artifacts/context';
 import {FollowReplyCard, McpLogo} from '@/features/mcp';
+import {focusAfterAnswer} from '@/features/vim/cards';
+import {CARD_TARGET, cardAnswerTarget} from '@/features/vim/nav-targets';
+import {VimKeyHint} from '@/features/vim/vim-key-hint';
 import {focusArrived} from '@/lib/focus';
 import {cn} from '@/lib/utils';
+import {useVimMode} from '@/lib/vim-mode';
 
 import {
   type ApprovalChoice,
@@ -57,6 +61,8 @@ export function ApprovalCard({
   // With several rules, Always allow first lists them to choose from, and saves on the second press.
   const [choosing, setChoosing] = useState(false);
   const alwaysRef = useRef<HTMLButtonElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const vim = useVimMode();
   const only = rules.length === 1 ? rules[0] : undefined;
   const {fix} = useArtifacts();
   const {action} = item;
@@ -75,6 +81,10 @@ export function ApprovalCard({
 
   const answer = (choice: ApprovalChoice) => {
     const reply = approvalReply(choice, {rules, picked, note});
+    const card = cardRef.current;
+
+    // Answered from the keyboard in Vim mode, it goes on to the next card waiting, or the composer, not the page.
+    if (vim && card?.contains(document.activeElement)) focusAfterAnswer(card);
     onAnswer(item.id, reply.approved, reply.note, undefined, reply.remember);
   };
 
@@ -99,6 +109,8 @@ export function ApprovalCard({
 
   return (
     <div
+      ref={cardRef}
+      {...(pending && CARD_TARGET)}
       className={cn(
         'overflow-hidden rounded-[16px] border border-hairline bg-surface-card',
         item.status === 'rejected' && !item.expired && 'opacity-65',
@@ -286,8 +298,14 @@ export function ApprovalCard({
             onChange={e => setNote(e.target.value)}
             onKeyDown={e => e.key === 'Enter' && answer('reject')}
           />
-          <Button variant="ghost" size="sm" onClick={() => answer('reject')}>
+          <Button
+            variant="ghost"
+            size="sm"
+            {...cardAnswerTarget('reject')}
+            onClick={() => answer('reject')}
+          >
             Reject
+            <VimKeyHint command="card.reject" />
           </Button>
           {rules.length > 0 && (
             <Button
@@ -303,13 +321,21 @@ export function ApprovalCard({
                     ? 'Save the ticked rules and allow this'
                     : 'Choose what to stop asking about'
               }
+              {...cardAnswerTarget('always')}
               onClick={always}
             >
               {choosing ? 'Always allow these' : 'Always allow'}
+              <VimKeyHint command="card.always" />
             </Button>
           )}
-          <Button size="sm" onClick={() => answer('allow')} ref={focusArrived}>
+          <Button
+            size="sm"
+            {...cardAnswerTarget('allow')}
+            onClick={() => answer('allow')}
+            ref={focusArrived}
+          >
             Allow
+            <VimKeyHint command="card.allow" />
           </Button>
         </div>
       )}

@@ -8,6 +8,7 @@ import {local} from '@/lib/host';
 import {IS_MAC} from '@/lib/platform';
 import {isShortcutsCaptureActive} from '@/lib/shortcuts-capture';
 
+import {CARD_ARM_MS, pressCardAnswer} from './cards';
 import {
   contextsFor,
   focusKind,
@@ -17,7 +18,15 @@ import {
   type VimMode,
 } from './contexts';
 import {hintsFor} from './hints';
-import {gateKey, type KeyRun, keyToken, NO_RUN, readKey, takeKey} from './keys';
+import {
+  gateKey,
+  type KeyRun,
+  keyToken,
+  matchKeys,
+  NO_RUN,
+  readKey,
+  takeKey,
+} from './keys';
 import {refreshModeSlot} from './mode-slot';
 import {NAV} from './nav-targets';
 import {type Direction, type NavLayout, neighbour} from './panes';
@@ -225,6 +234,17 @@ function typedBeforeCaret(text: string): boolean {
 /** On the root while the navigation is on; the `vim:` variant (styles/theme.css) and styles/base.css look for it. */
 const VIM_ON = 'data-vim-navigation';
 
+/** The commands that answer the card the keyboard is on, and the answer each presses. */
+const CARD_ANSWERS = {
+  'card.allow': 'allow',
+  'card.always': 'always',
+  'card.reject': 'reject',
+} as const satisfies Partial<Record<VimCommand, string>>;
+
+const isCardCommand = (
+  command: VimCommand,
+): command is keyof typeof CARD_ANSWERS => Object.hasOwn(CARD_ANSWERS, command);
+
 const DIRECTIONS: Partial<Record<VimCommand, Direction>> = {
   'pane.left': 'left',
   'pane.down': 'down',
@@ -247,6 +267,8 @@ export function useVimNavigation(enabled: boolean, actions: VimActions): void {
 
     let run: KeyRun = NO_RUN;
     let stayNormalUntil = 0;
+    /** When the keyboard last came onto a waiting card from outside it. */
+    let onCardSince = 0;
     /** Looks taken again later; cleared with the listener, so none lands after it's gone. */
     const timers = new Set<number>();
 
@@ -362,11 +384,17 @@ export function useVimNavigation(enabled: boolean, actions: VimActions): void {
       'scroll.bottom': () => scroll('end', 1),
     };
 
+    /** Presses a card's answer; not for a card that only just took the keyboard, whose key goes on as if it weren't. */
+    const answerCard = (command: keyof typeof CARD_ANSWERS): boolean =>
+      performance.now() - onCardSince >= CARD_ARM_MS &&
+      pressCardAnswer(CARD_ANSWERS[command]);
+
     /** Runs a command; false when there was nothing for it to do, and the key goes on to the page. */
     const runCommand = (
       command: VimCommand,
       from: NavRegion | null,
     ): boolean => {
+      if (isCardCommand(command)) return answerCard(command);
       const direction = DIRECTIONS[command];
       if (!direction) return commands[command]?.() ?? false;
       const panes = layout();
@@ -462,12 +490,38 @@ export function useVimNavigation(enabled: boolean, actions: VimActions): void {
         return;
       }
 
-      if (runCommand(step.command, region)) takeKey(e);
+      if (runCommand(step.command, region)) {
+        takeKey(e);
+
+        return;
+      }
+
+      // A card's key with nothing to press there (no Always allow, a card that just arrived) means what it means
+      // beside the card: `a` and `A` still start a message.
+      if (isCardCommand(step.command) && !step.completes) {
+        const beside = matchKeys(
+          keymap,
+          contexts.filter(context => context !== 'card'),
+          '',
+          token,
+        );
+
+        if (beside.kind === 'run' && runCommand(beside.command, region))
+          takeKey(e);
+      }
     };
 
     const onFocusIn = (e: FocusEvent) => {
       // A run belongs where it was started.
       endRun();
+      const card =
+        e.target instanceof Element ? e.target.closest(NAV.card) : null;
+
+      if (
+        card &&
+        !(e.relatedTarget instanceof Node && card.contains(e.relatedTarget))
+      )
+        onCardSince = performance.now();
 
       if (
         performance.now() < stayNormalUntil &&

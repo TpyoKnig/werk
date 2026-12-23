@@ -225,6 +225,56 @@ test('normal mode has the transcript keys and the keys that work everywhere', ()
   assert.equal(type('Esc', contexts), 'none');
 });
 
+test('a card waiting for an answer has a, A and r first, and the transcript keys after', () => {
+  const card = inside('[data-nav-card]');
+  const contexts = contextsFor(card, 'transcript');
+  assert.deepEqual(contexts, ['card', ...TRANSCRIPT]);
+  assert.equal(type('a', contexts), 'card.allow');
+  assert.equal(type('A', contexts), 'card.always');
+  assert.equal(type('r', contexts), 'card.reject');
+  // The rest of normal mode is as it was: i and o still start a message, j still scrolls.
+  assert.equal(type('i', contexts), 'mode.insert');
+  assert.equal(type('o', contexts), 'mode.insert');
+  assert.equal(type('j', contexts), 'scroll.down');
+  assert.equal(type(':', contexts), 'palette.open');
+
+  // Off the card, a and A start a message and r does nothing.
+  assert.equal(type('a', TRANSCRIPT), 'mode.insert');
+  assert.equal(type('A', TRANSCRIPT), 'mode.insert');
+  assert.equal(type('r', TRANSCRIPT), 'none');
+});
+
+test("a card's keys never answer it while typing in its note, or anywhere in insert mode", () => {
+  // The note field and the rule checkboxes are fields inside the card.
+  const note = {
+    closest: (selector: string) =>
+      /data-nav-card|input/.test(selector) ? {} : null,
+  };
+
+  const contexts = contextsFor(note, 'transcript');
+  assert.deepEqual(contexts, ['anywhere']);
+
+  for (const letter of ['a', 'A', 'r']) {
+    assert.equal(type(letter, contexts), 'none');
+    const step = press(letter, contexts, {typing: true})[0];
+    assert.ok(step && step.kind === 'none' && !step.take, letter);
+    assert.equal(type(letter, COMPOSER), 'none');
+  }
+});
+
+test("a card's keys can be remapped in keymap.json like any other", () => {
+  const {keymap, problems} = applyKeymapOps([
+    {op: 'map', keys: 'y', command: 'card.allow'},
+    {op: 'unmap', keys: 'a', command: 'card.allow'},
+  ]);
+
+  const contexts = contextsFor(inside('[data-nav-card]'), 'transcript');
+  assert.deepEqual(problems, []);
+  assert.equal(type('y', contexts, keymap), 'card.allow');
+  // Unmapped on the card, a is the transcript's again.
+  assert.equal(type('a', contexts, keymap), 'mode.insert');
+});
+
 test('the sidebar has its own j, k, gg, G, l and n', () => {
   const contexts = contextsFor(plain, 'sidebar');
   assert.deepEqual(contexts, SIDEBAR);

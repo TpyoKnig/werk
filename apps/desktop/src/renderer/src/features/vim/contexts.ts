@@ -58,7 +58,8 @@ export function regionOf(target: TargetLike | null): NavRegion | null {
 
 /**
  * The contexts whose bindings apply, the most specific first. Normal mode outside the sidebar and the panel scrolls
- * the transcript; in a terminal, an editor or a dialog nothing applies.
+ * the transcript, and on a card waiting for an answer has that card's keys first; in a terminal, an editor or a
+ * dialog nothing applies.
  */
 export function contextsFor(
   target: TargetLike | null,
@@ -70,6 +71,8 @@ export function contextsFor(
     return region === 'composer' ? ['composer', 'anywhere'] : ['anywhere'];
   if (region === 'sidebar') return ['sidebar', 'normal', 'anywhere'];
   if (region === 'panel') return ['normal', 'anywhere'];
+  if (typeof target?.closest === 'function' && target.closest(NAV.card))
+    return ['card', 'transcript', 'normal', 'anywhere'];
 
   return ['transcript', 'normal', 'anywhere'];
 }

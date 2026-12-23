@@ -6,9 +6,12 @@
 /**
  * Where a binding applies. `anywhere` also holds while typing in a plain field, so a pane can be left without going
  * to normal mode first; `composer` is insert mode in the composer; the rest are normal mode, by where the keyboard is.
+ * `card` is a card waiting for an answer (an approval) with the keyboard on it, but not in its note field: its keys
+ * come before the transcript's and normal mode's, so `a` there allows rather than starting a message.
  */
 export type VimContext =
   | 'anywhere'
+  | 'card'
   | 'composer'
   | 'normal'
   | 'sidebar'
@@ -86,6 +89,9 @@ export const DEFAULT_KEYMAP = {
   'scroll.pageUp': {keys: ['C-b'], when: 'transcript', label: 'A page up'},
   'scroll.top': {keys: ['g g'], when: 'transcript', label: 'Top'},
   'scroll.bottom': {keys: ['G'], when: 'transcript', label: 'Bottom'},
+  'card.allow': {keys: ['a'], when: 'card', label: 'Allow'},
+  'card.always': {keys: ['A'], when: 'card', label: 'Always allow'},
+  'card.reject': {keys: ['r'], when: 'card', label: 'Reject'},
 } as const satisfies Record<string, VimBinding>;
 
 export type VimCommand = keyof typeof DEFAULT_KEYMAP;

@@ -14,6 +14,16 @@ export const panelTarget = (dock: 'bottom' | 'right') =>
 /** A row of the sidebar that `j` and `k` move between. */
 export const ROW_TARGET = {'data-nav-row': true} as const;
 
+/** A card waiting for an answer, whose keys (`a`, `A`, `r`) answer it while the keyboard is on it. */
+export const CARD_TARGET = {'data-nav-card': true} as const;
+
+/** The answers a waiting card's keys press: Allow, Always allow and Reject on an approval. */
+export type CardAnswer = 'allow' | 'always' | 'reject';
+
+/** One of a waiting card's answers, the button the key for it presses. */
+export const cardAnswerTarget = (answer: CardAnswer) =>
+  ({'data-card-answer': answer}) as const;
+
 /**
  * The selectors for those, and for the marks other features already put on the page for their own reasons: the
  * sidebar's chrome (themes), a thread's row (archiving), a pane's content and the composer (focus).
@@ -24,6 +34,8 @@ export const NAV = {
   panel: '[data-nav-region="panel"]',
   composer: '[data-composer-input]',
   row: '[data-nav-row]',
+  card: '[data-nav-card]',
+  cardAnswer: (answer: CardAnswer) => `[data-card-answer="${answer}"]`,
   /** A thread's row in the sidebar, among the rows of other kinds (a branch, a bot). */
   threadRow: '[data-archive-row] [data-nav-row]',
   /** Inside a thread's row, so a row in it is a thread's. */
