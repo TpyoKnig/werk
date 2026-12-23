@@ -44,9 +44,9 @@
   bottom: 9px;
 }
 
-/* A project's Threads group has no guide, so its rows start at its own row's edge. */
+/* A project's Threads group has no guide; its rows' highlight starts under the group's icon. */
 .project-tree .place-threads-plain {
-  padding-left: 0;
+  padding-left: 10px;
 }
 
 .project-tree .place-threads-plain::after {
