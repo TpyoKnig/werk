@@ -3332,11 +3332,21 @@ export function App() {
         onRestored={clearRestored}
         onComposingChange={openBotOf ? undefined : setThreadComposing}
         attachments={attachments}
-        onSend={(text, files) => void send(withComments(text), files)}
+        onSend={(text, files, typed) =>
+          void send(withComments(text), files, undefined, undefined, typed)
+        }
         // A blank thread has no turn to wait for, so only a real one queues.
         onQueue={
           session.threadId
-            ? (text, files) => void queue(withComments(text), files)
+            ? (text, files, typed) =>
+                void queue(
+                  withComments(text),
+                  files,
+                  undefined,
+                  undefined,
+                  undefined,
+                  typed,
+                )
             : undefined
         }
         onBtw={session.threadId ? askBtw : undefined}

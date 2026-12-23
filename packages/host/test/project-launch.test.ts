@@ -73,9 +73,11 @@ async function setup(t: TestContext) {
     broadcastWorkspace() {},
     threads: {discard() {}},
     gitQueue: {holds: () => false},
-    async startTurn(id: string) {
+    async startTurn(id: string, message: object) {
       if (store.thread(id)?.issue?.id === 'ENG-2')
         throw new Error('Model offline');
+      // A ticket's text is not the user's: its turn carries no mark that would let it save to project memory.
+      assert.equal('typed' in message, false);
       turns.push(id);
     },
   } as unknown as AppContext;

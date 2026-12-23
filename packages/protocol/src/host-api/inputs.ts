@@ -167,6 +167,11 @@ export const MessageInput = z
     intent: MessageIntent.optional(),
     /** When starting a blank thread in the main checkout, make a new worktree from the default branch and start there. */
     freshWorktree: z.boolean().optional(),
+    /**
+     * True only from the composer, for text the user wrote there themselves: never for a prompt the app or anything
+     * else generated. It lets the turn act on the user's word (save to project memory without a card).
+     */
+    typed: z.literal(true).optional(),
   })
   .refine(
     m => m.text.trim() || m.attachments.length,
@@ -215,6 +220,11 @@ export const QueueMessageInput = z
     mode: MessageWhileRunning.optional(),
     /** Target thread to queue into; defaults to the active thread. */
     threadId: Id.optional(),
+    /**
+     * True only from the composer, for text the user wrote there themselves: never for a prompt the app or anything
+     * else generated. It lets the turn act on the user's word (save to project memory without a card).
+     */
+    typed: z.literal(true).optional(),
   })
   .refine(
     m => m.text.trim() || m.attachments.length,

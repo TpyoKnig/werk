@@ -461,7 +461,14 @@ export function threadHandlers(
       store.updateThread(id, patch);
       ctx.broadcastWorkspace();
 
-      const message = {text: trimmed, attachments, edited: true as const};
+      // Only the user edits a message of theirs, so the text is their own.
+      const message = {
+        text: trimmed,
+        attachments,
+        edited: true as const,
+        typed: true as const,
+      };
+
       if (ctx.gitQueue.holds(id)) ctx.queue.add(id, message);
       else await ctx.startTurn(id, message);
 
@@ -584,7 +591,7 @@ export function threadHandlers(
       run(session.handle(msg));
     },
 
-    async sendMessage({text, attachments, intent, freshWorktree}) {
+    async sendMessage({text, attachments, intent, freshWorktree, typed}) {
       // Read before waiting on images or worktree creation, so the message goes where the user sent it even if they switch meanwhile.
       let threadId = store.activeThreadId;
       // The guess at this message is used up (or wasn't it); one still coming back is stale.
@@ -700,7 +707,13 @@ export function threadHandlers(
       }
 
       // A git change waiting to run in the thread's place goes first; the message waits for it.
-      const message = {text, attachments: saved, ...(intent ? {intent} : {})};
+      const message = {
+        text,
+        attachments: saved,
+        ...(intent ? {intent} : {}),
+        ...userTyped(typed, intent),
+      };
+
       if (ctx.gitQueue.holds(threadId)) ctx.queue.add(threadId, message);
       else await ctx.startTurn(threadId, message);
 
@@ -723,6 +736,7 @@ export function threadHandlers(
       intent,
       mode: requestedMode,
       threadId: targetThreadId,
+      typed,
     }) {
       const threadId = targetThreadId ?? store.activeThreadId;
       // Only a thread with a turn running has anything to wait for, so a blank one never queues.
@@ -740,6 +754,7 @@ export function threadHandlers(
         text,
         attachments: saved,
         ...(intent ? {intent} : {}),
+        ...userTyped(typed, intent),
       });
 
       // What a message sent mid-turn does is the user's choice; plain queueing is the add above. A bot's conversation is
@@ -880,7 +895,7 @@ export function threadHandlers(
       run(session.handle(msg));
     },
 
-    async messageThread(threadId, {text, attachments, intent}) {
+    async messageThread(threadId, {text, attachments, intent, typed}) {
       const prepared = await prepareAttachments(attachments);
       if (!store.thread(threadId)) throw new Error('Thread not found.');
       if (ctx.threads.running(threadId))
@@ -889,6 +904,7 @@ export function threadHandlers(
         text,
         attachments: saveAttachments(threadId, prepared),
         ...(intent ? {intent} : {}),
+        ...userTyped(typed, intent),
       };
 
       await claim(threadId);
@@ -1218,6 +1234,14 @@ export function threadHandlers(
       return attachmentText(store.attachmentsDir(threadId), id);
     },
   };
+
+  /**
+   * The mark of a message the user wrote in the composer, which only the composer sets. One sent for an intent (a
+   * commit, a resume) is the app's own prompt whatever the client says.
+   */
+  function userTyped(typed: true | undefined, intent: unknown): {typed?: true} {
+    return typed && !intent ? {typed: true} : {};
+  }
 
   /**
    * A title and a branch name for a new thread and its worktree, written by the small model in one call.

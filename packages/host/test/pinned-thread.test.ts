@@ -160,7 +160,7 @@ test('a thread saved as a project coordinator by an earlier build loads as a nor
   assert.equal(reopened.thread(old.id)?.archivedAt, 1);
 });
 
-test('only a message the user typed in the app makes a typed turn', () => {
+test('only a message the user wrote in the composer makes a typed turn', () => {
   const threads: Record<string, object> = {
     t: {id: 't', projectId: 'p'},
     bot: {id: 'bot', projectId: 'p', fromBot: true},
@@ -184,19 +184,104 @@ test('only a message the user typed in the app makes a typed turn', () => {
   });
 
   assert.equal(typedTurn(ctx, 't'), undefined);
-  events = [started(), {type: 'turn.finished'}, started()];
+  events = [
+    started({typed: true}),
+    {type: 'turn.finished'},
+    started({typed: true}),
+  ];
+
   assert.equal(typedTurn(ctx, 't'), 2);
   assert.equal(typedTurn(ctx, 'bot'), undefined);
 
   for (const extra of [
-    // Another thread's queued message, a schedule.
-    {intent: {kind: 'thread', threadId: 'child', title: 'Child'}},
+    // No mark: a thread an agent started with werk_threads, a Linear ticket or task launch, a button of the app, a
+    // turn saved by an earlier build. Their text reads like the user's, and is not.
+    {},
+    // Another thread's queued message, a bot's task, a schedule.
+    {intent: {kind: 'thread', threadId: 'other', title: 'Other'}},
+    {intent: {kind: 'task', fromId: 'b', fromName: 'Bot'}},
     {intent: {kind: 'routine'}},
-    // Typed, but in an outside channel.
-    {external: {channel: 'slack'}},
-    {text: '  '},
+    // Marked, but sent for an intent or in an outside channel: never the composer's.
+    {typed: true, intent: {kind: 'resume'}},
+    {typed: true, external: {channel: 'slack'}},
+    {typed: true, text: '  '},
   ]) {
     events = [started(extra)];
     assert.equal(typedTurn(ctx, 't'), undefined, JSON.stringify(extra));
   }
+});
+
+test('the typed mark reaches the turn only from the composer, also through the queue', async t => {
+  const {handlers, context: ctx, id} = await projectsHost();
+  const {store} = ctx;
+  const sent: {text: string; typed?: true}[] = [];
+  t.mock.method(ctx, 'runtime', () => ({}));
+  t.mock.method(
+    ctx,
+    'startTurn',
+    async (_: string, m: {text: string; typed?: true}) => {
+      sent.push({text: m.text, ...(m.typed && {typed: m.typed})});
+    },
+  );
+
+  const thread = store.createThread(id, 'Notes');
+  handlers.openThread(thread.id);
+  // The composer says so; a button of the app sending its own prompt through the same call does not.
+  await handlers.sendMessage({
+    text: 'We ship on Fridays',
+    attachments: [],
+    typed: true,
+  });
+
+  await handlers.sendMessage({text: 'Commit the changes', attachments: []});
+  // A prompt sent for an intent is the app's, whatever the client says.
+  await handlers.sendMessage({
+    text: 'Commit',
+    attachments: [],
+    intent: {kind: 'commit', paths: ['a.ts']},
+    typed: true,
+  });
+
+  await handlers.messageThread(thread.id, {
+    text: 'And on Mondays',
+    attachments: [],
+    typed: true,
+  });
+
+  assert.deepEqual(sent, [
+    {text: 'We ship on Fridays', typed: true},
+    {text: 'Commit the changes'},
+    {text: 'Commit'},
+    {text: 'And on Mondays', typed: true},
+  ]);
+
+  // Queued while a turn runs, the user's own message keeps the mark until it goes out; another's has none.
+  t.mock.method(ctx.threads, 'running', () => true);
+  await handlers.queueMessage({
+    text: 'Also the docs',
+    attachments: [],
+    typed: true,
+    mode: 'queue',
+  });
+
+  await handlers.queueMessage({
+    text: 'Fix the lint errors',
+    attachments: [],
+    mode: 'queue',
+  });
+
+  ctx.queue.add(thread.id, {
+    text: 'From another thread',
+    attachments: [],
+    intent: {kind: 'thread', threadId: 'other', title: 'Other'},
+  });
+
+  assert.deepEqual(
+    ctx.queue.list(thread.id).map(m => [m.text, m.typed]),
+    [
+      ['Also the docs', true],
+      ['Fix the lint errors', undefined],
+      ['From another thread', undefined],
+    ],
+  );
 });

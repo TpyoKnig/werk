@@ -74,9 +74,10 @@ const UNATTENDED: ToolProvider = {
 };
 
 /**
- * The number of the thread's turn in progress when a message the user typed in the app started it, for what the memory
- * tool may save without asking. Not a turn another thread, a bot, a schedule or an outside channel started, and none
- * in a bot's conversation or a thread doing a bot's work, where nobody may be watching.
+ * The number of the thread's turn in progress when a message the user wrote in the composer started it, for what the
+ * memory tool may save without asking. Only a turn marked `typed` counts, which the composer alone sets: not one an
+ * agent, a ticket or task launch, a bot, a schedule, a button of the app or an outside channel started, none saved
+ * before the mark was recorded, and none in a bot's conversation or a thread doing a bot's work.
  */
 export function typedTurn(
   ctx: Pick<AppContext, 'store' | 'threads' | 'bots'>,
@@ -89,7 +90,10 @@ export function typedTurn(
 
   const started = turns.at(-1);
 
-  return started && !started.intent && !started.external && started.text.trim()
+  return started?.typed &&
+    !started.intent &&
+    !started.external &&
+    started.text.trim()
     ? turns.length
     : undefined;
 }

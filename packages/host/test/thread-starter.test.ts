@@ -169,6 +169,8 @@ async function setup(
   const events = new Map<string, CoreEvent[]>();
   /** Who each started thread's first message says it is from. */
   const intents = new Map<string, unknown>();
+  /** The started threads whose first message was marked as written by the user in the composer. */
+  const typed = new Set<string>();
 
   const ctx = {
     store,
@@ -217,10 +219,14 @@ async function setup(
     },
     broadcastWorkspace: () => {},
     threadRoutines,
-    startTurn: (threadId: string, m: {text: string; intent?: unknown}) => {
+    startTurn: (
+      threadId: string,
+      m: {text: string; intent?: unknown; typed?: true},
+    ) => {
       if (opts.failStart) throw new Error('No key for that model.');
       started.push({threadId, text: m.text});
       intents.set(threadId, m.intent);
+      if (m.typed) typed.add(threadId);
     },
     threads: {
       status: () => 'idle',
@@ -241,6 +247,7 @@ async function setup(
     queued,
     events,
     intents,
+    typed,
     scout,
     threadRoutines,
     host: threadStarterHost(ctx, parent.id),
@@ -271,7 +278,7 @@ test('a new thread runs where this one does by default, and can go to any projec
 });
 
 test('starting a thread makes it with the planned id, links it to its parent and sends the prompt', async () => {
-  const {host, store, parent, started, intents} = await setup();
+  const {host, store, parent, started, intents, typed} = await setup();
   const plan = await host.plan({
     title: 'Write notes',
     prompt: 'Draft the notes.',
@@ -290,6 +297,8 @@ test('starting a thread makes it with the planned id, links it to its parent and
 
   // Sent as the user's own first message would be: no thread is named as its sender.
   assert.equal(intents.get(plan.threadId), undefined);
+  // Nor as text the user typed: the agent wrote this prompt, so it may not save to project memory on its word.
+  assert.equal(typed.has(plan.threadId), false);
   assert.match(text, /Started the thread "Write notes"/);
   assert.match(text, /doesn't report back; check on it/);
   await assert.rejects(

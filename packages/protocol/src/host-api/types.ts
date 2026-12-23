@@ -1184,6 +1184,8 @@ export interface QueuedMessage {
   attachments: Attachment[];
   intent?: MessageIntent;
   external?: ExternalOrigin;
+  /** The user wrote it themselves in the composer (see `turn.started`). */
+  typed?: true;
   /** Handed to the running turn to steer it; it leaves the queue once the agent takes it in. */
   steering: boolean;
   /** The running turn is being stopped to send it; it leaves the queue when it goes out. */

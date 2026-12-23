@@ -1292,7 +1292,15 @@ export class AppContext {
   /** Starts a turn in the thread with a message whose attachments are already saved with it. */
   async startTurn(
     threadId: string,
-    {text, attachments, intent, external, edited, firstTurn}: OutgoingMessage,
+    {
+      text,
+      attachments,
+      intent,
+      external,
+      edited,
+      typed,
+      firstTurn,
+    }: OutgoingMessage,
     canStart?: () => boolean,
   ): Promise<void> {
     if (this.startingTurns.has(threadId) || this.threads.running(threadId)) {
@@ -1393,6 +1401,7 @@ export class AppContext {
               ...(intent ? {intent} : {}),
               ...(external ? {external} : {}),
               ...(edited ? {edited: true} : {}),
+              ...(typed ? {typed: true} : {}),
             },
             firstTurn,
           ),
