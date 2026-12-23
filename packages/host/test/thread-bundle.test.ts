@@ -157,6 +157,7 @@ test("an export records its repository's remote, so an import can find the same 
     commit: 'abc1234',
     remote: 'github.com/acme/shop',
   }));
+
   const {readThreadBundle, importPreview} =
     await import('../src/thread-bundle/import.ts');
 
@@ -194,6 +195,7 @@ test("an export records only its first folder's remote, the repository their $pr
     commit: 'abc1234',
     remote: `github.com/acme/${path.basename(dir)}`,
   }));
+
   const {readThreadBundle} = await import('../src/thread-bundle/import.ts');
 
   assert.deepEqual(readThreadBundle(bytes).manifest.repos, [
@@ -214,6 +216,7 @@ test('the review before saving shows the remote the file records, and none when 
     commit: 'abc1234',
     remote: 'github.com/acme/shop',
   }));
+
   const {readThreadBundle} = await import('../src/thread-bundle/import.ts');
 
   assert.equal(summary.remote, 'github.com/acme/shop');
@@ -222,7 +225,7 @@ test('the review before saving shows the remote the file records, and none when 
     summary.remote,
   );
 
-  assert.ok(!('remote' in (await exportIt(sam)).summary));
+  assert.equal((await exportIt(sam)).summary.remote, undefined);
 });
 
 test("an export reads the remote from the folder's origin, and only a server's, without credentials", async () => {

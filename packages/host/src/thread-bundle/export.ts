@@ -243,7 +243,7 @@ export async function buildThreadExport(
       personal: scrub.personal,
       missing,
       running,
-      ...(repos[0]?.remote && {remote: repos[0].remote}),
+      remote: repos[0]?.remote,
     },
   };
 
