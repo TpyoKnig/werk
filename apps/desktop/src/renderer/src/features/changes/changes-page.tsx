@@ -3,6 +3,7 @@ import type {PostPrReviewInput} from '@n8n-werk/protocol/host-api/inputs';
 import type {ReviewAsk} from '@n8n-werk/protocol/host-api/review';
 import type {
   BranchPr,
+  GitHubReviewDraft,
   PostPrReviewResult,
   PrReviewEvent,
 } from '@n8n-werk/protocol/host-api/types';
@@ -79,6 +80,7 @@ import {
   askToComment,
   commentGithubIssue,
   githubBlocked,
+  githubDraftNotice,
   lineLabel,
   type ReviewComment,
   unrecordedAsks,
@@ -1364,6 +1366,62 @@ function CommitMenu({
   );
 }
 
+/**
+ * The user's own unsubmitted review on GitHub, which keeps this one from posting, and what they can do about it: post
+ * both together (only when it's on the reviewed commit), discard it and post, or finish it on GitHub.
+ */
+function GithubDraftChoices({
+  draft,
+  reviewedHead,
+  disabled,
+  onPick,
+}: {
+  draft: GitHubReviewDraft;
+  reviewedHead: string | null | undefined;
+  disabled: boolean;
+  onPick: (choice: 'merge' | 'discard') => void;
+}): ReactNode {
+  const {notice, detail, canMerge} = githubDraftNotice(draft, reviewedHead);
+
+  return (
+    <div
+      role="status"
+      className="space-y-2 rounded-(--radius-control) border border-warning-ink/25 bg-warning-soft px-2.5 py-2 text-[12px] leading-snug text-warning-ink"
+    >
+      <div className="flex items-start gap-2">
+        <AlertTriangleIcon size={14} className="mt-0.5 shrink-0" />
+        <span>
+          <span className="font-medium">{notice}</span> {detail}
+        </span>
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5 pl-[22px]">
+        {canMerge && (
+          <Button size="xs" disabled={disabled} onClick={() => onPick('merge')}>
+            Post together
+          </Button>
+        )}
+        <Button
+          size="xs"
+          variant="outline"
+          disabled={disabled}
+          onClick={() => onPick('discard')}
+        >
+          Discard the GitHub draft and post
+        </Button>
+        <a
+          href={draft.url}
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex items-center gap-1 px-1 underline-offset-2 hover:underline"
+        >
+          Finish it on GitHub
+          <ExternalLinkIcon size={11} />
+        </a>
+      </div>
+    </div>
+  );
+}
+
 export interface ReviewMenuProps {
   review: ReviewApi;
   running: boolean;
@@ -1439,6 +1497,20 @@ export function ReviewMenu({
   const setPostError = (message: string | null) =>
     setPostErr(message ? {message, for: pickedFor} : null);
 
+  // The user's own unsubmitted review on GitHub, found when posting; it holds the post until they pick what to do.
+  const [draftFound, setDraftFound] = useState<{
+    draft: GitHubReviewDraft;
+    for: string | null;
+  } | null>(null);
+
+  const draft =
+    draftFound && draftFound.for === pickedFor ? draftFound.draft : null;
+
+  const clearPostState = () => {
+    setPostError(null);
+    setDraftFound(null);
+  };
+
   const updateSummary = (text: string) => {
     setSummary(text);
     setReviewSummary(threadId, text);
@@ -1460,39 +1532,63 @@ export function ReviewMenu({
 
   const canSubmit = dest === 'github' ? canPostGithub : canSendAgent;
 
+  /** Posts to the PR; `withDraft` is what to do with the user's draft review there, once they've picked. */
+  const postGithub = (withDraft?: 'merge' | 'discard') => {
+    if (!canPostGithub || !pr || !reviewedHead || !onPostPrReview) return;
+    setPosting(true);
+    setPostError(null);
+    const posted = comments.map(c => c.id);
+    const forDraft = withDraft && draft;
+    const together = forDraft && withDraft === 'merge';
+    void onPostPrReview({
+      prNumber: pr.number,
+      headSha: reviewedHead,
+      event,
+      body: summary.trim(),
+      comments: comments.map(c => ({
+        path: c.path,
+        side: c.side === 'old' ? 'LEFT' : 'RIGHT',
+        line: c.endLine,
+        ...(c.startLine < c.endLine ? {startLine: c.startLine} : {}),
+        body: c.text,
+      })),
+      ...(forDraft && {pendingReview: {id: forDraft.id, action: withDraft}}),
+    })
+      .then(res => {
+        if (res.draft) {
+          // Nothing went out: the user picks what becomes of their draft first.
+          setDraftFound({draft: res.draft, for: pickedFor});
+
+          return;
+        }
+
+        setDraftFound(null);
+        // Only the comments that went out: others written while it posted stay.
+        review.removeComments(posted);
+        updateSummary('');
+        setEvent('COMMENT');
+        setOpen(false);
+        let told = res.url
+          ? `Posted review to PR #${pr.number}`
+          : `Submitted review on PR #${pr.number}`;
+
+        if (together) {
+          told = `Posted review with your draft to PR #${pr.number}`;
+        }
+
+        notify(told);
+      })
+      .catch(err => {
+        // Posting again looks for a draft afresh, so one discarded or finished meanwhile isn't offered.
+        setDraftFound(null);
+        setPostError(ipcErrorMessage(err));
+      })
+      .finally(() => setPosting(false));
+  };
+
   const submit = () => {
     if (dest === 'github') {
-      if (!canPostGithub || !pr || !reviewedHead || !onPostPrReview) return;
-      setPosting(true);
-      setPostError(null);
-      const posted = comments.map(c => c.id);
-      void onPostPrReview({
-        prNumber: pr.number,
-        headSha: reviewedHead,
-        event,
-        body: summary.trim(),
-        comments: comments.map(c => ({
-          path: c.path,
-          side: c.side === 'old' ? 'LEFT' : 'RIGHT',
-          line: c.endLine,
-          ...(c.startLine < c.endLine ? {startLine: c.startLine} : {}),
-          body: c.text,
-        })),
-      })
-        .then(res => {
-          // Only the comments that went out: others written while it posted stay.
-          review.removeComments(posted);
-          updateSummary('');
-          setEvent('COMMENT');
-          setOpen(false);
-          notify(
-            res.url
-              ? `Posted review to PR #${pr.number}`
-              : `Submitted review on PR #${pr.number}`,
-          );
-        })
-        .catch(err => setPostError(ipcErrorMessage(err)))
-        .finally(() => setPosting(false));
+      postGithub();
 
       return;
     }
@@ -1529,7 +1625,7 @@ export function ReviewMenu({
         aria-expanded={open}
         onClick={() => {
           setSummary(getReviewSummary(threadId));
-          if (!open) setPostError(null);
+          if (!open) clearPostState();
           setOpen(!open);
         }}
       >
@@ -1579,7 +1675,7 @@ export function ReviewMenu({
                     aria-selected={dest === 'github'}
                     onClick={() => {
                       setSavedDest('github');
-                      setPostError(null);
+                      clearPostState();
                     }}
                     className={cn(
                       'flex cursor-pointer items-center justify-center gap-1.5 rounded-[calc(var(--radius-control)-2px)] px-2 py-1 transition-colors',
@@ -1597,7 +1693,7 @@ export function ReviewMenu({
                     aria-selected={dest === 'agent'}
                     onClick={() => {
                       setSavedDest('agent');
-                      setPostError(null);
+                      clearPostState();
                     }}
                     className={cn(
                       'flex cursor-pointer items-center justify-center gap-1.5 rounded-[calc(var(--radius-control)-2px)] px-2 py-1 transition-colors',
@@ -1733,6 +1829,14 @@ export function ReviewMenu({
                   <AlertTriangleIcon size={14} className="mt-0.5 shrink-0" />
                   <span>{blocked}</span>
                 </div>
+              )}
+              {dest === 'github' && draft && (
+                <GithubDraftChoices
+                  draft={draft}
+                  reviewedHead={reviewedHead}
+                  disabled={!canPostGithub}
+                  onPick={postGithub}
+                />
               )}
               {postError && <div className={ERROR_BANNER}>{postError}</div>}
               <div className="rounded-(--radius-control) border border-hairline bg-surface transition-shadow focus-within:ring-1 focus-within:ring-hairline">

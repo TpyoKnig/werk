@@ -1,5 +1,9 @@
 import type {ReviewAsk} from '@n8n-werk/protocol/host-api/review';
-import type {ChangeStage, DiffScope} from '@n8n-werk/protocol/host-api/types';
+import type {
+  ChangeStage,
+  DiffScope,
+  GitHubReviewDraft,
+} from '@n8n-werk/protocol/host-api/types';
 
 import {formatReviewMessage} from '../../lib/review-message';
 
@@ -164,6 +168,29 @@ export function commentGithubIssue(
   }
 
   return null;
+}
+
+/**
+ * What the Review changes menu says about the user's draft review on GitHub, which keeps this review from posting, and
+ * whether this review's comments can join it: only when it was started on the reviewed commit.
+ */
+export function githubDraftNotice(
+  draft: GitHubReviewDraft,
+  reviewedHead: string | null | undefined,
+): {notice: string; detail: string; canMerge: boolean} {
+  let held = 'no comments';
+  if (draft.comments === 1) held = '1 comment';
+  else if (draft.comments > 1) held = `${draft.comments} comments`;
+
+  const canMerge = Boolean(reviewedHead) && draft.commit === reviewedHead;
+
+  return {
+    notice: `You have a draft review on GitHub with ${held}.`,
+    detail: canMerge
+      ? "GitHub won't take another review from you until it's submitted or discarded."
+      : "It was started on an earlier commit, so these comments can't be added to it.",
+    canMerge,
+  };
 }
 
 /** Why the review can't be posted to the PR from here, or null when it can. */
