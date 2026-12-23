@@ -42,15 +42,14 @@ ask() {
 # Ubuntu 24.04+ blocks unprivileged user namespaces, which the Chromium sandbox needs, for
 # binaries without an AppArmor profile that allows them. Offer a per-app profile instead of
 # turning the protection off system-wide. Set N8N_WERK_APPARMOR=yes or no to skip the prompt.
-APPARMOR_PROFILE=/etc/apparmor.d/n8n-werk
 apparmor_profile() {
   cat <<EOF
 abi <abi/4.0>,
 include <tunables/global>
 
-profile n8n-werk "$PROFILE_PATH" flags=(unconfined) {
+profile $PROFILE_NAME "$PROFILE_PATH" flags=(unconfined) {
   userns,
-  include if exists <local/n8n-werk>
+  include if exists <local/$PROFILE_NAME>
 }
 EOF
 }
@@ -60,6 +59,9 @@ setup_apparmor() {
   command -v apparmor_parser >/dev/null 2>&1 || return 0
   # AppArmor matches the resolved path, so follow symlinks such as a linked home directory.
   PROFILE_PATH=$(readlink -f "$TARGET")
+  # Name the profile after its path, so installs by other users or in other folders keep theirs.
+  PROFILE_NAME="n8n-werk-$(printf '%s' "$PROFILE_PATH" | cksum | cut -d' ' -f1)"
+  APPARMOR_PROFILE="/etc/apparmor.d/$PROFILE_NAME"
   if [ -f "$APPARMOR_PROFILE" ] && [ "$(cat "$APPARMOR_PROFILE")" = "$(apparmor_profile)" ]; then
     return 0
   fi
@@ -86,7 +88,7 @@ setup_apparmor() {
 
   if apparmor_profile | sudo tee "$APPARMOR_PROFILE" >/dev/null &&
     sudo apparmor_parser -r "$APPARMOR_PROFILE"; then
-    printf 'Installed the AppArmor profile for n8n Werk.\n'
+    printf 'Installed the AppArmor profile %s for n8n Werk.\n' "$APPARMOR_PROFILE"
   else
     printf 'Could not install the AppArmor profile. See %s\n' "$APPARMOR_DOCS" >&2
   fi

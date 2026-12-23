@@ -74,25 +74,16 @@ n8n Werk keeps itself up to date from then on.
 
 #### Ubuntu 24.04 and later
 
-Ubuntu restricts unprivileged user namespaces, which the Chromium sandbox needs, to apps with an AppArmor profile that allows them. Without one, n8n Werk exits at launch. The installer detects this and offers to add a profile for n8n Werk only (with `sudo`), so the protection stays on for everything else. The profile follows the install path, so it keeps working across updates.
+Use the install command above. It asks for `sudo` to add an AppArmor profile that lets n8n Werk start.
 
-If you run the AppImage directly, add the profile yourself. Set `APP` to the AppImage's absolute path:
+If you run the AppImage directly instead, add the profile yourself from the folder that holds it:
 
 ```sh
-APP="$HOME/Applications/n8n-Werk-linux-x86_64.AppImage"
-sudo tee /etc/apparmor.d/n8n-werk >/dev/null <<EOF
-abi <abi/4.0>,
-include <tunables/global>
-
-profile n8n-werk "$APP" flags=(unconfined) {
-  userns,
-  include if exists <local/n8n-werk>
-}
-EOF
+APP=$(readlink -f n8n-Werk-linux-x86_64.AppImage)
+printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile n8n-werk "%s" flags=(unconfined) {\n  userns,\n}\n' "$APP" \
+  | sudo tee /etc/apparmor.d/n8n-werk >/dev/null
 sudo apparmor_parser -r /etc/apparmor.d/n8n-werk
 ```
-
-The AppImage path is writable by your user, so this is weaker than Ubuntu's profiles for apps installed by root. To remove it, run `sudo apparmor_parser -R /etc/apparmor.d/n8n-werk && sudo rm /etc/apparmor.d/n8n-werk`.
 
 ## Getting started
 
