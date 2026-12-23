@@ -165,8 +165,14 @@ export function ProjectThreads({
   const cloudHome = homePlacement(workspace) === 'cloud';
   const [localStatus, reloadLocal] = cloudHome ? NO_STATUS : home;
 
+  // A PR review's own worktree isn't the user's: it has no PR row of its own to look up.
+  const trackedWorktreeIds = useMemo(
+    () => project.worktrees.filter(w => !w.reviewManaged).map(w => w.id),
+    [project.worktrees],
+  );
+
   const hasLocalWorktrees = project.worktrees.some(
-    w => (w.placement ?? 'local') === 'local',
+    w => !w.reviewManaged && (w.placement ?? 'local') === 'local',
   );
 
   const localPrs = useWorktreePrs(
@@ -174,7 +180,7 @@ export function ProjectThreads({
     !cloudHome && localStatus?.git === true && hasLocalWorktrees,
     signature,
     'local',
-    project.worktrees.map(w => w.id),
+    trackedWorktreeIds,
   );
 
   const hasCloudWorktrees = project.worktrees.some(
@@ -205,7 +211,7 @@ export function ProjectThreads({
     viewingCloud && project.cloud?.state === 'ready' && hasCloudWorktrees,
     signature,
     'cloud',
-    project.worktrees.map(w => w.id),
+    trackedWorktreeIds,
   );
 
   // The Linear issues the threads link to, read on the machines whose places show, like their pull requests.
@@ -259,7 +265,7 @@ export function ProjectThreads({
   const [outside, setOutside] = useState<OutsideWorktree[]>([]);
   const [managing, setManaging] = useState<'outside' | 'in-loop' | null>(null);
   const outsideOn = !cloudHome && localStatus?.git === true;
-  const tracked = project.worktrees.length;
+  const tracked = project.worktrees.filter(w => !w.reviewManaged).length;
 
   useEffect(() => {
     if (!outsideOn) return;
@@ -331,7 +337,9 @@ export function ProjectThreads({
 
   const canManage =
     canWorktree ||
-    project.worktrees.some(w => (w.placement ?? 'local') === targetPlacement);
+    project.worktrees.some(
+      w => !w.reviewManaged && (w.placement ?? 'local') === targetPlacement,
+    );
 
   useEffect(() => {
     if (!canManage) return;

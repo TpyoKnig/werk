@@ -25,6 +25,7 @@ import {mcpHandlers} from './handlers/mcp-handlers';
 import {memoryHandlers} from './handlers/memory-handlers';
 import {modHandlers} from './handlers/mod-handlers';
 import {portsHandlers} from './handlers/ports-handlers';
+import {prReviewHandlers} from './handlers/pr-review-handlers';
 import {projectHandlers} from './handlers/project-handlers';
 import {scratchpadHandlers} from './handlers/scratchpad-handlers';
 import {scriptsHandlers} from './handlers/scripts-handlers';
@@ -78,17 +79,10 @@ function hostHandlers(ctx: AppContext) {
     return validateProjectTicket(ctx, projectId, groupId, id);
   };
 
-  return {
-    ...settingsHandlers(ctx),
-    ...projectHandlers(ctx),
-    ...threads,
-    // A diff opened in the window goes ahead of background git, such as a project switch's refreshes. Agent reviews
-    // read theirs through the plain calls below, at normal priority.
-    getFileDiff: (...args: Parameters<typeof threads.getFileDiff>) =>
-      withGitPriority('high', async () => threads.getFileDiff(...args)),
-    getFileDiffs: (...args: Parameters<typeof threads.getFileDiffs>) =>
-      withGitPriority('high', async () => threads.getFileDiffs(...args)),
-    ...reviewHandlers(ctx, threads.getFileDiffs, async (threadId, scope) => {
+  const review = reviewHandlers(
+    ctx,
+    threads.getFileDiffs,
+    async (threadId, scope) => {
       const [log, pr] = await Promise.all([
         Promise.resolve(threads.getBranchLog(threadId, scope.base)).catch(
           () => null,
@@ -124,7 +118,39 @@ function hostHandlers(ctx: AppContext) {
       }
 
       return lines.join('\n');
-    }),
+    },
+    async threadId => {
+      const pr = (await ctx.prReviews.session(threadId))?.pr;
+
+      return pr
+        ? `#${pr.number} ${pr.title}${pr.author ? ` by @${pr.author}` : ''}\n\n${pr.body}`
+        : '';
+    },
+  );
+
+  // A PR review's runs read its files and make its guide through the same calls as the review page.
+  ctx.prReviews.wiring = {
+    changedPaths: async (threadId, base) =>
+      ((await threads.getBranchLog(threadId, base))?.files ?? []).map(
+        f => f.path,
+      ),
+    diffs: threads.getFileDiffs,
+    generateGuide: (threadId, paths, fingerprint, scope) =>
+      review.generateReviewGuide(threadId, paths, fingerprint, scope),
+  };
+
+  return {
+    ...settingsHandlers(ctx),
+    ...projectHandlers(ctx),
+    ...threads,
+    // A diff opened in the window goes ahead of background git, such as a project switch's refreshes. Agent reviews
+    // read theirs through the plain calls below, at normal priority.
+    getFileDiff: (...args: Parameters<typeof threads.getFileDiff>) =>
+      withGitPriority('high', async () => threads.getFileDiff(...args)),
+    getFileDiffs: (...args: Parameters<typeof threads.getFileDiffs>) =>
+      withGitPriority('high', async () => threads.getFileDiffs(...args)),
+    ...review,
+    ...prReviewHandlers(ctx),
     ...bundleHandlers(ctx),
     ...mcpHandlers(ctx),
     ...skillHandlers(ctx),

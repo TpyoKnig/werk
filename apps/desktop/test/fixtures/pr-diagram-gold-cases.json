@@ -1,0 +1,258 @@
+{
+  "version": 2,
+  "components": [
+    {
+      "id": "user",
+      "label": "Reviewer",
+      "role": "user",
+      "change": "context",
+      "sources": [],
+      "note": "The person curating gold cases."
+    },
+    {
+      "id": "ui",
+      "label": "Agent sessions UI",
+      "sublabel": "Vue · editor-ui",
+      "role": "ui",
+      "boundary": "browser",
+      "change": "changed",
+      "sources": [
+        {
+          "path": "apps/desktop/src/renderer/src/features/changes/changes-page.tsx",
+          "line": 120,
+          "endLine": 180
+        },
+        {
+          "path": "apps/desktop/src/renderer/src/features/changes/use-review.ts",
+          "line": 40
+        },
+        {
+          "path": "apps/desktop/src/renderer/src/features/changes/review.ts"
+        }
+      ],
+      "note": "Adds the Mark as gold action and the Compare models panel."
+    },
+    {
+      "id": "api",
+      "label": "Agents REST API",
+      "sublabel": "REST /rest/agents",
+      "role": "api",
+      "boundary": "main",
+      "change": "context",
+      "sources": [
+        {
+          "path": "packages/host/src/dispatcher.ts",
+          "line": 12
+        },
+        {
+          "path": "packages/protocol/src/host-api/inputs.ts",
+          "line": 200
+        }
+      ],
+      "note": "Unchanged controller that routes the new calls."
+    },
+    {
+      "id": "gold",
+      "label": "Gold case service",
+      "role": "service",
+      "boundary": "main",
+      "change": "changed",
+      "sources": [
+        {
+          "path": "packages/host/src/git/branch-pr.ts",
+          "line": 300,
+          "endLine": 360
+        },
+        {
+          "path": "packages/host/src/git/thread-commit.ts",
+          "line": 88
+        }
+      ],
+      "note": "Stores a run as a gold case and emits an event."
+    },
+    {
+      "id": "planner",
+      "label": "Comparison planner",
+      "role": "service",
+      "boundary": "main",
+      "change": "changed",
+      "sources": [
+        {
+          "path": "packages/host/src/git/thread-git/local.ts",
+          "line": 410
+        },
+        {
+          "path": "packages/host/src/cloud/cloud-git.ts",
+          "line": 77
+        }
+      ],
+      "note": "Plans a model comparison over the gold cases."
+    },
+    {
+      "id": "pg",
+      "label": "Postgres",
+      "sublabel": "gold_case, agent_run",
+      "role": "store",
+      "change": "context",
+      "sources": [
+        {
+          "path": "packages/host/src/data/pg/local-pg.ts",
+          "line": 37
+        },
+        {
+          "path": "packages/host/src/data/pg/server-sql.ts",
+          "line": 50
+        }
+      ]
+    },
+    {
+      "id": "llm",
+      "label": "LLM provider",
+      "sublabel": "HTTPS chat completions",
+      "role": "external",
+      "change": "context",
+      "sources": [
+        {
+          "path": "packages/core/src/intelligence/models/adapters/anthropic.ts",
+          "line": 5
+        }
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "id": "browser",
+      "label": "Browser",
+      "kind": "app"
+    },
+    {
+      "id": "main",
+      "label": "n8n main process",
+      "kind": "process"
+    }
+  ],
+  "links": [
+    {
+      "from": "user",
+      "to": "ui",
+      "label": "clicks in the run view",
+      "change": "context"
+    },
+    {
+      "from": "ui",
+      "to": "api",
+      "label": "REST POST /rest/agents/…",
+      "change": "changed"
+    },
+    {
+      "from": "api",
+      "to": "gold",
+      "label": "markGold(runId)",
+      "change": "added"
+    },
+    {
+      "from": "api",
+      "to": "planner",
+      "label": "planComparison(models)",
+      "change": "added"
+    },
+    {
+      "from": "gold",
+      "to": "pg",
+      "label": "SQL insert gold_case",
+      "change": "added"
+    },
+    {
+      "from": "gold",
+      "to": "planner",
+      "label": "emit gold.added",
+      "async": true,
+      "change": "added"
+    },
+    {
+      "from": "planner",
+      "to": "gold",
+      "label": "loadGoldCases()",
+      "change": "added"
+    },
+    {
+      "from": "planner",
+      "to": "pg",
+      "label": "SQL select agent_run",
+      "change": "context"
+    },
+    {
+      "from": "planner",
+      "to": "llm",
+      "label": "HTTPS chat completion",
+      "change": "context"
+    }
+  ],
+  "flows": [
+    {
+      "name": "Mark a run as gold",
+      "steps": [
+        {
+          "from": "user",
+          "to": "ui",
+          "note": "The reviewer clicks Mark as gold on a run."
+        },
+        {
+          "from": "ui",
+          "to": "api",
+          "note": "The UI posts the run id."
+        },
+        {
+          "from": "api",
+          "to": "gold",
+          "note": "The controller asks the service to mark it."
+        },
+        {
+          "from": "gold",
+          "to": "pg",
+          "note": "The service inserts the gold case."
+        },
+        {
+          "from": "gold",
+          "to": "planner",
+          "note": "It emits gold.added without waiting."
+        }
+      ]
+    },
+    {
+      "name": "Compare models",
+      "steps": [
+        {
+          "from": "user",
+          "to": "ui",
+          "note": "The reviewer picks two models."
+        },
+        {
+          "from": "ui",
+          "to": "api",
+          "note": "The UI posts the comparison."
+        },
+        {
+          "from": "api",
+          "to": "planner",
+          "note": "The controller asks for a plan."
+        },
+        {
+          "from": "planner",
+          "to": "gold",
+          "note": "The planner loads the gold cases."
+        },
+        {
+          "from": "planner",
+          "to": "pg",
+          "note": "It reads the earlier runs."
+        },
+        {
+          "from": "planner",
+          "to": "llm",
+          "note": "It runs each case on each model."
+        }
+      ]
+    }
+  ]
+}

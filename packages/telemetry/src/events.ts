@@ -191,6 +191,12 @@ export interface TelemetryEventMap {
   agent_review_started: {
     mode: 'review' | 'guide';
   };
+  /** A PR Review session opened: a new one, or one already open (`reused`). */
+  pr_review_opened: {
+    is_fork: boolean;
+    reused: boolean;
+  };
+  pr_review_closed: Record<string, never>;
   conflict_resolved: {
     resolution: 'manual' | 'agent';
   };

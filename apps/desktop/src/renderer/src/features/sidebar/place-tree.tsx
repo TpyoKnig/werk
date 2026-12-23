@@ -254,8 +254,9 @@ export function PlaceTree({
    * this; git won't check a branch out twice, so Local can't switch to the default branch or merge into it until the
    * two trade branches.
    */
+  // A PR review's worktree is the mode's own: it never shows in the sidebar.
   const worktrees = project.worktrees.filter(
-    w => (w.placement ?? 'local') === pl,
+    w => !w.reviewManaged && (w.placement ?? 'local') === pl,
   );
 
   const stuck = (w: Worktree) =>

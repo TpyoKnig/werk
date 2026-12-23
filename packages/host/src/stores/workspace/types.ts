@@ -100,6 +100,21 @@ export interface ThreadMeta {
   /** The thread whose changes it reviews, when it's an agent review: hidden from lists, opened from that thread. */
   reviewOf?: string;
   /**
+   * The PR it reviews, when it's a PR review's: hidden from lists like an agent review, opened from the review. The head
+   * it was opened at stamps what its runs report.
+   */
+  prReview?: {prNumber: number; headSha?: string};
+  /**
+   * What a hidden thread under `reviewOf` does, when it isn't an agent review of a thread's changes: a PR's code review
+   * (`pr-fork` for a fork's, which only reads) or a slot runner (`slots`) making the PR review's diagram.
+   */
+  reviewMode?: 'pr' | 'pr-fork' | 'slots';
+  /**
+   * Which slot a slot runner fills, and whether its PR is a fork's (so nothing of the PR runs). Threads an older build
+   * saved may name another kind (its video runner's): they run as the diagram runner does, and are removed at startup.
+   */
+  prSlot?: {kind: 'diagram'; isFork: boolean};
+  /**
    * What it may do without asking, kept from the app's when it started (or a bot's), so a change in Settings
    * doesn't reach it. Absent on threads from before this was kept, which follow the app's.
    */
@@ -145,6 +160,9 @@ export type ThreadRunOptions = Pick<
   | 'fromBot'
   | 'privateTo'
   | 'reviewOf'
+  | 'prReview'
+  | 'reviewMode'
+  | 'prSlot'
   | 'policy'
   | 'mcpServers'
   | 'effort'

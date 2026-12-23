@@ -469,12 +469,19 @@ export class Git {
     );
   }
 
-  /** Removes a worktree whatever it holds, or just forgets one whose folder is already gone. */
-  async removeWorktree(cwd: string, path: string): Promise<void> {
+  /**
+   * Removes a worktree whatever it holds, or just forgets one whose folder is already gone. `config` goes before the
+   * command (`-c key=value` pairs), e.g. to keep a PR review's checkout from running anything of its own.
+   */
+  async removeWorktree(
+    cwd: string,
+    path: string,
+    config: readonly string[] = [],
+  ): Promise<void> {
     const real = await this.host.realpath(path).catch(() => path);
 
     try {
-      await this.git(cwd, ['worktree', 'remove', '--force', real]);
+      await this.git(cwd, [...config, 'worktree', 'remove', '--force', real]);
     } catch (err) {
       await this.git(cwd, ['worktree', 'prune']);
 

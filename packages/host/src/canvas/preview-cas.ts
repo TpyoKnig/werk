@@ -122,6 +122,22 @@ export function previewHasFile(previewRoot: string, relPath: string): boolean {
 }
 
 /**
+ * A preview's page as a file a browser can open as it is: its path in a legacy folder that keeps its files as written,
+ * or null when it isn't one. A content-addressed preview keeps only `manifest.json` on disk, so its page has to be
+ * rebuilt (see `standalonePage`) before it opens outside the app; a missing page or one outside the folder is null too.
+ */
+export function previewFileOnDisk(
+  previewRoot: string,
+  relPath: string,
+): string | null {
+  if (readPreviewManifestSync(previewRoot)) return null;
+  const abs = join(previewRoot, normalize(relPath));
+  if (!isInside(previewRoot, abs)) return null;
+
+  return statSync(abs, {throwIfNoEntry: false})?.isFile() ? abs : null;
+}
+
+/**
  * Deduplicates a freshly snapshotted preview folder `destDir` into `<dataDir>/preview-assets/<sha256>.gz`
  * (pre-gzipped, written once per unique content hash) and replaces the folder's contents with a tiny `manifest.json`.
  */

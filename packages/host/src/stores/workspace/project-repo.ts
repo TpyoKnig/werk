@@ -133,6 +133,7 @@ export class ProjectRepo {
       ...(icon && {icon}),
       ...(input.warnSharedCommits && {warnSharedCommits: true}),
       ...(input.memoryOff && {memoryOff: true}),
+      ...(input.reviewGuidelines && {reviewGuidelines: input.reviewGuidelines}),
       ...(input.worktreeCopy && copySetting(input.worktreeCopy)),
       ...(input.worktreeLocation && {
         worktreeLocation: input.worktreeLocation,
@@ -178,6 +179,9 @@ export class ProjectRepo {
       delete project.warnSharedCommits;
     if (input.memoryOff) project.memoryOff = true;
     else if (input.memoryOff === false) delete project.memoryOff;
+    if (input.reviewGuidelines)
+      project.reviewGuidelines = input.reviewGuidelines;
+    else if (input.reviewGuidelines === '') delete project.reviewGuidelines;
 
     if (input.worktreeCopy !== undefined) {
       delete project.worktreeCopy;

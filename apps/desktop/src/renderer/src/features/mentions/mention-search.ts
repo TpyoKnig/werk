@@ -1,5 +1,6 @@
 import {relativeTime} from '@/lib/relative-time';
 
+import {isHiddenThread} from '../../lib/hidden-thread';
 import {loopTarget, type Mention, pathMention, shortDir} from './mention';
 import type {MentionDirectory} from './mention-directory';
 
@@ -100,7 +101,7 @@ export function mentionSections(
     .filter(
       t =>
         !t.archivedAt &&
-        !t.reviewOf &&
+        !isHiddenThread(t) &&
         !t.privateTo &&
         t.id !== scope.threadId &&
         !botPlaces.has(t.projectId) &&

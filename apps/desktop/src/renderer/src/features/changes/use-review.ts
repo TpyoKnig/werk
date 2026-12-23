@@ -1,6 +1,8 @@
 import {
   type AgentReviewRun,
+  diffFingerprint,
   EMPTY_REVIEW,
+  type PrSlots,
   type ReviewAsk,
   type ReviewFinding,
   type ReviewFindings,
@@ -23,6 +25,7 @@ import {host} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 import {telemetry} from '@/lib/telemetry';
 
+import {findingCommentText} from './finding-comment';
 import {
   type NewComment,
   type ReviewComment,
@@ -39,6 +42,7 @@ import {
   startReviewDraft,
   updateReviewDraftText,
 } from './review-drafts';
+import {reconfirmed, withHostRecheck, withoutComments} from './review-merge';
 import type {LoadedDiff} from './use-file-diffs';
 
 /** How long changes settle before they're saved, so ticking through files writes once. */
@@ -62,8 +66,13 @@ export interface ReviewApi {
   commentEdits: CommentEdits;
   updateComment: (id: string, text: string) => void;
   removeComment: (id: string) => void;
-  /** Drops these comments, e.g. once they were posted, keeping any made since. */
-  removeComments: (ids: string[]) => void;
+  /**
+   * Drops these comments, e.g. once they were posted, from the list as it is when the change lands (not as it was when
+   * it was asked for), keeping any made since.
+   */
+  removeComments: (ids: Iterable<string>) => void;
+  /** Confirms a held comment for this head, so it goes out with the next review. */
+  reconfirmComment: (id: string, sha: string) => void;
   /** Quotes and comments on the thread itself, waiting to go out with the diff comments. */
   quotes: SavedQuote[];
   addQuote: (quote: NewQuote) => SavedQuote;
@@ -102,29 +111,12 @@ export interface ReviewApi {
   stopReview: () => void;
   /** Adds a finding to the review as a pending comment, dismisses it, or (null) takes that back. */
   decideFinding: (id: string, decision: 'added' | 'dismissed' | null) => void;
-}
-
-/** A short fingerprint of the diffs, so a saved guide knows when the files moved on. */
-function diffFingerprint(
-  diffs: Map<string, LoadedDiff>,
-  scope?: DiffScope,
-): string {
-  let h = 5381;
-
-  const feed = (s: string) => {
-    for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
-  };
-
-  if (scope) feed(`scope:branch:${scope.base}\0`);
-
-  for (const path of [...diffs.keys()].sort()) {
-    const d = diffs.get(path)!;
-    feed(path);
-    if ('error' in d) continue;
-    feed(`\0${d.original.length}\0${d.modified}`);
-  }
-
-  return `${diffs.size}-${(h >>> 0).toString(36)}`;
+  /** Decides several findings the same way at once, e.g. Approve all; saved as one change. */
+  decideFindings: (ids: string[], decision: 'added' | 'dismissed') => void;
+  /** A PR review's generated results (its diagram); absent outside PR Review mode. */
+  prSlots: PrSlots | undefined;
+  /** A PR review's diagram and the head it was drawn at; absent until one is drawn, and outside PR Review mode. */
+  prDiagram: ReviewState['prDiagram'];
 }
 
 /**
@@ -136,6 +128,8 @@ export function useReview(
   diffs: Map<string, LoadedDiff>,
   paths: string[],
   scope?: DiffScope,
+  /** In PR Review mode, the PR head shown: comments made here are for it. */
+  headSha?: string,
 ): ReviewApi {
   // All mounted tabs share the same drafts. Typing stays local to the editor.
   const [, refreshDrafts] = useState(0);
@@ -281,37 +275,51 @@ export function useReview(
       );
   };
 
+  const decide = (
+    r: ReviewState,
+    id: string,
+    decision: 'added' | 'dismissed' | null,
+  ): ReviewState => {
+    const f = r.findings?.findings.find(x => x.id === id);
+    if (!r.findings || !f) return r;
+    // Undoing or changing an added finding takes its pending comment back out.
+    let comments = f.commentId
+      ? r.comments.filter(c => c.id !== f.commentId)
+      : r.comments;
+
+    let next: ReviewFinding = {
+      ...f,
+      decision: decision ?? undefined,
+      commentId: undefined,
+    };
+
+    if (decision === 'added') {
+      const base = findingComment(f, diffs.get(f.path));
+      // A PR review's finding was found on a head; its comment goes out for that head only.
+      const sha = f.sha ?? headSha;
+      const comment = newComment(sha ? {...base, sha} : base, scope);
+
+      comments = [...comments, comment];
+      next = {...next, commentId: comment.id};
+    }
+
+    return {
+      ...r,
+      comments,
+      findings: {
+        ...r.findings,
+        findings: r.findings.findings.map(x => (x.id === id ? next : x)),
+      },
+    };
+  };
+
   const decideFinding: ReviewApi['decideFinding'] = (id, decision) =>
-    update(r => {
-      const f = r.findings?.findings.find(x => x.id === id);
-      if (!r.findings || !f) return r;
-      // Undoing or changing an added finding takes its pending comment back out.
-      let comments = f.commentId
-        ? r.comments.filter(c => c.id !== f.commentId)
-        : r.comments;
+    update(r => decide(r, id, decision));
 
-      let next: ReviewFinding = {
-        ...f,
-        decision: decision ?? undefined,
-        commentId: undefined,
-      };
-
-      if (decision === 'added') {
-        const comment = newComment(findingComment(f, diffs.get(f.path)), scope);
-
-        comments = [...comments, comment];
-        next = {...next, commentId: comment.id};
-      }
-
-      return {
-        ...r,
-        comments,
-        findings: {
-          ...r.findings,
-          findings: r.findings.findings.map(x => (x.id === id ? next : x)),
-        },
-      };
-    });
+  const decideFindings: ReviewApi['decideFindings'] = (ids, decision) => {
+    if (ids.length === 0) return;
+    update(r => ids.reduce((acc, id) => decide(acc, id, decision), r));
+  };
 
   const send = (
     id: string,
@@ -408,7 +416,10 @@ export function useReview(
       const target = getReviewDrafts(threadId).find(d => d.key === key);
       if (!target) return;
       const {key: _key, ...where} = target;
-      const comment = newComment({...where, text}, scope);
+      const comment = newComment(
+        {...where, text, ...(headSha && {sha: headSha})},
+        scope,
+      );
 
       update(r => ({...r, comments: [...r.comments, comment]}));
       cancelDraft(key);
@@ -440,8 +451,10 @@ export function useReview(
       update(r => ({...r, comments: r.comments.filter(c => c.id !== id)})),
     removeComments: ids => {
       const drop = new Set(ids);
-      update(r => ({...r, comments: r.comments.filter(c => !drop.has(c.id))}));
+      update(r => ({...r, comments: withoutComments(r.comments, drop)}));
     },
+    reconfirmComment: (id, sha) =>
+      update(r => ({...r, comments: reconfirmed(r.comments, id, sha)})),
     quotes: review.quotes,
     addQuote: quote => {
       const made = {...quote, id: crypto.randomUUID(), at: Date.now()};
@@ -473,7 +486,8 @@ export function useReview(
       loaded &&
       review.guide.fingerprint !== fingerprint(),
     generating,
-    guideError,
+    // A PR review's guide is made by the host, which keeps why it failed.
+    guideError: guideError ?? review.guideError ?? null,
     generateGuide,
     asks: review.asks,
     asking,
@@ -494,6 +508,9 @@ export function useReview(
     runReview,
     stopReview,
     decideFinding,
+    decideFindings,
+    prSlots: review.prSlots,
+    prDiagram: review.prDiagram,
   };
 }
 
@@ -515,7 +532,7 @@ function withDecisions(
   };
 }
 
-/** A finding as a pending comment on its lines, in words the agent can act on. */
+/** A finding as a pending comment on its lines (see `findingCommentText` for its words). */
 function findingComment(
   f: ReviewFinding,
   diff: LoadedDiff | undefined,
@@ -528,10 +545,6 @@ function findingComment(
           .join('\n')
       : '';
 
-  const suggestion = f.suggestion
-    ? `\n\nSuggested change:\n\`\`\`\n${f.suggestion}\n\`\`\``
-    : '';
-
   return {
     path: f.path,
     side: 'new',
@@ -539,7 +552,7 @@ function findingComment(
     endLine: f.endLine,
     anchor: f.endLine,
     code,
-    text: `${f.title}. ${f.comment}${suggestion}`,
+    text: findingCommentText(f),
   };
 }
 
@@ -587,8 +600,15 @@ function useReviewStore(threadId: string | null) {
               threadId,
               review: {
                 ...prev.review,
+                // A PR review's guide and results are made in the background, so they come in here too.
+                guide: r.guide ?? prev.review.guide,
+                guideError: r.guideError,
                 findings: withDecisions(r.findings, prev.review.findings),
                 agentReview: r.agentReview,
+                prSlots: r.prSlots,
+                prDiagram: r.prDiagram,
+                // Update marks comments made on an older head; that mark is the host's.
+                comments: withHostRecheck(prev.review.comments, r.comments),
               },
             }
           : prev,

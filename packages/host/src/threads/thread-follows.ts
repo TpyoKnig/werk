@@ -20,6 +20,7 @@ import {
   INBOX_LIMIT,
   type Connection,
 } from '../mcp-subscription';
+import {isHiddenThread} from '../pr-review/hidden-thread';
 import {
   checkLookups,
   currentItem,
@@ -120,7 +121,7 @@ export class ThreadFollows {
       !t.archivedAt &&
       !t.unattended &&
       !t.privateTo &&
-      !t.reviewOf &&
+      !isHiddenThread(t) &&
       !t.automationId &&
       !this.ctx.bots.ofProject(t.projectId) &&
       (!t.owner || t.owner.hostId === this.ctx.store.hostId) &&

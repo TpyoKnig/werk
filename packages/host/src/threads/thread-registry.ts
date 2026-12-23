@@ -29,7 +29,15 @@ import type {
 } from '@n8n-werk/protocol/host-api/types';
 
 import {type ImageCodec, passthroughImages} from '../env';
+import {harnessGitConfig} from '../git/git-host';
 import {editsIn, type PathEdits} from '../git/thread-commit';
+import {prRunNetwork} from '../pr-review/pr-network';
+import {
+  denyRulesOnly,
+  isPrReviewRun,
+  reviewSessionFor,
+  slotPolicyOf,
+} from '../pr-review/pr-roles';
 import type {Runtime} from '../runtime';
 import type {SettingsStore} from '../stores/settings-store';
 import type {
@@ -471,11 +479,18 @@ export class ThreadRegistry {
   }
 
   /** A thread's history without opening it, held here when it's current (as peekEvents), else read from its file. */
-  /** Shared ACL-checked history reader for both direct read_history and script-mode mem.read_history. */
-  threadHistoryReader(): ThreadHistoryReader {
+  /**
+   * Shared ACL-checked history reader for both direct read_history and script-mode mem.read_history. With `only`, it
+   * reads that thread and no other (a PR review's run, whose prompt comes from untrusted PR content).
+   */
+  threadHistoryReader(only?: string): ThreadHistoryReader {
+    const reachable = (otherId: string) =>
+      (only === undefined || otherId === only) &&
+      Boolean(this.deps.store.thread(otherId));
+
     return {
       readTurn: async (otherId, turn) => {
-        if (!this.deps.store.thread(otherId)) return null;
+        if (!reachable(otherId)) return null;
 
         try {
           return await this.deps.store.readTurnWindow(otherId, turn);
@@ -484,7 +499,7 @@ export class ThreadRegistry {
         }
       },
       listTurns: async (otherId, offset, limit) => {
-        if (!this.deps.store.thread(otherId)) return null;
+        if (!reachable(otherId)) return null;
 
         try {
           return await this.deps.store.listTurnSummaries(
@@ -497,7 +512,7 @@ export class ThreadRegistry {
         }
       },
       loadFull: async otherId => {
-        if (!this.deps.store.thread(otherId)) return null;
+        if (!reachable(otherId)) return null;
 
         try {
           return await this.peekHistory(otherId);
@@ -780,6 +795,11 @@ export class ThreadRegistry {
     // A user can claim a bot's thread while an approval is pending.
     const ownRules = () => this.deps.ownRules?.(meta.projectId, threadId);
     const middleware = this.deps.middleware?.(meta.projectId, threadId);
+    const reviewParent = meta.reviewOf
+      ? this.deps.store.thread(meta.reviewOf)
+      : undefined;
+
+    const prRun = isPrReviewRun(meta, reviewParent);
 
     // The model, policy, limits, memory and tools every n8n Werk agent runs with, the same as the CLI's.
     const harness = harnessSessionOptions({
@@ -824,6 +844,11 @@ export class ThreadRegistry {
       id: threadId,
       ...(!this.deps.ephemeral && {workspaceKey: meta.projectId}),
       sandbox,
+      // In a PR review's checkout the harness's own status and HEAD reads run nothing the PR ships either.
+      harnessGitConfig: harnessGitConfig(
+        sandbox.mounts.map(m => m.path),
+        prRun,
+      ),
       jobs: this.jobsOf(threadId),
       readAttachment: attachmentReader(
         this.deps.store.attachmentsDir(threadId),
@@ -846,12 +871,18 @@ export class ThreadRegistry {
       quickReply: this.deps.quickReply?.(threadId),
       approvalTimeout: this.deps.approvalTimeout?.(threadId),
       permissions: {
-        rules: () => [
-          ...(ownRules()?.rules() ?? []),
-          ...rulesForProject(this.deps.settings.rules, meta.projectId),
-        ],
+        rules: () => {
+          const rules = [
+            ...(ownRules()?.rules() ?? []),
+            ...rulesForProject(this.deps.settings.rules, meta.projectId),
+          ];
+
+          // A PR review's runs are judged by their own approvers: an allow rule would skip them.
+          return prRun ? denyRulesOnly(rules) : rules;
+        },
         // A folder outside the workspace is allowed for this project, not every project.
         remember: rules => {
+          if (prRun) return;
           const own = ownRules();
           if (own) return own.remember(rules);
           this.deps.settings.addRules(
@@ -865,7 +896,8 @@ export class ThreadRegistry {
       },
       history,
       ...(initialContextTokens !== undefined && {initialContextTokens}),
-      loadThreadHistory: this.threadHistoryReader(),
+      // A PR review's runs read only their own thread: another thread's history is the user's, not theirs to reach.
+      loadThreadHistory: this.threadHistoryReader(prRun ? threadId : undefined),
       firstSeq: Math.max(t.events.at(-1)?.seq ?? -1, t.minNextSeq ?? -1) + 1,
       // Read at each turn: the policy and other app-wide settings change without the session being rebuilt.
       runtime: () =>
@@ -876,7 +908,7 @@ export class ThreadRegistry {
             // Read fresh: the thread's own policy can change while its session lives (see applyPolicy).
             {
               policy: this.deps.store.thread(threadId)?.policy,
-              network: meta.network,
+              network: prRunNetwork(meta, reviewParent) ?? meta.network,
             },
           ),
           this.live.get(threadId)?.events ?? [],
@@ -916,8 +948,9 @@ export class ThreadRegistry {
           this.persist(threadId);
         }
       },
-      // An agent review: the reviewer's role, no edit tools, nobody to ask, and no memory.
-      ...(meta.reviewOf && reviewerSession),
+      // An agent review: the reviewer's role, no edit tools, nobody to ask, and no memory. A PR review's reviewer and
+      // slot runners get theirs, by `reviewMode`.
+      ...(meta.reviewOf && reviewSessionFor(meta, reviewParent)),
       // A thread's tools, less the ones that edit files: its sandbox is read-only, so they could only fail. Without a
       // folder on this computer that sandbox refuses reads too, and it gets none of the core tools.
       ...(meta.orchestratorGroupId && {
@@ -1007,7 +1040,12 @@ export class ThreadRegistry {
     for (const [id, t] of this.live) {
       if (!t.session || (threadId && id !== threadId)) continue;
       const meta = this.deps.store.thread(id);
-      t.session.setPolicy(meta?.policy ?? this.deps.settings.policy);
+      // A slot runner keeps its own, whatever Settings say: a fork's diagram asks its approver about everything.
+      t.session.setPolicy(
+        (meta && slotPolicyOf(meta)) ??
+          meta?.policy ??
+          this.deps.settings.policy,
+      );
     }
   }
 

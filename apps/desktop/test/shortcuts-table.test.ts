@@ -55,6 +55,8 @@ const NOT_SHORTCUTS: Record<string, string> = {
     "the find field's own Enter, Cmd+G and Cmd+F",
   'renderer/src/features/find/web-find-bar.tsx':
     "the find field's own Enter, Cmd+G and Cmd+F",
+  'renderer/src/features/pr-review/diagram/canvas.ts':
+    "the diagram's pan and zoom keys step aside for modified presses, and Ctrl/Cmd + wheel is a trackpad pinch",
   'renderer/src/features/onboarding/welcome-step.tsx':
     "onboarding's keys step aside for modified presses",
   'renderer/src/features/onboarding/appearance-step.tsx':

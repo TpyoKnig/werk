@@ -33,6 +33,7 @@ import type {GitPlace} from '../git/git-queue';
 import {byRefs} from '../git/ref-cache';
 import {canonicalRemote} from '../git/repo-identity';
 import {mapLimit} from '../map-limit';
+import {isReviewBranch} from '../pr-review/review-branch';
 import {sandboxMounts, type StoredWorktree} from '../sources';
 import type {StoredProject} from '../stores/workspace-store';
 import {
@@ -781,7 +782,8 @@ export function worktreeService(ctx: AppContext) {
       held.set(c.branch, ours ? nameOf(ours) : basename(c.path));
     }
 
-    const names = branchNames.filter(b => b !== fallback);
+    // A review's branch belongs to PR Review mode, so it's never one to switch to.
+    const names = branchNames.filter(b => b !== fallback && !isReviewBranch(b));
 
     const all = fallback ? [fallback, ...names] : names;
 
@@ -1146,7 +1148,13 @@ export function worktreeService(ctx: AppContext) {
 
     return checkouts
       .slice(1)
-      .filter(w => w.branch && !tracked.has(w.path) && existsSync(w.path))
+      .filter(
+        w =>
+          w.branch &&
+          !isReviewBranch(w.branch) &&
+          !tracked.has(w.path) &&
+          existsSync(w.path),
+      )
       .map(w => ({branch: w.branch!, path: w.path}));
   };
 
@@ -1409,6 +1417,8 @@ export function worktreeService(ctx: AppContext) {
     // All of them: the dialog reads the list once and filters it as the user types.
     for (const b of all) {
       if (q && !b.name.toLowerCase().includes(q)) continue;
+      // PR Review mode's own branches (and the remote refs an update fetches to) aren't the user's to pick.
+      if (isReviewBranch(b.name)) continue;
       let taken: string | null = null;
 
       const worktreePath = b.kind === 'local' ? outside.get(b.name) : undefined;

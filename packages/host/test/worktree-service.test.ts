@@ -726,6 +726,44 @@ test('branch lists follow the branches and worktrees the user makes', async () =
   host.dispose();
 });
 
+test("branch lists never offer PR Review mode's werk-review/ branches, held by a worktree or not", async () => {
+  const {dir, h, projectId, work, host} = await setup();
+  // As a review leaves it: its branch checked out in a worktree, and the remote ref an update fetches to.
+  git(
+    work,
+    'worktree',
+    'add',
+    '-q',
+    join(dir, 'review'),
+    '-b',
+    'werk-review/pr-7',
+  );
+
+  git(work, 'branch', 'werk-review/pr-8');
+  git(work, 'update-ref', 'refs/remotes/werk-review/pr-7', 'HEAD');
+  git(work, 'branch', 'mine');
+
+  const listed = (await h.listBranches(projectId, '')).map(b => b.name);
+  assert.ok(listed.includes('mine'));
+  assert.deepEqual(
+    listed.filter(n => n.includes('werk-review')),
+    [],
+  );
+
+  assert.deepEqual(await h.listBranches(projectId, 'werk-review'), []);
+
+  const local = (await h.listLocalBranches(projectId)).map(b => b.name);
+  assert.ok(local.includes('mine'));
+  assert.deepEqual(
+    local.filter(n => n.includes('werk-review')),
+    [],
+  );
+
+  assert.deepEqual(await h.listOutsideWorktrees(projectId), []);
+
+  host.dispose();
+});
+
 test('merging a worktree while a thread is working in Local or the worktree queues and runs once idle', async () => {
   const {h, ctx, projectId, work, worktree, thread, stored, host} =
     await setup();

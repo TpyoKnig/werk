@@ -1,3 +1,4 @@
+import {isHiddenThread} from '../pr-review/hidden-thread';
 import type {ThreadMeta} from '../stores/workspace-store';
 
 /**
@@ -10,7 +11,7 @@ export function threadAfterArchive(
   threads: readonly ThreadMeta[],
   thread: ThreadMeta,
 ): ThreadMeta | undefined {
-  if (thread.automationId || thread.reviewOf || thread.privateTo)
+  if (thread.automationId || isHiddenThread(thread) || thread.privateTo)
     return undefined;
   const list = threads
     .filter(
@@ -18,7 +19,7 @@ export function threadAfterArchive(
         t.id === thread.id ||
         (!t.archivedAt &&
           !t.automationId &&
-          !t.reviewOf &&
+          !isHiddenThread(t) &&
           !t.privateTo &&
           t.projectId === thread.projectId),
     )

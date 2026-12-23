@@ -19,9 +19,16 @@ import {PostPrReviewInput} from '@n8n-werk/protocol/host-api/inputs';
 import {
   branchPr,
   failedAnswer,
+  jsonLines,
   parsePr,
+  parsePrDetails,
+  parsePrOverview,
+  parsePrPatchFiles,
   postPullRequestReview,
+  PR_FILES_OUTPUT_MAX,
   prMatchesCheckout,
+  prPatchFiles,
+  reviewPayload,
 } from '../src/git/branch-pr';
 
 const pr = (fields: Record<string, unknown>): string =>
@@ -735,4 +742,321 @@ test('a review without the full commit it was written for is rejected', () => {
   );
 
   assert.equal(PostPrReviewInput.safeParse(review()).success, true);
+});
+
+test('parsePrDetails reads a fork PR and keeps the body', () => {
+  const d = parsePrDetails(
+    JSON.stringify({
+      number: 7,
+      title: 'T',
+      url: 'https://github.com/o/r/pull/7',
+      author: {login: 'ana'},
+      headRefName: 'main',
+      baseRefName: 'main',
+      headRefOid: 'a'.repeat(40),
+      body: 'Hi',
+      isCrossRepository: true,
+    }),
+  );
+
+  assert.deepEqual(d, {
+    number: 7,
+    title: 'T',
+    url: 'https://github.com/o/r/pull/7',
+    author: 'ana',
+    headRefName: 'main',
+    baseRefName: 'main',
+    headSha: 'a'.repeat(40),
+    body: 'Hi',
+    isFork: true,
+  });
+
+  assert.equal(parsePrDetails('{}'), null);
+});
+
+test('reviewPayload posts multi-line comments and pins the commit', () => {
+  const p = reviewPayload({
+    prNumber: 1,
+    headSha: 'c'.repeat(40),
+    event: 'COMMENT',
+    body: '',
+    comments: [
+      {
+        path: 'a',
+        line: 9,
+        startLine: 7,
+        side: 'RIGHT',
+        body: 'x',
+      },
+    ],
+  });
+
+  assert.deepEqual(p, {
+    event: 'COMMENT',
+    commit_id: 'c'.repeat(40),
+    comments: [
+      {
+        path: 'a',
+        line: 9,
+        side: 'RIGHT',
+        start_line: 7,
+        start_side: 'RIGHT',
+        body: 'x',
+      },
+    ],
+  });
+});
+
+test('reviewPayload falls back to the comment side and drops non-ranges', () => {
+  const comment = (startLine: number) => ({
+    path: 'a',
+    line: 9,
+    startLine,
+    side: 'LEFT' as const,
+    body: 'x',
+  });
+
+  const [ranged] = (
+    reviewPayload({
+      prNumber: 1,
+      headSha: 'c'.repeat(40),
+      event: 'COMMENT',
+      body: '',
+      comments: [comment(7)],
+    }) as {comments: Record<string, unknown>[]}
+  ).comments;
+
+  assert.equal(ranged?.start_line, 7);
+  assert.equal(ranged?.start_side, 'LEFT');
+
+  for (const startLine of [9, 12]) {
+    const [single] = (
+      reviewPayload({
+        prNumber: 1,
+        headSha: 'c'.repeat(40),
+        event: 'COMMENT',
+        body: '',
+        comments: [comment(startLine)],
+      }) as {comments: Record<string, unknown>[]}
+    ).comments;
+
+    assert.equal('start_line' in (single ?? {}), false);
+    assert.equal('start_side' in (single ?? {}), false);
+  }
+});
+
+test("parsePrOverview reads a PR's files with their line counts, and whether it's a draft", () => {
+  const raw = {
+    number: 7,
+    title: 'T',
+    url: 'https://github.com/o/r/pull/7',
+    author: {login: 'ana'},
+    headRefName: 'topic',
+    baseRefName: 'main',
+    headRefOid: 'a'.repeat(40),
+    body: 'Hi',
+    isCrossRepository: false,
+    isDraft: true,
+    files: [
+      {path: 'src/a.ts', additions: 3, deletions: 1, changeType: 'MODIFIED'},
+      {path: 'img.png', additions: 0, deletions: 0},
+      // What isn't a file, or a count that isn't one, is dropped or read as none.
+      {path: '', additions: 1, deletions: 1},
+      {additions: 1},
+      null,
+      {path: 'b.ts', additions: -2, deletions: 'x'},
+    ],
+  };
+
+  const o = parsePrOverview(JSON.stringify(raw));
+  assert.equal(o?.isDraft, true);
+  assert.equal(o?.headSha, 'a'.repeat(40));
+  assert.deepEqual(o?.files, [
+    {path: 'src/a.ts', additions: 3, deletions: 1},
+    {path: 'img.png', additions: 0, deletions: 0},
+    {path: 'b.ts', additions: 0, deletions: 0},
+  ]);
+
+  // GitHub leaving the files out, or the draft flag, gives none and not a draft.
+  const {files: _files, isDraft: _draft, ...bare} = raw;
+  const plain = parsePrOverview(JSON.stringify(bare));
+  assert.deepEqual(plain?.files, []);
+  assert.equal(plain?.isDraft, false);
+  assert.equal(parsePrOverview('{}'), null);
+  assert.equal(parsePrOverview('not json'), null);
+});
+
+test('jsonLines reads the values gh api --jq prints one a line, and leaves out a line cut off', () => {
+  assert.deepEqual(jsonLines('{"a":"][\\n"}\n[1,2]\n\n3\n{"cut":'), [
+    {a: '][\n'},
+    [1, 2],
+    3,
+  ]);
+
+  assert.deepEqual(jsonLines(''), []);
+});
+
+test("parsePrPatchFiles reads every page of a PR's files with their patches", () => {
+  const file = (n: number, extra: Record<string, unknown> = {}) => ({
+    sha: 'x',
+    filename: `src/f${n}.ts`,
+    status: 'modified',
+    additions: 1,
+    deletions: 2,
+    changes: 3,
+    patch: `@@ -1 +1 @@\n-old ${n}\n+new ${n} [}`,
+    ...extra,
+  });
+
+  const page1 = Array.from({length: 100}, (_, i) => file(i));
+  const page2 = [
+    file(100, {
+      status: 'renamed',
+      previous_filename: 'src/old.ts',
+    }),
+    // Binary, or too big for GitHub: no patch.
+    file(101, {patch: undefined, status: 'added'}),
+    file(102, {status: 'weird'}),
+    {filename: ''},
+    null,
+  ];
+
+  const {files} = parsePrPatchFiles([...page1, ...page2]);
+
+  assert.equal(files.length, 103);
+  assert.deepEqual(files[0], {
+    filename: 'src/f0.ts',
+    status: 'modified',
+    additions: 1,
+    deletions: 2,
+    patch: '@@ -1 +1 @@\n-old 0\n+new 0 [}',
+  });
+
+  assert.equal(files[100]?.previous_filename, 'src/old.ts');
+  assert.equal(files[100]?.status, 'renamed');
+  assert.equal(files[101]?.patch, undefined);
+  assert.equal(files[101]?.status, 'added');
+  assert.equal(files[102]?.status, 'modified');
+});
+
+test("parsePrPatchFiles stops at GitHub's 3000 files and drops a patch too big to keep", () => {
+  const pages = Array.from({length: 3100}, (_, i) => ({
+    filename: `f${i}`,
+    status: 'added',
+    additions: 1,
+    deletions: 0,
+  }));
+
+  assert.equal(parsePrPatchFiles(pages).files.length, 3000);
+
+  const {
+    files: [big],
+  } = parsePrPatchFiles([
+    {
+      filename: 'big',
+      status: 'modified',
+      additions: 1,
+      deletions: 0,
+      patch: 'x'.repeat(1_000_001),
+    },
+  ]);
+
+  assert.equal(big?.patch, undefined);
+});
+
+const HEAD = 'a'.repeat(40);
+const OTHER = 'b'.repeat(40);
+const fileAt = (
+  name: string,
+  ref: string,
+  extra: Record<string, unknown> = {},
+) => ({
+  filename: name,
+  status: 'modified',
+  additions: 1,
+  deletions: 0,
+  contents_url: `https://api.github.com/repos/o/r/contents/${name}?ref=${ref}`,
+  patch: '@@ -1 +1,2 @@\n a\n+b',
+  ...extra,
+});
+
+test('parsePrPatchFiles names the head GitHub read the patches at', () => {
+  const read = parsePrPatchFiles([
+    fileAt('a.ts', HEAD),
+    // A removed file's contents_url names another commit: it doesn't count.
+    fileAt('gone.ts', OTHER, {status: 'removed'}),
+    fileAt('b.ts', HEAD),
+  ]);
+
+  assert.equal(read.headSha, HEAD);
+  // Pushed to between pages: the head can't be told.
+  assert.equal(
+    parsePrPatchFiles([fileAt('a.ts', HEAD), fileAt('b.ts', OTHER)]).headSha,
+    null,
+  );
+
+  assert.equal(
+    parsePrPatchFiles([{filename: 'x', status: 'added'}]).headSha,
+    null,
+  );
+});
+
+test('parsePrPatchFiles keeps 8 MB of patches in all; past it, files come without theirs', () => {
+  const patch = `@@ -1 +1 @@\n+${'x'.repeat(900_000)}`;
+  const {files} = parsePrPatchFiles(
+    Array.from({length: 12}, (_, i) => fileAt(`f${i}`, HEAD, {patch})),
+  );
+
+  assert.equal(files.length, 12);
+  const kept = files.filter(f => f.patch).length;
+  assert.equal(kept, Math.floor(8_000_000 / patch.length));
+  assert.ok(files.slice(kept).every(f => f.patch === undefined));
+});
+
+test("a PR's files past what's read stop gh, and come again without patches; the ones read keep theirs", async () => {
+  const bin = mkdtempSync(join(tmpdir(), 'fake-gh-'));
+  const log = join(bin, 'calls');
+  // Patches without end, one file a line, as gh --jq '.[]' prints them; with del(.patch), 3 files and no patches.
+  writeFileSync(
+    join(bin, 'gh'),
+    `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(log)}, args.join(' ') + '\\n');
+const ref = '${HEAD}';
+const file = (i, patch) => JSON.stringify({filename: 'f' + i, status: 'modified', additions: 1, deletions: 0, contents_url: 'https://api.github.com/repos/o/r/contents/f' + i + '?ref=' + ref, ...(patch && {patch})}) + '\\n';
+if (args.join(' ').includes('del(.patch)')) {
+  process.stdout.write(file(0) + file(1) + file(2));
+} else {
+  const patch = '@@ -1 +1 @@\\n+' + 'x'.repeat(900000);
+  let i = 0;
+  const more = () => { while (process.stdout.write(file(i++ % 3, patch))); };
+  process.stdout.on('drain', more);
+  more();
+}
+`,
+  );
+
+  chmodSync(join(bin, 'gh'), 0o755);
+  const PATH = process.env.PATH;
+  process.env.PATH = `${bin}${delimiter}${PATH}`;
+
+  try {
+    const got = await prPatchFiles(bin, 7);
+    assert.equal(got.headSha, HEAD);
+    assert.deepEqual(
+      got.files.map(f => f.filename),
+      ['f0', 'f1', 'f2'],
+    );
+
+    // The first three lines were read whole, within the 8 MB kept.
+    assert.ok(got.files.every(f => f.patch?.startsWith('@@ -1 +1 @@')));
+    const calls = readFileSync(log, 'utf8');
+    assert.equal(calls.trim().split('\n').length, 2);
+    assert.match(calls, /--jq \.\[\] /);
+    assert.ok(PR_FILES_OUTPUT_MAX >= 16_000_000);
+  } finally {
+    process.env.PATH = PATH;
+    rmSync(bin, {recursive: true, force: true});
+  }
 });

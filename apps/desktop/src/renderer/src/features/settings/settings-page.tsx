@@ -16,6 +16,7 @@ import {
   type ModelActions,
   ModelsTab,
 } from './models-tab';
+import {PrReviewTab} from './pr-review-tab';
 import {SETTINGS_TABS, type SettingsTabId} from './settings-tabs';
 import {ShortcutsTab} from './shortcuts-tab';
 import {SkillsTab} from './skills-tab';
@@ -57,7 +58,7 @@ export function SettingsPage({
       onKeyDown={e => e.key === 'Escape' && onClose()}
     >
       <PageBody key={tab} className="gap-0">
-        {/* Models and Agent draw their own header: Models swaps it for a provider's page. */}
+        {/* Models, Agent and PR review draw their own header: Models swaps it for a provider's page. */}
         {tab === 'mcp' && (
           <SettingsHeader title={current.label} description={current.blurb} />
         )}
@@ -85,6 +86,13 @@ export function SettingsPage({
         )}
         {tab === 'agent' && (
           <AgentTab settings={settings} blurb={current.blurb} onSave={onSave} />
+        )}
+        {tab === 'pr-review' && (
+          <PrReviewTab
+            settings={settings}
+            blurb={current.blurb}
+            onSave={onSave}
+          />
         )}
         {tab === 'mcp' && <McpPanel />}
         {tab === 'skills' && <SkillsTab blurb={current.blurb} />}

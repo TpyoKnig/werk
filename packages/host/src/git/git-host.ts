@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import {tmpdir} from 'node:os';
-import {dirname, join} from 'node:path';
+import {dirname, join, resolve, sep} from 'node:path';
 import {promisify} from 'node:util';
 
 const run = promisify(execFile);
@@ -30,6 +30,114 @@ const gitEnv = (
   args.includes('core.untrackedCache=true')
     ? {...process.env, ...env}
     : {...process.env, GIT_OPTIONAL_LOCKS: '0', ...env};
+
+/**
+ * The config every git in a PR review's checkout runs with, so nothing the PR ships makes git run it: a relative
+ * `core.hooksPath` (husky's `.husky/_`, say) finds hooks in the checkout itself, and `reference-transaction`,
+ * `post-index-change` and the like fire on everyday commands, even `git status`. Also off there: an fsmonitor (whose
+ * path may be relative too), submodules, the user's attributes file and Git LFS's filters.
+ *
+ * Still in effect: filter, textconv and merge drivers the user's own config defines, which the PR's in-tree
+ * `.gitattributes` can name (git has no switch for in-tree attributes).
+ */
+export const REVIEW_SAFE_GIT: readonly string[] = [
+  '-c',
+  'core.hooksPath=/dev/null',
+  '-c',
+  'core.fsmonitor=false',
+  '-c',
+  'submodule.recurse=false',
+  '-c',
+  'core.attributesFile=/dev/null',
+  '-c',
+  'filter.lfs.smudge=',
+  '-c',
+  'filter.lfs.process=',
+  '-c',
+  'filter.lfs.required=false',
+];
+
+/** {@link REVIEW_SAFE_GIT} for commands that touch only this computer: no transport to a local repository either. */
+export const REVIEW_LOCAL_GIT: readonly string[] = [
+  ...REVIEW_SAFE_GIT,
+  '-c',
+  'protocol.file.allow=never',
+];
+
+/** The folders of PR review checkouts, as the app's records have them now (see `setReviewCheckouts`). */
+let reviewCheckouts: () => Iterable<string> = () => [];
+
+/**
+ * Says where PR review checkouts are: every local git run in one, whoever runs it, gets {@link REVIEW_LOCAL_GIT} and no
+ * optional locks. Asked on each run, so a checkout made or removed since counts at once.
+ */
+export function setReviewCheckouts(source: () => Iterable<string>): void {
+  reviewCheckouts = source;
+}
+
+const realPaths = new Map<string, string>();
+
+/** A folder with its links resolved, once it exists; kept, as checkouts don't move. */
+function realOf(path: string): string {
+  const known = realPaths.get(path);
+  if (known) return known;
+
+  try {
+    const real = realpathSync(path);
+    realPaths.set(path, real);
+
+    return real;
+  } catch {
+    return path;
+  }
+}
+
+const within = (path: string, folder: string) =>
+  path === folder || path.startsWith(folder + sep);
+
+/** Whether `cwd` is in a PR review checkout. */
+export function inReviewCheckout(cwd: string): boolean {
+  const asGiven = resolve(cwd);
+  const real = realOf(asGiven);
+
+  for (const folder of reviewCheckouts()) {
+    const f = resolve(folder);
+    const fReal = realOf(f);
+    if ([asGiven, real].some(p => within(p, f) || within(p, fReal)))
+      return true;
+  }
+
+  return false;
+}
+
+/**
+ * The config the agent harness's own git lookups (its status and HEAD reads) run with in a session on `dirs`:
+ * {@link REVIEW_LOCAL_GIT} when any is a PR review checkout, or the session is a PR review's run; none otherwise, so a
+ * chat thread's status keeps its fsmonitor.
+ */
+export function harnessGitConfig(
+  dirs: readonly string[],
+  prRun = false,
+): readonly string[] | undefined {
+  return prRun || dirs.some(inReviewCheckout) ? REVIEW_LOCAL_GIT : undefined;
+}
+
+/**
+ * How git runs in `cwd`: its arguments with `config` put first, and its environment. In a PR review checkout the
+ * config is {@link REVIEW_LOCAL_GIT} and optional locks are off, so a status writes no index that would fire a hook.
+ */
+export function localGitCall(
+  cwd: string,
+  args: readonly string[],
+  env?: Record<string, string>,
+): {config: readonly string[]; env: NodeJS.ProcessEnv} {
+  if (!inReviewCheckout(cwd)) return {config: [], env: gitEnv(args, env)};
+
+  return {
+    config: REVIEW_LOCAL_GIT,
+    env: {...process.env, ...env, GIT_OPTIONAL_LOCKS: '0'},
+  };
+}
 
 /** Caps concurrent local `git` child processes so a multi-hook refresh burst cannot saturate CPU/I/O on large repos. */
 export const MAX_CONCURRENT_GIT = 8;
@@ -147,7 +255,7 @@ const READONLY_GIT_CMDS = new Set([
   'shortlog',
 ]);
 
-const READONLY_GIT_TIMEOUT_MS = 60_000;
+export const READONLY_GIT_TIMEOUT_MS = 60_000;
 
 function gitTimeoutMs(args: readonly string[]): number | undefined {
   for (let i = 0; i < args.length; i++) {
@@ -173,8 +281,9 @@ function gitTimeoutMs(args: readonly string[]): number | undefined {
 export const localGit: GitHost = {
   async git(cwd, args, env = {}) {
     return withGitSlot(async () => {
-      const {stdout} = await run('git', ['-C', cwd, ...args], {
-        env: gitEnv(args, env),
+      const call = localGitCall(cwd, args, env);
+      const {stdout} = await run('git', ['-C', cwd, ...call.config, ...args], {
+        env: call.env,
         maxBuffer: 256 * 1024 * 1024,
         timeout: gitTimeoutMs(args),
       });
@@ -185,10 +294,11 @@ export const localGit: GitHost = {
   async gitRaw(cwd, args, env) {
     return withGitSlot(async () => {
       try {
-        const {stdout} = await run('git', [...args], {
+        const call = localGitCall(cwd, args, env);
+        const {stdout} = await run('git', [...call.config, ...args], {
           cwd,
           maxBuffer: 20 * 1024 * 1024,
-          env: gitEnv(args, env),
+          env: call.env,
           timeout: gitTimeoutMs(args),
         });
 
@@ -267,12 +377,12 @@ export function localGitBuffer(
       new Promise((resolve, reject) =>
         execFile(
           'git',
-          [...args],
+          [...localGitCall(cwd, args).config, ...args],
           {
             cwd,
             encoding: 'buffer',
             maxBuffer: 512 * 1024 * 1024,
-            env: gitEnv(args),
+            env: localGitCall(cwd, args).env,
           },
           (err, stdout, stderr) =>
             err
@@ -292,9 +402,10 @@ export function localGitWithInput(
   return withGitSlot(
     () =>
       new Promise((resolve, reject) => {
-        const child = spawn('git', [...args], {
+        const call = localGitCall(cwd, args);
+        const child = spawn('git', [...call.config, ...args], {
           cwd,
-          env: gitEnv(args),
+          env: call.env,
         });
 
         const chunks: Buffer[] = [];
@@ -328,8 +439,8 @@ export function localGitProbe(
       new Promise(done =>
         execFile(
           'git',
-          ['-C', cwd, ...args],
-          {timeout: timeoutMs, env: gitEnv(args)},
+          ['-C', cwd, ...localGitCall(cwd, args).config, ...args],
+          {timeout: timeoutMs, env: localGitCall(cwd, args).env},
           (error, stdout) => {
             if (!error) return done({code: 0, stdout});
             const code = typeof error.code === 'number' ? error.code : null;

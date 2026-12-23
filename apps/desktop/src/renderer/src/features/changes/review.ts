@@ -24,6 +24,10 @@ export interface ReviewComment {
   text: string;
   /** When it was made, for its place among the thread's quotes in the tray; comments saved before have none. */
   at?: number;
+  /** In PR Review mode, the PR head it was made on; a comment for another head is held back from Submit. */
+  sha?: string;
+  /** The head moved since it was made, and it needs another look before it goes out. */
+  recheck?: boolean;
 }
 
 /** Where a new comment goes and what it says; the review gives it its id, time and comparison. */

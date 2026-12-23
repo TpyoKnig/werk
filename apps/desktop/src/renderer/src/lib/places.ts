@@ -1,5 +1,6 @@
 import type {Placement, ThreadSummary} from '@n8n-werk/protocol/host-api/types';
 
+import {isHiddenThread} from './hidden-thread';
 import {host} from './host';
 import {viewState} from './view-state';
 
@@ -87,7 +88,7 @@ export function latestThreadIn(
       t.orchestratorGroupId ||
       t.archivedAt ||
       t.automationId ||
-      t.reviewOf ||
+      isHiddenThread(t) ||
       t.privateTo
     )
       continue;
@@ -269,7 +270,8 @@ export async function returnToProject(
   for (const t of threads) {
     if (t.projectId !== projectId || (!projectsOn && t.orchestratorGroupId))
       continue;
-    if (t.archivedAt || t.automationId || t.reviewOf || t.privateTo) continue;
+    if (t.archivedAt || t.automationId || isHiddenThread(t) || t.privateTo)
+      continue;
     if (!latest || t.updatedAt > latest.updatedAt) latest = t;
   }
 

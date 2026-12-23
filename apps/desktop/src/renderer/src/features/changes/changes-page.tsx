@@ -60,12 +60,7 @@ import {AskCard} from './ask-card';
 import {OpenablePath} from './change-card';
 import {CommitWarning} from './commit-flow';
 import {DiffLayoutToggle} from './diff-layout';
-import {
-  browserMountEnv,
-  DiffMounts,
-  SPLIT_LIMITS,
-  UNIFIED_LIMITS,
-} from './diff-mounts';
+import type {DiffMounts} from './diff-mounts';
 import {DiffStat, FilePath} from './diff-stat';
 import type {Draft} from './diff-viewer';
 import type {FileChange} from './file-changes';
@@ -88,8 +83,10 @@ import {
   type ReviewDraft,
   setReviewSummary,
 } from './review-drafts';
+import {onTheirLines} from './review-post';
 import {useCommitFlow} from './use-commit-flow';
 import {useDiffLayout} from './use-diff-layout';
+import {useDiffMounts} from './use-diff-mounts';
 import {
   fileStatus,
   type LoadedDiff,
@@ -102,16 +99,16 @@ import type {ReviewApi} from './use-review';
 // The toolbar includes the gap above the first card, so a stuck file header keeps the same gap and the code
 // scrolling past it stays hidden. Its height can grow when controls wrap, so we publish its measured height in a
 // CSS custom property for stuck file headers and anchor scroll margins.
-const TOOLBAR_HEIGHT_VAR = '--changes-toolbar-h';
+export const TOOLBAR_HEIGHT_VAR = '--changes-toolbar-h';
 const BELOW_TOOLBAR = 'top-[var(--changes-toolbar-h,4rem)]';
 const SCROLL_BELOW_TOOLBAR = 'scroll-mt-[var(--changes-toolbar-h,4rem)]';
 
 // The toolbar's actions sit in the same recessed track as the segmented controls, with soft inner separators
 // and rounded inner hover pills.
-const ACTIONS =
+export const ACTIONS =
   'flex h-[30px] shrink-0 items-center gap-0.5 rounded-(--radius-control) border border-hairline bg-floor p-0.5 text-[12px]';
 
-const IN_GROUP =
+export const IN_GROUP =
   'h-full rounded-[calc(var(--radius-control)-2px)] border-0 bg-transparent px-2 text-[12px] text-ink hover:bg-floor-hover hover:text-ink aria-expanded:bg-selected aria-expanded:shadow-(--shadow-card-edge)';
 
 // Shared by the commit and review popovers.
@@ -176,21 +173,7 @@ export function ChangesPage({
   const {comments, viewed} = review;
   const [diffLayout, setDiffLayout] = useDiffLayout();
   const splitDiffs = diffLayout === 'split';
-  // Switching layout rebuilds every built diff, so it starts a fresh set: only the cards near the view build at once.
-  const [built, setBuilt] = useState(() => ({
-    split: splitDiffs,
-    mounts: newMounts(splitDiffs),
-  }));
-
-  if (built.split !== splitDiffs) {
-    setBuilt({
-      split: splitDiffs,
-      mounts: newMounts(splitDiffs),
-    });
-  }
-
-  const mounts = built.mounts;
-  useEffect(() => () => mounts.stop(), [mounts]);
+  const mounts = useDiffMounts(splitDiffs);
   const onToggleViewed = review.toggleViewed;
   const isBranchScope = scope?.mode === 'branch';
   const showScope = Boolean(
@@ -680,14 +663,6 @@ export function ChangesPage({
   }
 }
 
-/** The scheduler for one diff layout: side-by-side diffs keep fewer editors. */
-function newMounts(split: boolean): DiffMounts {
-  return new DiffMounts(
-    browserMountEnv(scrollParent),
-    split ? SPLIT_LIMITS : UNIFIED_LIMITS,
-  );
-}
-
 /** How far outside the scroll container a file's diff builds at once if it wasn't built ahead. */
 const MOUNT_MARGIN = '1200px 0px';
 
@@ -804,13 +779,17 @@ function useDiffMount(
 }
 
 /** Roughly the height a diff will take, from its changed lines and the context shown around them. */
-function placeholderHeight(change: FileChange, diff: LoadedDiff): number {
+function placeholderHeight(
+  change: FileChange,
+  diff: LoadedDiff | undefined,
+): number {
   const {additions, deletions} = lineStats(change, diff);
 
   return Math.min(additions + deletions + 7, 400) * 19;
 }
 
-function FileCard({
+export function FileCard({
+  intro,
   diff,
   change,
   sideBySide,
@@ -828,14 +807,31 @@ function FileCard({
   onAddComment,
   onAsk,
   notes,
+  reveal,
   commentEdits,
   onEditComment,
   onDeleteComment,
   mounts,
+  pending,
+  lineLabels,
+  readOnly,
 }: {
   mounts: DiffMounts;
+  /** Shown at the top of the open card, above the diff: e.g. what the guide says about the file. */
+  intro?: ReactNode;
+  /** The number each line of the diff shows, when it holds only part of the file (see `DiffViewer`). */
+  lineLabels?: ComponentProps<typeof DiffViewer>['lineLabels'];
+  /** Nothing to comment on: the diff shows, without the "+" that starts a comment. */
+  readOnly?: boolean;
+  /**
+   * Shown while the diff loads, in a box as tall as the diff is likely to be, so the cards below keep their place and
+   * only those near the view mount an editor when it lands. Without it, the card says "Loading diff…" in one line.
+   */
+  pending?: ReactNode;
   onAsk?: (key: string, text: string) => void;
   notes?: ComponentProps<typeof DiffViewer>['notes'];
+  /** Lines to unfold and show in the diff, e.g. a finding's picked elsewhere. */
+  reveal?: ComponentProps<typeof DiffViewer>['reveal'];
   /** Undefined while it loads. */
   diff: LoadedDiff | undefined;
   change: FileChange;
@@ -997,7 +993,19 @@ function FileCard({
         // clip, not hidden: a hidden box can still be scrolled by focus, and Monaco's find scrolled it to keep its
         // widget in view, shifting the code inside the card where the page couldn't follow.
         <div className="overflow-clip rounded-b-(--radius-card)">
-          {diff === undefined ? (
+          {intro && (
+            <div className="border-b border-hairline bg-surface px-4 py-2.5 text-[13px] leading-relaxed text-body">
+              {intro}
+            </div>
+          )}
+          {diff === undefined && pending !== undefined ? (
+            <div
+              className="flex flex-col items-center px-4 py-6 text-center type-small text-muted-ink"
+              style={{height: placeholderHeight(change, undefined)}}
+            >
+              {pending}
+            </div>
+          ) : diff === undefined ? (
             <p className="px-4 py-6 text-center type-small text-muted-ink">
               Loading diff…
             </p>
@@ -1025,16 +1033,18 @@ function FileCard({
                 setMeasuredHeight(prev => (prev === h ? prev : h));
                 settled();
               }}
+              lineLabels={lineLabels}
               comments={comments}
               commentNumbers={commentNumbers}
               drafts={drafts}
               reviewing={reviewing}
-              onStartDraft={onStartDraft}
+              onStartDraft={readOnly ? undefined : onStartDraft}
               onChangeDraft={onChangeDraft}
               onCancelDraft={onCancelDraft}
               onAddComment={onAddComment}
               onAsk={onAsk}
               notes={notes}
+              reveal={reveal}
               commentEdits={commentEdits}
               onEditComment={onEditComment}
               onDeleteComment={onDeleteComment}
@@ -1083,7 +1093,7 @@ function AllReviewed({
 }
 
 /** The hairline between two actions in the toolbar's group. */
-function GroupSeparator() {
+export function GroupSeparator() {
   return (
     <span aria-hidden className="mx-0.5 h-3.5 w-px shrink-0 bg-hairline-soft" />
   );
@@ -1377,6 +1387,37 @@ export interface ReviewMenuProps {
   branchView?: boolean;
   defaultDestination?: 'agent' | 'github';
   onPostPrReview?: (input: PostPrReviewInput) => Promise<PostPrReviewResult>;
+  /** PR Review mode: the review goes to GitHub only, with no Local agent tab. */
+  githubOnly?: boolean;
+  /** How many comments are held back for a re-check; they stay after Submit. */
+  held?: number;
+  /**
+   * Why the review can't be posted now, e.g. the PR has new commits; null when it can. Absent, the menu works it out
+   * from the view and the comments (see `githubBlocked`).
+   */
+  blocked?: string | null;
+  /**
+   * What goes to GitHub: the comments on lines, text for the review's body after the summary, and the ids of the
+   * comments that went (they leave the list after posting; the rest stay). Without it every comment goes on its lines
+   * (see `onTheirLines`).
+   */
+  toPost?: (comments: ReviewComment[]) => {
+    comments: PostPrReviewInput['comments'];
+    body: string;
+    sent: string[];
+  };
+  /**
+   * Like `toPost`, with every comment in the review's body: offered when GitHub refused the review over a comment's
+   * lines. Without it that's not offered.
+   */
+  toPostInBody?: ReviewMenuProps['toPost'];
+  /** Whether a failed post was GitHub refusing what the review holds, so `toPostInBody` can get it through. */
+  isRejected?: (message: string) => boolean;
+  /** Marks a comment held for a re-check in the list, with Re-confirm. */
+  isHeld?: (comment: ReviewComment) => boolean;
+  onReconfirm?: (id: string) => void;
+  /** Offered once the review is posted: ends the review. Without it the menu just closes. */
+  onDone?: () => void;
 }
 
 const isDestination = (v: unknown): v is 'agent' | 'github' =>
@@ -1399,6 +1440,15 @@ export function ReviewMenu({
   branchView = false,
   defaultDestination = 'agent',
   onPostPrReview,
+  githubOnly = false,
+  held = 0,
+  blocked: blockedBy,
+  toPost = onTheirLines,
+  toPostInBody,
+  isRejected,
+  isHeld,
+  onReconfirm,
+  onDone,
 }: ReviewMenuProps): ReactNode {
   const {threadId, comments, quotes} = review;
   const count = comments.length + quotes.length;
@@ -1414,7 +1464,12 @@ export function ReviewMenu({
     isDestination,
   );
 
-  const dest: 'agent' | 'github' = canPostPr ? savedDest : 'agent';
+  const dest: 'agent' | 'github' = githubOnly
+    ? 'github'
+    : canPostPr
+      ? savedDest
+      : 'agent';
+
   // A pick holds for the PR head it was made on: another head, or the next review after posting, starts back at
   // Comment, so an approval never carries over to code the user didn't pick it for.
   const pickedFor = pr && reviewedHead ? `${pr.number}@${reviewedHead}` : null;
@@ -1439,6 +1494,9 @@ export function ReviewMenu({
   const setPostError = (message: string | null) =>
     setPostErr(message ? {message, for: pickedFor} : null);
 
+  // Set once a review went out, while the menu offers Done; only with `onDone`.
+  const [posted, setPosted] = useState<PostPrReviewResult | null>(null);
+
   const updateSummary = (text: string) => {
     setSummary(text);
     setReviewSummary(threadId, text);
@@ -1448,42 +1506,51 @@ export function ReviewMenu({
   const canSendAgent =
     !posting && !running && (count > 0 || summary.trim() !== '');
 
-  const blocked = pr
-    ? githubBlocked(pr.number, branchView, reviewedHead, comments)
-    : null;
+  const blocked =
+    blockedBy !== undefined
+      ? blockedBy
+      : pr
+        ? githubBlocked(pr.number, branchView, reviewedHead, comments)
+        : null;
 
   const canPostGithub =
     canPostPr &&
     !blocked &&
     !posting &&
-    (event === 'APPROVE' || comments.length > 0 || summary.trim() !== '');
+    (event === 'APPROVE' || comments.length > held || summary.trim() !== '');
 
   const canSubmit = dest === 'github' ? canPostGithub : canSendAgent;
 
-  const submit = () => {
+  const submit = (inBody = false) => {
     if (dest === 'github') {
       if (!canPostGithub || !pr || !reviewedHead || !onPostPrReview) return;
       setPosting(true);
       setPostError(null);
-      const posted = comments.map(c => c.id);
+      const out = (inBody && toPostInBody ? toPostInBody : toPost)(comments);
       void onPostPrReview({
         prNumber: pr.number,
         headSha: reviewedHead,
         event,
-        body: summary.trim(),
-        comments: comments.map(c => ({
-          path: c.path,
-          side: c.side === 'old' ? 'LEFT' : 'RIGHT',
-          line: c.endLine,
-          ...(c.startLine < c.endLine ? {startLine: c.startLine} : {}),
-          body: c.text,
-        })),
+        body: [summary.trim(), out.body].filter(Boolean).join('\n\n'),
+        comments: out.comments,
       })
         .then(res => {
-          // Only the comments that went out: others written while it posted stay.
-          review.removeComments(posted);
+          // Only what went leaves; held comments, and anything added or changed while it posted, stay.
+          review.removeComments(out.sent);
           updateSummary('');
           setEvent('COMMENT');
+
+          if (onDone) {
+            setPosted(res);
+            notify(
+              res.url
+                ? `Posted review to PR #${pr.number}: ${res.url}`
+                : `Submitted review on PR #${pr.number}`,
+            );
+
+            return;
+          }
+
           setOpen(false);
           notify(
             res.url
@@ -1530,6 +1597,7 @@ export function ReviewMenu({
         onClick={() => {
           setSummary(getReviewSummary(threadId));
           if (!open) setPostError(null);
+          setPosted(null);
           setOpen(!open);
         }}
       >
@@ -1550,248 +1618,361 @@ export function ReviewMenu({
             className="fixed inset-0 z-40 cursor-default"
             onClick={() => setOpen(false)}
           />
-          <div className={POPOVER}>
-            <div className="flex items-center justify-between px-3 pt-3 pb-2.5">
-              <span className="flex items-center gap-1.5 type-small font-medium text-ink">
-                Review changes
-                {count > 0 && (
-                  <span className="type-caption font-normal text-muted-ink">
-                    · {count}
-                  </span>
-                )}
-              </span>
-              {fileCount > 0 && (
-                <span className="type-caption text-muted-soft">
-                  {fileCount} {fileCount === 1 ? 'file' : 'files'}
+          {posted && pr && onDone ? (
+            <ReviewPosted
+              number={pr.number}
+              url={posted.url}
+              held={held}
+              onKeep={() => setOpen(false)}
+              onDone={() => {
+                setOpen(false);
+                onDone();
+              }}
+            />
+          ) : (
+            <div className={POPOVER}>
+              <div className="flex items-center justify-between px-3 pt-3 pb-2.5">
+                <span className="flex items-center gap-1.5 type-small font-medium text-ink">
+                  Review changes
+                  {count > 0 && (
+                    <span className="type-caption font-normal text-muted-ink">
+                      · {count}
+                    </span>
+                  )}
                 </span>
-              )}
-            </div>
-            {canPostPr && pr && (
-              <div className="space-y-1.5 border-b border-hairline px-3 pb-3">
-                <div
-                  role="tablist"
-                  aria-label="Review destination"
-                  className="grid grid-cols-2 rounded-(--radius-control) border border-hairline bg-floor p-0.5 text-[12px]"
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={dest === 'github'}
-                    onClick={() => {
-                      setSavedDest('github');
-                      setPostError(null);
-                    }}
-                    className={cn(
-                      'flex cursor-pointer items-center justify-center gap-1.5 rounded-[calc(var(--radius-control)-2px)] px-2 py-1 transition-colors',
-                      dest === 'github'
-                        ? 'bg-surface font-medium text-ink shadow-xs'
-                        : 'text-muted-ink hover:text-ink',
-                    )}
-                  >
-                    <GitPullRequestIcon size={12} />
-                    <span>GitHub PR #{pr.number}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={dest === 'agent'}
-                    onClick={() => {
-                      setSavedDest('agent');
-                      setPostError(null);
-                    }}
-                    className={cn(
-                      'flex cursor-pointer items-center justify-center gap-1.5 rounded-[calc(var(--radius-control)-2px)] px-2 py-1 transition-colors',
-                      dest === 'agent'
-                        ? 'bg-surface font-medium text-ink shadow-xs'
-                        : 'text-muted-ink hover:text-ink',
-                    )}
-                  >
-                    <SparklesIcon size={12} />
-                    <span>Local agent</span>
-                  </button>
-                </div>
-                {dest === 'github' && (
-                  <div
-                    role="radiogroup"
-                    aria-label="Review verdict"
-                    className="grid grid-cols-3 rounded-(--radius-control) border border-hairline bg-floor p-0.5 text-[12px]"
-                  >
-                    {PR_EVENTS.map(opt => (
+                <span className="flex items-center gap-2 type-caption text-muted-soft">
+                  {held > 0 && (
+                    <span className="text-warning-ink">
+                      {held} held for re-check
+                    </span>
+                  )}
+                  {fileCount > 0 && (
+                    <span>
+                      {fileCount} {fileCount === 1 ? 'file' : 'files'}
+                    </span>
+                  )}
+                </span>
+              </div>
+              {canPostPr && pr && (
+                <div className="space-y-1.5 border-b border-hairline px-3 pb-3">
+                  {!githubOnly && (
+                    <div
+                      role="tablist"
+                      aria-label="Review destination"
+                      className="grid grid-cols-2 rounded-(--radius-control) border border-hairline bg-floor p-0.5 text-[12px]"
+                    >
                       <button
-                        key={opt.value}
                         type="button"
-                        role="radio"
-                        aria-checked={event === opt.value}
-                        onClick={() => setEvent(opt.value)}
+                        role="tab"
+                        aria-selected={dest === 'github'}
+                        onClick={() => {
+                          setSavedDest('github');
+                          setPostError(null);
+                        }}
                         className={cn(
-                          'flex cursor-pointer items-center justify-center gap-1 rounded-[calc(var(--radius-control)-2px)] px-2 py-1 transition-colors',
-                          event === opt.value
+                          'flex cursor-pointer items-center justify-center gap-1.5 rounded-[calc(var(--radius-control)-2px)] px-2 py-1 transition-colors',
+                          dest === 'github'
                             ? 'bg-surface font-medium text-ink shadow-xs'
                             : 'text-muted-ink hover:text-ink',
                         )}
                       >
-                        {event === opt.value && <CheckIcon size={11} />}
-                        <span>{opt.label}</span>
+                        <GitPullRequestIcon size={12} />
+                        <span>GitHub PR #{pr.number}</span>
                       </button>
-                    ))}
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={dest === 'agent'}
+                        onClick={() => {
+                          setSavedDest('agent');
+                          setPostError(null);
+                        }}
+                        className={cn(
+                          'flex cursor-pointer items-center justify-center gap-1.5 rounded-[calc(var(--radius-control)-2px)] px-2 py-1 transition-colors',
+                          dest === 'agent'
+                            ? 'bg-surface font-medium text-ink shadow-xs'
+                            : 'text-muted-ink hover:text-ink',
+                        )}
+                      >
+                        <SparklesIcon size={12} />
+                        <span>Local agent</span>
+                      </button>
+                    </div>
+                  )}
+                  {dest === 'github' && (
+                    <div
+                      role="radiogroup"
+                      aria-label="Review verdict"
+                      className="grid grid-cols-3 rounded-(--radius-control) border border-hairline bg-floor p-0.5 text-[12px]"
+                    >
+                      {PR_EVENTS.map(opt => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={event === opt.value}
+                          onClick={() => setEvent(opt.value)}
+                          className={cn(
+                            'flex cursor-pointer items-center justify-center gap-1 rounded-[calc(var(--radius-control)-2px)] px-2 py-1 transition-colors',
+                            event === opt.value
+                              ? 'bg-surface font-medium text-ink shadow-xs'
+                              : 'text-muted-ink hover:text-ink',
+                          )}
+                        >
+                          {event === opt.value && <CheckIcon size={11} />}
+                          <span>{opt.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+              <div className="space-y-2.5 p-3">
+                {comments.length > 0 && (
+                  <ul className="max-h-60 divide-y divide-hairline-soft overflow-y-auto overscroll-contain rounded-(--radius-control) border border-hairline-soft bg-surface">
+                    {comments.map((c, i) => {
+                      const name = c.path.split('/').pop() ?? c.path;
+                      const heldHere = isHeld?.(c) ?? false;
+
+                      return (
+                        <li
+                          key={c.id}
+                          className="group flex items-start transition-colors hover:bg-floor-hover"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOpen(false);
+                              onSelect(c);
+                            }}
+                            className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 px-3 py-2 text-left"
+                          >
+                            <span className="mt-[1px]">
+                              <CommentPin n={i + 1} />
+                            </span>
+                            <span className="flex min-w-0 flex-1 flex-col items-start gap-1">
+                              <span className="line-clamp-2 type-small leading-snug text-ink">
+                                {c.text}
+                              </span>
+                              <span className="flex max-w-full flex-wrap items-center gap-1.5">
+                                <span
+                                  className={cn(
+                                    QUOTE_TAG,
+                                    'font-mono text-[11px]',
+                                  )}
+                                >
+                                  {name} · {lineLabel(c)}
+                                </span>
+                                {(() => {
+                                  // A held comment says so below; it isn't also an issue to post.
+                                  const issue =
+                                    dest === 'github' && !heldHere
+                                      ? commentGithubIssue(c, reviewedHead)
+                                      : null;
+
+                                  if (issue) {
+                                    return (
+                                      <span className="truncate rounded bg-warning-soft px-1.5 py-px text-[10.5px] font-medium text-warning-ink">
+                                        {issue}
+                                      </span>
+                                    );
+                                  }
+
+                                  return c.stage && c.stage !== 'unstaged' ? (
+                                    <span className="truncate type-caption text-muted-soft">
+                                      {c.base ?? c.stage}
+                                    </span>
+                                  ) : null;
+                                })()}
+                                {heldHere && (
+                                  <span className="type-caption font-medium text-warning-ink">
+                                    Needs re-check
+                                  </span>
+                                )}
+                              </span>
+                            </span>
+                          </button>
+                          {heldHere && onReconfirm && (
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              className="mt-1.5 shrink-0 text-muted-ink hover:text-ink"
+                              title="It still applies to the PR as it is now: send it with the review"
+                              onClick={() => onReconfirm(c.id)}
+                            >
+                              Re-confirm
+                            </Button>
+                          )}
+                          <Button
+                            variant="ghost"
+                            size="icon-xs"
+                            aria-label="Delete comment"
+                            title="Delete comment"
+                            className="mt-2 mr-2 shrink-0 rounded-full text-muted-soft opacity-0 transition-opacity group-hover:opacity-100 hover:text-error-ink focus-visible:opacity-100"
+                            onClick={() =>
+                              review.setComments(
+                                comments.filter(item => item.id !== c.id),
+                              )
+                            }
+                          >
+                            <XIcon className="size-3.5" />
+                          </Button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+                {quotes.length > 0 && (
+                  <div className="px-0.5 type-caption text-muted-ink">
+                    {quotes.length} from the thread
                   </div>
                 )}
-              </div>
-            )}
-            <div className="space-y-2.5 p-3">
-              {comments.length > 0 && (
-                <ul className="max-h-60 divide-y divide-hairline-soft overflow-y-auto overscroll-contain rounded-(--radius-control) border border-hairline-soft bg-surface">
-                  {comments.map((c, i) => {
-                    const name = c.path.split('/').pop() ?? c.path;
-
-                    return (
-                      <li
-                        key={c.id}
-                        className="group flex items-start transition-colors hover:bg-floor-hover"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setOpen(false);
-                            onSelect(c);
-                          }}
-                          className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 px-3 py-2 text-left"
-                        >
-                          <span className="mt-[1px]">
-                            <CommentPin n={i + 1} />
-                          </span>
-                          <span className="flex min-w-0 flex-1 flex-col items-start gap-1">
-                            <span className="line-clamp-2 type-small leading-snug text-ink">
-                              {c.text}
-                            </span>
-                            <span className="flex max-w-full flex-wrap items-center gap-1.5">
-                              <span
-                                className={cn(
-                                  QUOTE_TAG,
-                                  'font-mono text-[11px]',
-                                )}
-                              >
-                                {name} · {lineLabel(c)}
-                              </span>
-                              {(() => {
-                                const issue =
-                                  dest === 'github'
-                                    ? commentGithubIssue(c, reviewedHead)
-                                    : null;
-
-                                if (issue) {
-                                  return (
-                                    <span className="truncate rounded bg-warning-soft px-1.5 py-px text-[10.5px] font-medium text-warning-ink">
-                                      {issue}
-                                    </span>
-                                  );
-                                }
-
-                                return c.stage && c.stage !== 'unstaged' ? (
-                                  <span className="truncate type-caption text-muted-soft">
-                                    {c.base ?? c.stage}
-                                  </span>
-                                ) : null;
-                              })()}
-                            </span>
-                          </span>
-                        </button>
-                        <Button
-                          variant="ghost"
-                          size="icon-xs"
-                          aria-label="Delete comment"
-                          title="Delete comment"
-                          className="mt-2 mr-2 shrink-0 rounded-full text-muted-soft opacity-0 transition-opacity group-hover:opacity-100 hover:text-error-ink focus-visible:opacity-100"
-                          onClick={() =>
-                            review.setComments(
-                              comments.filter(item => item.id !== c.id),
-                            )
-                          }
-                        >
-                          <XIcon className="size-3.5" />
-                        </Button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-              {quotes.length > 0 && (
-                <div className="px-0.5 type-caption text-muted-ink">
-                  {quotes.length} from the thread
-                </div>
-              )}
-              {dest === 'agent' && running && (
-                <p className="px-0.5 type-caption text-muted-ink">
-                  Send when the agent finishes working.
-                </p>
-              )}
-              {dest === 'github' && blocked && (
-                <div
-                  role="status"
-                  className="flex items-start gap-2 rounded-(--radius-control) border border-warning-ink/25 bg-warning-soft px-2.5 py-2 text-[12px] leading-snug text-warning-ink"
-                >
-                  <AlertTriangleIcon size={14} className="mt-0.5 shrink-0" />
-                  <span>{blocked}</span>
-                </div>
-              )}
-              {postError && <div className={ERROR_BANNER}>{postError}</div>}
-              <div className="rounded-(--radius-control) border border-hairline bg-surface transition-shadow focus-within:ring-1 focus-within:ring-hairline">
-                <textarea
-                  value={summary}
-                  disabled={posting}
-                  rows={2}
-                  autoFocus
-                  aria-label="Review note"
-                  placeholder={
-                    dest === 'github' && pr
-                      ? `Leave a review summary on PR #${pr.number}…`
-                      : 'Add a note for the agent…'
-                  }
-                  className="block w-full resize-none bg-transparent px-3 pt-2.5 pb-1.5 text-[12.5px] leading-[1.45] text-ink placeholder:text-muted-soft focus:outline-none"
-                  onChange={e => updateSummary(e.target.value)}
-                  onKeyDown={e => {
-                    if (e.key === 'Escape') {
-                      e.preventDefault();
-                      setOpen(false);
-                    }
-
-                    if (isShortcut('submit-field', e)) {
-                      e.preventDefault();
-                      submit();
-                    }
-                  }}
-                />
-
-                <div className="flex items-center justify-end gap-2 px-2 pb-2">
-                  <span className="mr-auto px-1 type-caption text-muted-soft">
-                    {shortcutHint('submit-field', '↵', {spaced: true})}
-                  </span>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setOpen(false)}
+                {dest === 'agent' && running && (
+                  <p className="px-0.5 type-caption text-muted-ink">
+                    Send when the agent finishes working.
+                  </p>
+                )}
+                {dest === 'github' && blocked && (
+                  <div
+                    role="status"
+                    className="flex items-start gap-2 rounded-(--radius-control) border border-warning-ink/25 bg-warning-soft px-2.5 py-2 text-[12px] leading-snug text-warning-ink"
                   >
-                    Cancel
-                  </Button>
-                  <Button size="sm" disabled={!canSubmit} onClick={submit}>
-                    {posting && (
-                      <LoaderIcon size={13} className="animate-spin" />
+                    <AlertTriangleIcon size={14} className="mt-0.5 shrink-0" />
+                    <span>{blocked}</span>
+                  </div>
+                )}
+                {postError && (
+                  <div className={ERROR_BANNER}>
+                    {postError}
+                    {toPostInBody && isRejected?.(postError) && (
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        className="mt-2 flex"
+                        disabled={posting}
+                        onClick={() => submit(true)}
+                      >
+                        Post with all comments in the body
+                      </Button>
                     )}
-                    {dest === 'github' ? (
-                      <>
-                        <span>Post to GitHub</span>
-                        <ExternalLinkIcon size={12} />
-                      </>
-                    ) : (
-                      'Send to agent'
-                    )}
-                  </Button>
+                  </div>
+                )}
+                <div className="rounded-(--radius-control) border border-hairline bg-surface transition-shadow focus-within:ring-1 focus-within:ring-hairline">
+                  <textarea
+                    value={summary}
+                    disabled={posting}
+                    rows={2}
+                    autoFocus
+                    aria-label="Review note"
+                    placeholder={
+                      dest === 'github' && pr
+                        ? `Leave a review summary on PR #${pr.number}…`
+                        : 'Add a note for the agent…'
+                    }
+                    className="block w-full resize-none bg-transparent px-3 pt-2.5 pb-1.5 text-[12.5px] leading-[1.45] text-ink placeholder:text-muted-soft focus:outline-none"
+                    onChange={e => updateSummary(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setOpen(false);
+                      }
+
+                      if (isShortcut('submit-field', e)) {
+                        e.preventDefault();
+                        submit();
+                      }
+                    }}
+                  />
+
+                  <div className="flex items-center justify-end gap-2 px-2 pb-2">
+                    <span className="mr-auto px-1 type-caption text-muted-soft">
+                      {shortcutHint('submit-field', '↵', {spaced: true})}
+                    </span>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setOpen(false)}
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      size="sm"
+                      disabled={!canSubmit}
+                      title={
+                        dest === 'github' ? (blocked ?? undefined) : undefined
+                      }
+                      onClick={() => submit()}
+                    >
+                      {posting && (
+                        <LoaderIcon size={13} className="animate-spin" />
+                      )}
+                      {dest === 'github' ? (
+                        <>
+                          <span>Post to GitHub</span>
+                          <ExternalLinkIcon size={12} />
+                        </>
+                      ) : (
+                        'Send to agent'
+                      )}
+                    </Button>
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
+          )}
         </>
       )}
+    </div>
+  );
+}
+
+/** After a PR review went out from PR Review mode: where it is, and Done to end the review. */
+function ReviewPosted({
+  number,
+  url,
+  held,
+  onKeep,
+  onDone,
+}: {
+  number: number;
+  url?: string;
+  held: number;
+  onKeep: () => void;
+  onDone: () => void;
+}) {
+  return (
+    <div className={POPOVER}>
+      <div className="flex flex-col gap-1 px-3.5 pt-3 pb-2">
+        <span className="flex items-center gap-1.5 type-small font-medium text-ink">
+          <CircleCheckIcon size={14} className="text-success-ink" />
+          Review posted to PR #{number}
+        </span>
+        <span className="type-caption text-muted-ink">
+          {held > 0
+            ? `${held} held for re-check ${held === 1 ? 'stays' : 'stay'} here. Close the review when you're done with it.`
+            : "Close the review when you're done with it."}
+        </span>
+      </div>
+      <div className="flex items-center justify-end gap-2 border-t border-hairline px-3 py-2">
+        {url && (
+          <a
+            href={url}
+            target="_blank"
+            rel="noreferrer"
+            className="mr-auto inline-flex items-center gap-1 px-1 type-caption text-muted-ink hover:text-ink"
+          >
+            View on GitHub
+            <ExternalLinkIcon size={12} />
+          </a>
+        )}
+        <Button variant="ghost" size="sm" onClick={onKeep}>
+          Keep reviewing
+        </Button>
+        <Button size="sm" onClick={onDone}>
+          <CheckIcon size={13} />
+          Done
+        </Button>
+      </div>
     </div>
   );
 }

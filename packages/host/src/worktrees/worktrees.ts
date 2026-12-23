@@ -213,7 +213,19 @@ export async function existingBranchWorktrees(
   existing: string,
   g: Git = localRepos,
   copy: readonly string[] = [],
+  /**
+   * `noCheckout`: each worktree gets its branch and HEAD but no files yet (`git worktree add --no-checkout`). `config`:
+   * `-c key=value` pairs `git worktree add` runs with.
+   */
+  options: {noCheckout?: boolean; config?: readonly string[]} = {},
 ): Promise<WorktreeRepo[]> {
+  const add = [
+    ...(options.config ?? []),
+    'worktree',
+    'add',
+    ...(options.noCheckout ? ['--no-checkout'] : []),
+  ];
+
   const first = roots[0];
   if (!first)
     throw new Error("None of this project's folders is a git repository.");
@@ -241,7 +253,7 @@ export async function existingBranchWorktrees(
     if (!remote && (await g.branchExists(root, branch))) {
       return {
         branch,
-        args: path => ['worktree', 'add', path, branch],
+        args: path => [...add, path, branch],
         created: false,
         base,
       };
@@ -254,15 +266,7 @@ export async function existingBranchWorktrees(
     ) {
       return {
         branch,
-        args: path => [
-          'worktree',
-          'add',
-          '--track',
-          '-b',
-          branch,
-          path,
-          existing,
-        ],
+        args: path => [...add, '--track', '-b', branch, path, existing],
         created: true,
         base,
       };
@@ -275,7 +279,7 @@ export async function existingBranchWorktrees(
 
     return {
       branch,
-      args: path => ['worktree', 'add', '-b', branch, path, start],
+      args: path => [...add, '-b', branch, path, start],
       created: true,
       base: start,
     };

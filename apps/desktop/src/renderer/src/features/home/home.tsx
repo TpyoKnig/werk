@@ -46,6 +46,7 @@ import {relativeTime} from '@/lib/relative-time';
 import {subscribeTheme} from '@/lib/theme';
 import {cn} from '@/lib/utils';
 
+import {isHiddenThread} from '../../lib/hidden-thread';
 import {BackdropHostContext} from './backdrop-host';
 
 export function StartError({
@@ -750,7 +751,7 @@ export function NewThread({
                   t.projectId === project.id &&
                   t.archivedAt === null &&
                   !t.automationId &&
-                  !t.reviewOf &&
+                  !isHiddenThread(t) &&
                   !t.privateTo,
               );
 

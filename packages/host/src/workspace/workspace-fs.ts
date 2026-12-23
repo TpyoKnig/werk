@@ -15,6 +15,7 @@ import type {
 import {fileView} from '@n8n-werk/protocol/host-api/preview';
 
 import type {AppContext} from '../app-context';
+import {localGitCall} from '../git/git-host';
 import {locateFile} from '../locate-file';
 import {ripgrepArgs} from '../search-args';
 
@@ -365,8 +366,12 @@ function gitIgnored(dir: string, names: string[]): Promise<Set<string>> {
       }
     };
 
-    const git = spawn('git', ['check-ignore', '--stdin'], {
+    const args = ['check-ignore', '--stdin'];
+    // As every local git: hardened in a PR review's checkout.
+    const call = localGitCall(dir, args);
+    const git = spawn('git', [...call.config, ...args], {
       cwd: dir,
+      env: call.env,
       stdio: ['pipe', 'pipe', 'ignore'],
     });
 

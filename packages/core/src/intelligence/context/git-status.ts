@@ -16,6 +16,12 @@ export interface GitStatusScan {
   entries: GitStatusEntry[];
 }
 
+/**
+ * `-c` settings git runs with for the harness's own lookups (status, rev-parse), put before the command: e.g. a PR
+ * review's checkout keeps its hooks and fsmonitor from running. None by default.
+ */
+export type HarnessGitConfig = readonly string[];
+
 const inFlight = new WeakMap<
   WorkspaceView,
   Map<string, Promise<GitStatusScan | undefined>>
@@ -31,6 +37,7 @@ const untrackedCacheOk = new WeakMap<WorkspaceView, Promise<boolean>>();
 export function scanGitStatus(
   sandbox: WorkspaceView,
   dir: string,
+  config: HarnessGitConfig = [],
 ): Promise<GitStatusScan | undefined> {
   let byDir = inFlight.get(sandbox);
 
@@ -39,15 +46,17 @@ export function scanGitStatus(
     inFlight.set(sandbox, byDir);
   }
 
-  const existing = byDir.get(dir);
+  // Scans with other settings aren't shared.
+  const key = [...config, dir].join('\0');
+  const existing = byDir.get(key);
   if (existing) return existing;
 
   const map = byDir;
-  const promise = runScan(sandbox, dir).finally(() => {
-    if (map.get(dir) === promise) map.delete(dir);
+  const promise = runScan(sandbox, dir, config).finally(() => {
+    if (map.get(key) === promise) map.delete(key);
   });
 
-  map.set(dir, promise);
+  map.set(key, promise);
 
   return promise;
 }
@@ -55,13 +64,18 @@ export function scanGitStatus(
 async function runScan(
   sandbox: WorkspaceView,
   dir: string,
+  config: HarnessGitConfig,
 ): Promise<GitStatusScan | undefined> {
   const git = async (args: string[]) => {
-    const r = await sandbox.run('git', ['--no-optional-locks', ...args], {
-      cwd: dir,
-      timeoutMs: GIT_TIMEOUT_MS,
-      maxBuffer: 8 << 20,
-    });
+    const r = await sandbox.run(
+      'git',
+      [...config, '--no-optional-locks', ...args],
+      {
+        cwd: dir,
+        timeoutMs: GIT_TIMEOUT_MS,
+        maxBuffer: 8 << 20,
+      },
+    );
 
     if (r.exitCode !== 0)
       throw new Error(r.stderr.trim() || `git exited with code ${r.exitCode}`);

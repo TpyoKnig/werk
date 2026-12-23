@@ -3,6 +3,7 @@ import type {
   ReviewFinding,
 } from '@n8n-werk/protocol/host-api/review';
 import {SparklesIcon, Undo2Icon} from 'lucide-react';
+import type {ReactNode} from 'react';
 
 import {Button} from '@/components/ui/button';
 import {cn} from '@/lib/utils';
@@ -25,13 +26,33 @@ function Pill({severity}: {severity: FindingSeverity}) {
   );
 }
 
+/** What a finding's actions and decided states say; PR Review mode approves and rejects instead. */
+export interface FindingWords {
+  add: string;
+  dismiss: string;
+  added: string;
+  dismissed: string;
+}
+
+const FINDING_WORDS: FindingWords = {
+  add: 'Add to review',
+  dismiss: 'Dismiss',
+  added: 'In your review',
+  dismissed: 'Dismissed',
+};
+
 /** An agent review's finding under its lines, in the same box as a question or a comment. */
 export function FindingNote({
   finding: f,
   onDecide,
+  pill,
+  words = FINDING_WORDS,
 }: {
   finding: ReviewFinding;
   onDecide: (decision: 'added' | 'dismissed' | null) => void;
+  /** Shown in place of the severity's pill, e.g. a P level with what it means. */
+  pill?: ReactNode;
+  words?: FindingWords;
 }) {
   // Decided: one line, so the diff reads on. An added finding's text is in the pending comment shown under it.
   if (f.decision) {
@@ -56,7 +77,7 @@ export function FindingNote({
         </span>
         <span aria-hidden>·</span>
         <span className="shrink-0 font-medium text-ink">
-          {f.decision === 'added' ? 'In your review' : 'Dismissed'}
+          {f.decision === 'added' ? words.added : words.dismissed}
         </span>
         <Button
           variant="ghost"
@@ -82,7 +103,7 @@ export function FindingNote({
         <span aria-hidden>·</span>
         <span>{lineLabel({side: 'new', ...f})}</span>
         <span className="ml-auto">
-          <Pill severity={f.severity} />
+          {pill ?? <Pill severity={f.severity} />}
         </span>
       </div>
       <p className="mt-1 pr-2 font-medium text-pretty text-ink">{f.title}</p>
@@ -102,7 +123,7 @@ export function FindingNote({
       {f.severity !== 'good' && (
         <div className="mt-3 flex items-center gap-1.5">
           <Button size="sm" onClick={() => onDecide('added')}>
-            Add to review
+            {words.add}
           </Button>
           <Button
             variant="ghost"
@@ -110,7 +131,7 @@ export function FindingNote({
             className="text-muted-ink"
             onClick={() => onDecide('dismissed')}
           >
-            Dismiss
+            {words.dismiss}
           </Button>
         </div>
       )}

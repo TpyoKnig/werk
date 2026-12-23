@@ -79,6 +79,7 @@ import {
 import {useGlide} from '@/lib/use-glide';
 import {cn} from '@/lib/utils';
 
+import {isHiddenThread} from '../../lib/hidden-thread';
 import {DraftItem} from './draft-item';
 import {useMachineSide, useSwitchable} from './machine-side';
 import {MachineSwitch} from './machine-switch';
@@ -256,7 +257,9 @@ function localBranchOf(project: Project): string | null {
   const status = cachedWorktreeStatus(project.id, 'local');
   if (status) return status.git ? (status.branch ?? 'Local') : null;
 
-  return project.worktrees.length || project.cloud ? 'Local' : null;
+  return project.worktrees.some(w => !w.reviewManaged) || project.cloud
+    ? 'Local'
+    : null;
 }
 
 /** Only worktree threads have a stable branch association; their PR, as the sidebar last read it, says if it merged or closed. */
@@ -311,7 +314,7 @@ function useProjectThreads(project: Project, all: ThreadSummary[]) {
         : [
             {
               group: defaultGroup,
-              visibleWorktrees: project.worktrees,
+              visibleWorktrees: project.worktrees.filter(w => !w.reviewManaged),
               visibleThreads: threads,
             },
           ],
@@ -494,7 +497,7 @@ export const ProjectColumn = memo(function ProjectColumn({
   );
 
   const hasWorktreesOnSide = project.worktrees.some(
-    w => (w.placement ?? 'local') === activePlacement,
+    w => !w.reviewManaged && (w.placement ?? 'local') === activePlacement,
   );
 
   const canManageWorktrees =
@@ -970,8 +973,8 @@ export function HomeColumn({
 
   const recent = useMemo(() => {
     return [...threads].sort(byRecent).filter(t => {
-      // An agent review is opened from its thread's Files view, never listed.
-      if (t.reviewOf) return false;
+      // An agent or PR review is opened from its thread's Files view, never listed.
+      if (isHiddenThread(t)) return false;
       // A bot's own thread is opened from its conversation.
       if (t.privateTo) return false;
       // Runs of the old automations are listed with the bot that took each over.

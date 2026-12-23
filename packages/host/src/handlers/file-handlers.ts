@@ -22,7 +22,7 @@ import {previewKey} from '@n8n-werk/protocol/host-api/preview';
 
 import type {AppContext} from '../app-context';
 import {editComments, readComments} from '../canvas/comments';
-import {previewHasFile} from '../canvas/preview-cas';
+import {previewFileOnDisk, previewHasFile} from '../canvas/preview-cas';
 import {isInside} from '../canvas/preview-files';
 import {standalonePage} from '../canvas/save-page';
 import type {Handlers} from '../dispatcher';
@@ -393,33 +393,37 @@ export function fileHandlers(
     },
 
     async openPage(threadId, callId, page, action) {
-      const file = savedPage(threadId, callId, page);
-      if (!file) throw new Error("This page isn't saved on disk.");
+      if (!savedPage(threadId, callId, page))
+        throw new Error("This page isn't saved on disk.");
       const shell = requireDesktop(ctx.env);
-      if (action === 'reveal') return shell.showItemInFolder(file);
+      const dir = join(
+        store.attachmentsDir(threadId),
+        'previews',
+        previewKey(callId),
+      );
 
-      if (basename(file) === 'manifest.json') {
-        const dir = join(
-          store.attachmentsDir(threadId),
-          'previews',
-          previewKey(callId),
-        );
+      // A legacy preview keeps the page as written; open that.
+      const onDisk = previewFileOnDisk(dir, page);
 
-        const html = await standalonePage(dir, page);
-        const outDir = join(tmpdir(), 'n8n-werk-previews');
-        await mkdir(outDir, {recursive: true});
-        const outPath = join(
-          outDir,
-          `${previewKey(callId)}-${safeFileName(basename(page || 'index.html', '.html'))}.html`,
-        );
-
-        await writeFile(outPath, html, 'utf8');
-        await shell.openInBrowser(outPath);
+      if (onDisk) {
+        if (action === 'reveal') return shell.showItemInFolder(onDisk);
+        await shell.openInBrowser(onDisk);
 
         return;
       }
 
-      await shell.openInBrowser(file);
+      // A content-addressed one keeps only its manifest, so the page is rebuilt as one standalone file to open.
+      const html = await standalonePage(dir, page);
+      const outDir = join(tmpdir(), 'n8n-werk-previews');
+      await mkdir(outDir, {recursive: true});
+      const outPath = join(
+        outDir,
+        `${previewKey(callId)}-${safeFileName(basename(page || 'index.html', '.html'))}.html`,
+      );
+
+      await writeFile(outPath, html, 'utf8');
+      if (action === 'reveal') return shell.showItemInFolder(outPath);
+      await shell.openInBrowser(outPath);
     },
 
     async listComments(threadId) {

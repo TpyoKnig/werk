@@ -6,7 +6,11 @@ import type {ModelMessage} from 'ai';
 import {describeJobs, type Job} from '../../execution/jobs.ts';
 import type {WorkspaceView} from '../../execution/sandbox.ts';
 import {type CatalogEntry, catalogContext} from './catalog.ts';
-import {formatGitStatusSnapshot, scanGitStatus} from './git-status.ts';
+import {
+  formatGitStatusSnapshot,
+  type HarnessGitConfig,
+  scanGitStatus,
+} from './git-status.ts';
 import type {PromptSection} from './system-prompt.ts';
 
 const INSTRUCTION_FILES = ['AGENTS.md', 'CLAUDE.md', '.cursorrules'];
@@ -52,6 +56,8 @@ export interface ContextInputs {
   hasRunScript?: boolean;
   /** The thread's commands running in the background; listed so the agent always has their ids. */
   jobs?: readonly Job[];
+  /** Settings for the git status read for the snapshot (see {@link HarnessGitConfig}). */
+  gitConfig?: HarnessGitConfig;
 }
 
 /** The context as it stands. Snapshots are only gathered when asked for, since they take a moment (git). */
@@ -63,6 +69,7 @@ export async function buildContext(
     namespaces,
     hasRunScript,
     jobs = [],
+    gitConfig = [],
   }: ContextInputs,
   {snapshots}: {snapshots: boolean},
 ): Promise<ContextSection[]> {
@@ -74,7 +81,7 @@ export async function buildContext(
       const [entries, instructions, status] = await Promise.all([
         snapshots ? listTopLevel(sandbox, m.path) : '',
         readInstructions(sandbox, m.path, prefix),
-        snapshots ? gitStatus(sandbox, m.path) : undefined,
+        snapshots ? gitStatus(sandbox, m.path, gitConfig) : undefined,
       ]);
 
       return {prefix, entries, instructions, status};
@@ -447,8 +454,9 @@ async function listTopLevel(
 async function gitStatus(
   sandbox: WorkspaceView,
   root: string,
+  gitConfig: HarnessGitConfig,
 ): Promise<string | undefined> {
-  const scan = await scanGitStatus(sandbox, root);
+  const scan = await scanGitStatus(sandbox, root, gitConfig);
   if (!scan) return undefined;
 
   return formatGitStatusSnapshot(scan, MAX_STATUS_LINES);

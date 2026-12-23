@@ -6,6 +6,7 @@ import {
   FolderPlusIcon,
   GitBranchIcon,
   GitForkIcon,
+  GitPullRequestIcon,
   NotebookTextIcon,
 } from 'lucide-react';
 import type {ComponentProps, ReactNode} from 'react';
@@ -40,6 +41,7 @@ export function Titlebar({
   tabs,
   showingUsage = false,
   todos,
+  prReview = false,
   bots,
   memory,
   scratchpad,
@@ -94,6 +96,8 @@ export function Titlebar({
   showingUsage?: boolean;
   /** The Tasks page is open, at this view; the breadcrumb names it. */
   todos?: string | null;
+  /** The PR Review page is open; the breadcrumb names it. */
+  prReview?: boolean;
   /** The Memory page is open, at this section; the breadcrumb names it. */
   memory?: string | null;
   /** The Scratchpad page is open, at this pad; the breadcrumb names it. */
@@ -132,6 +136,13 @@ export function Titlebar({
           </span>
           <BreadcrumbSeparator />
           <BreadcrumbCurrent>{todos}</BreadcrumbCurrent>
+        </Breadcrumb>
+      ) : prReview ? (
+        <Breadcrumb>
+          <span className={BREADCRUMB_ITEM}>
+            <GitPullRequestIcon size={14} />
+            <BreadcrumbCurrent>PR Review</BreadcrumbCurrent>
+          </span>
         </Breadcrumb>
       ) : bots ? (
         <Breadcrumb>

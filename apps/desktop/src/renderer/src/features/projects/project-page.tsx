@@ -54,6 +54,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import {Input} from '@/components/ui/input';
 import {Switch} from '@/components/ui/switch';
+import {Textarea} from '@/components/ui/textarea';
 import {UnsavedChanges} from '@/components/unsaved-changes';
 import {WorkspaceMcpSection} from '@/features/mcp';
 import {useSettings} from '@/features/settings';
@@ -184,6 +185,7 @@ function ProjectEditor({
     project?.warnSharedCommits ?? false,
   );
 
+  const [guidelines, setGuidelines] = useState(project?.reviewGuidelines ?? '');
   const [memoryOn, setMemoryOn] = useState(!project?.memoryOff);
   const [wtLocation, setWtLocation] = useState<WorktreeLocation | null>(
     project?.worktreeLocation ?? null,
@@ -304,6 +306,8 @@ function ProjectEditor({
     memoryOff: !memoryOn,
     // Only an existing project shows the field; a new one starts on the default.
     ...(project && {worktreeCopy: copySetting}),
+    // An empty field removes the guidelines.
+    ...(project && {reviewGuidelines: guidelines.trim()}),
     ...(project && onLaptop && {worktreeLocation: wtLocation}),
   };
 
@@ -666,6 +670,24 @@ function ProjectEditor({
                 </SettingsRow>
               )}
             </SettingsCard>
+          </SettingsGroup>
+
+          <SettingsGroup>
+            <SettingsGroupHead>
+              <SettingsGroupTitle>Review guidelines</SettingsGroupTitle>
+            </SettingsGroupHead>
+            <Textarea
+              aria-label="Review guidelines"
+              className="min-h-32 text-sm"
+              value={guidelines}
+              maxLength={4000}
+              placeholder="What the reviewer should look for, or leave alone, in this project's PRs."
+              onChange={e => setGuidelines(e.target.value)}
+            />
+            <SettingsGroupHint>
+              Added after your guidelines for all repos when a PR in this
+              project is reviewed.
+            </SettingsGroupHint>
           </SettingsGroup>
 
           <WorkspaceMcpSection

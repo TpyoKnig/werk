@@ -1,0 +1,200 @@
+{
+  "version": 2,
+  "components": [
+    {
+      "id": "user",
+      "label": "Agent builder user",
+      "role": "user",
+      "change": "context",
+      "sources": []
+    },
+    {
+      "id": "sessions",
+      "label": "Agent Sessions tab UI",
+      "sublabel": "Vue · editor-ui",
+      "role": "ui",
+      "change": "changed",
+      "sources": [
+        {
+          "path": "packages/frontend/editor-ui/src/features/agents/views/AgentSessionsListView.vue"
+        },
+        {
+          "path": "packages/frontend/editor-ui/src/features/agents/components/AgentSessionsFilter.vue"
+        },
+        {
+          "path": "packages/frontend/editor-ui/src/features/agents/components/AgentSessionListItem.vue"
+        },
+        {
+          "path": "packages/frontend/editor-ui/src/features/agents/components/AgentGoldCaseToggle.vue"
+        }
+      ],
+      "note": "Filter popover gets an Only examples checkbox and a count badge. Star toggle replaces the medal icon and the toolbar pill."
+    },
+    {
+      "id": "complist",
+      "label": "Model comparisons UI",
+      "sublabel": "Vue · editor-ui",
+      "role": "ui",
+      "change": "changed",
+      "sources": [
+        {
+          "path": "packages/frontend/editor-ui/src/features/agents/views/AgentModelComparisonListView.vue"
+        },
+        {
+          "path": "packages/frontend/editor-ui/src/features/agents/views/AgentModelComparisonReportView.vue"
+        }
+      ],
+      "note": "The list page gets its own Compare models button that opens the modal."
+    },
+    {
+      "id": "modal",
+      "label": "Model comparison modal",
+      "sublabel": "Vue · editor-ui",
+      "role": "ui",
+      "change": "changed",
+      "sources": [
+        {
+          "path": "packages/frontend/editor-ui/src/features/agents/components/AgentModelComparisonModal.vue"
+        }
+      ],
+      "note": "Loads its own examples and shows an error with Retry on failure."
+    },
+    {
+      "id": "goldstore",
+      "label": "Gold cases store",
+      "sublabel": "Pinia · editor-ui",
+      "role": "service",
+      "change": "changed",
+      "sources": [
+        {
+          "path": "packages/frontend/editor-ui/src/features/agents/agentGoldCases.store.ts"
+        }
+      ],
+      "note": "Adds isLoadedFor and guards rollback and reload against agent switches."
+    },
+    {
+      "id": "goldsvc",
+      "label": "Gold case service",
+      "sublabel": "agent-evals module",
+      "role": "service",
+      "change": "changed",
+      "sources": [
+        {
+          "path": "packages/cli/src/modules/agent-evals/gold-case/gold-case.service.ts"
+        }
+      ],
+      "note": "Error messages say example instead of gold case."
+    },
+    {
+      "id": "planner",
+      "label": "Model comparison planner",
+      "sublabel": "agent-evals module",
+      "role": "service",
+      "change": "changed",
+      "sources": [
+        {
+          "path": "packages/cli/src/modules/agent-evals/model-comparison/comparison-planner.service.ts"
+        }
+      ],
+      "note": "Five user-facing messages reworded."
+    },
+    {
+      "id": "db",
+      "label": "Database",
+      "sublabel": "gold cases, comparisons",
+      "role": "store",
+      "change": "context",
+      "sources": []
+    }
+  ],
+  "boundaries": [],
+  "links": [
+    {
+      "from": "user",
+      "to": "sessions",
+      "label": "filter, star sessions"
+    },
+    {
+      "from": "user",
+      "to": "complist",
+      "label": "click Compare models"
+    },
+    {
+      "from": "sessions",
+      "to": "goldstore",
+      "label": "load, setState"
+    },
+    {
+      "from": "complist",
+      "to": "modal",
+      "label": "open modal"
+    },
+    {
+      "from": "modal",
+      "to": "goldstore",
+      "label": "load examples of agent"
+    },
+    {
+      "from": "goldstore",
+      "to": "goldsvc",
+      "label": "REST gold cases list/set state"
+    },
+    {
+      "from": "modal",
+      "to": "planner",
+      "label": "REST estimate/start comparison"
+    },
+    {
+      "from": "goldsvc",
+      "to": "db",
+      "label": "SQL insert/delete gold case"
+    },
+    {
+      "from": "planner",
+      "to": "db",
+      "label": "SQL select gold cases"
+    }
+  ],
+  "flows": [
+    {
+      "name": "Filter sessions to examples",
+      "steps": [
+        {
+          "from": "user",
+          "to": "sessions",
+          "note": "Checks Only examples in the filter popover."
+        },
+        {
+          "from": "sessions",
+          "to": "goldstore",
+          "note": "Reads starred sessions from the store."
+        }
+      ]
+    },
+    {
+      "name": "Compare models from list page",
+      "steps": [
+        {
+          "from": "user",
+          "to": "complist",
+          "note": "Clicks Compare models."
+        },
+        {
+          "from": "complist",
+          "to": "modal",
+          "note": "Modal opens."
+        },
+        {
+          "from": "modal",
+          "to": "goldstore",
+          "note": "Loads examples of the agent, with Retry on error."
+        },
+        {
+          "from": "modal",
+          "to": "planner",
+          "note": "Estimates and starts the run."
+        }
+      ]
+    }
+  ]
+}

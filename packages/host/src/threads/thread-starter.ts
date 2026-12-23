@@ -19,6 +19,7 @@ import {
   isProjectMember,
   orchestratorGroup,
 } from '../issues/project-members';
+import {isHiddenThread} from '../pr-review/hidden-thread';
 import {requireRoots} from '../worktrees/place-machine';
 import {worktreePlaces} from '../worktrees/worktree-service';
 import * as wt from '../worktrees/worktrees';
@@ -771,7 +772,7 @@ export function threadStarterHost(
             names.has(t.projectId) &&
             !t.archivedAt &&
             !t.automationId &&
-            !t.reviewOf &&
+            !isHiddenThread(t) &&
             // Another bot's own threads are its business; this bot's own it can list.
             (!t.privateTo || t.privateTo === self?.id),
         )

@@ -26,6 +26,7 @@ import {
   type Diffs,
   diffText,
   numberedDiff,
+  prContext,
   readReview,
   type ScopeContext,
   updateReview,
@@ -40,7 +41,7 @@ const MAX_FINDINGS = 200;
 const MAX_ACTIVITY = 40;
 
 /** Who the reviewer is: the main agent's tools and habits, pointed at someone else's change and kept from changing it. */
-const REVIEWER_ROLE: AgentRole = {
+export const REVIEWER_ROLE: AgentRole = {
   intro:
     "You are n8n Werk's code reviewer. Another agent made a change in the user's project, and you review it the way a careful senior engineer reviews a pull request. You work in a thread of your own that nobody watches. What you find reaches the user as notes on the lines of the diff, where they decide which to send back to the agent.",
   howToWork: `- Read before you judge: the conversation says what the change was for; read the changed files in full where the diff isn't enough, and the code that calls, or is called by, what changed.
@@ -66,14 +67,14 @@ At most about 12 findings; the most important first.`,
 };
 
 /** The built-in tools without the ones that write files: the reviewer reads and runs, and never edits. */
-const READING_TOOLS: Tools = Object.fromEntries(
+export const READING_TOOLS: Tools = Object.fromEntries(
   Object.entries(builtinTools).filter(
     ([name]) => !['edit_file', 'multi_edit', 'write_file'].includes(name),
   ),
 );
 
 /** Nobody watches a review: what would ask the user is refused, saying so, and the reviewer goes on without it. */
-const refuse: AskApproval = async () => ({
+export const refuse: AskApproval = async () => ({
   approved: false,
   note: 'Refused: this is a background review and nobody is there to approve it. Go on without it.',
 });
@@ -104,6 +105,11 @@ const FindingInput = z.object({
     .describe(
       'Replacement code for exactly startLine to endLine, when the fix is that small.',
     ),
+});
+
+/** A PR review's finding: graded by P level only. */
+const PrFindingInput = FindingInput.extend({
+  severity: z.enum(['P0', 'P1', 'P2', 'P3']),
 });
 
 /** One line of what the reviewer did, from a tool call, for the popover. */
@@ -184,12 +190,39 @@ function lineCounts(
 }
 
 /**
+ * What a reviewer is sent first: what to review, what it's for, the diff, a PR reviewer's guidelines when the user has
+ * any, and the files findings may go on.
+ */
+function firstMessage(m: {
+  title: string;
+  scope: DiffScope | undefined;
+  context: string;
+  diff: string;
+  guidelines: string | undefined;
+  paths: string[];
+}): string {
+  return [
+    m.scope
+      ? `Review the branch changes against ${m.scope.base}.`
+      : `Review the change made in the thread "${m.title}".`,
+    `<conversation>\n${m.context}\n</conversation>`,
+    `<diff>\n${m.diff}\n</diff>`,
+    m.guidelines,
+    `Changed files (report findings on these only, with the path exactly as written):\n${m.paths.join('\n')}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+/**
  * Agent reviews: each a full agent in a hidden thread (`reviewOf` its parent), started from the Files view. Its
  * findings and progress are saved in the parent thread's review as they come and pushed to clients.
  */
 export class AgentReviews {
   /** Changed files' line counts at the start of each review, by its thread, to keep findings on real lines. */
   private readonly lines = new Map<string, Map<string, number>>();
+  /** The PR head each PR review was started at, by its thread, to stamp its findings with. */
+  private readonly heads = new Map<string, string>();
   /** Reads a thread's diffs; set by the review handlers. */
   diffs: Diffs | undefined;
 
@@ -225,16 +258,32 @@ export class AgentReviews {
   }
 
   scopeContext: ScopeContext | undefined;
+  /** A PR review's description, for a PR's reviewer to know what it's for; set by the review handlers. */
+  prDescription: ((threadId: string) => Promise<string>) | undefined;
 
-  /** Starts a review of the parent's changed files in a new hidden thread, replacing the last one and its findings. */
+  /**
+   * Starts a review of the parent's changed files in a new hidden thread, replacing the last one and its findings. With
+   * `pr`, it reviews a pull request at `headSha`: by P level, and for a fork, reading only.
+   */
   async start(
     parentId: string,
     paths: string[],
     fingerprint: string,
     diffs: Diffs,
     scope?: DiffScope,
+    opts?: {
+      pr?: {
+        isFork: boolean;
+        headSha: string;
+        /** The user's review guidelines as a section of the first message (see `guidelinesSection`); empty for none. */
+        guidelines?: string;
+        /** Whether the guidelines are a one-off edit rather than the saved ones: the run records it. */
+        editedGuidelines?: boolean;
+      };
+    },
   ): Promise<AgentReviewRun> {
     const {store, settings} = this.ctx;
+    const pr = opts?.pr;
     this.diffs = diffs;
     const parent = store.thread(parentId);
     if (!parent) throw new Error('Thread not found.');
@@ -252,6 +301,8 @@ export class AgentReviews {
       );
 
     const loaded = await diffs(parentId, paths, scope);
+    // Deleted while its diffs loaded (a PR review closed): no reviewer for a thread that's gone.
+    if (!store.thread(parentId)) throw new Error('Thread not found.');
     const counts = lineCounts(paths, loaded);
 
     this.removeReviewers(parentId);
@@ -265,6 +316,9 @@ export class AgentReviews {
       {
         ...threadOwnSettings(settings, model.id, parent),
         reviewOf: parentId,
+        ...(pr && {reviewMode: pr.isFork ? 'pr-fork' : 'pr'}),
+        // A fork's reviewer reads only, and gets no network either (see `prRunNetwork`).
+        ...(pr?.isFork && {network: 'off' as const}),
         // Runs commands without asking; the risky ones ask, and nobody answers (see `refuse`).
         policy: 'auto',
         mcpServers: [],
@@ -273,6 +327,7 @@ export class AgentReviews {
     );
 
     this.lines.set(thread.id, counts);
+    if (pr) this.heads.set(thread.id, pr.headSha);
 
     const run: AgentReviewRun = {
       reviewThreadId: thread.id,
@@ -281,6 +336,7 @@ export class AgentReviews {
       startedAt: Date.now(),
       status: 'running',
       activity: [],
+      ...(pr?.editedGuidelines && {editedGuidelines: true}),
     };
 
     await this.update(parentId, prev => ({
@@ -289,23 +345,30 @@ export class AgentReviews {
       agentReview: run,
     }));
 
-    const [conv, branchCtx] = await Promise.all([
+    const [conv, branchCtx, description] = await Promise.all([
       conversation(this.ctx, parentId),
       scope && this.scopeContext
         ? this.scopeContext(parentId, scope).catch(() => '')
         : '',
+      pr && this.prDescription
+        ? this.prDescription(parentId)
+            .then(prContext)
+            .catch(() => '')
+        : '',
     ]);
 
-    const contextBody = [branchCtx, conv].filter(Boolean).join('\n\n');
+    const contextBody = [description, branchCtx, conv]
+      .filter(Boolean)
+      .join('\n\n');
 
-    const text = [
-      scope
-        ? `Review the branch changes against ${scope.base}.`
-        : `Review the change made in the thread "${parent.title}".`,
-      `<conversation>\n${contextBody}\n</conversation>`,
-      `<diff>\n${diffText(paths, loaded, numberedDiff)}\n</diff>`,
-      `Changed files (report findings on these only, with the path exactly as written):\n${paths.join('\n')}`,
-    ].join('\n\n');
+    const text = firstMessage({
+      title: parent.title,
+      scope,
+      context: contextBody,
+      diff: diffText(paths, loaded, numberedDiff),
+      guidelines: pr?.guidelines,
+      paths,
+    });
 
     try {
       await this.ctx.startTurn(thread.id, {text, attachments: []});
@@ -339,11 +402,13 @@ export class AgentReviews {
       );
   }
 
-  /** Deletes the parent's reviewer threads, stopping one that's running. */
+  /** Deletes the parent's reviewer threads, stopping one that's running; a PR review's slot runners aren't reviewers. */
   removeReviewers(parentId: string): void {
     const {store, threads} = this.ctx;
 
-    for (const t of store.threads.filter(x => x.reviewOf === parentId)) {
+    for (const t of store.threads.filter(
+      x => x.reviewOf === parentId && x.reviewMode !== 'slots',
+    )) {
       threads.discard(t.id);
       this.ctx.queue.clear(t.id);
       void store.deleteThread(t.id);
@@ -355,6 +420,7 @@ export class AgentReviews {
       }
 
       this.lines.delete(t.id);
+      this.heads.delete(t.id);
     }
   }
 
@@ -434,18 +500,31 @@ export class AgentReviews {
 
   /** The tools a reviewer thread gets beyond reading and running: reporting findings onto its parent's review. */
   tools(threadId: string): ExtraTools | undefined {
-    const parentId = this.ctx.store.thread(threadId)?.reviewOf;
-    if (!parentId) return undefined;
+    const meta = this.ctx.store.thread(threadId);
+    const parentId = meta?.reviewOf;
+    // A slot runner reports its slot, not findings (see `slotRunnerTools`).
+    if (!parentId || meta.reviewMode === 'slots') return undefined;
+    // A reviewer of a PR review's thread that lost its mode is still a PR's (see `reviewSessionFor`).
+    const pr =
+      meta.reviewMode === 'pr' ||
+      meta.reviewMode === 'pr-fork' ||
+      (!meta.reviewMode && !!this.ctx.store.thread(parentId)?.prReview);
 
     return {
       tools: {
         [REPORT_FINDING]: toolFromDef({
-          description:
-            'Report one finding of your review: a problem (or something done notably well) on lines of a changed file as it is now. It shows to the user at once, as a note under those lines. Call it as soon as you are sure of each finding.',
-          schema: FindingInput,
-          run: async input => {
+          description: pr
+            ? 'Report one finding of your review: a problem on lines of a changed file as it is now, graded P0 to P3. It shows to the user at once, as a note under those lines. Call it as soon as you are sure of each finding.'
+            : 'Report one finding of your review: a problem (or something done notably well) on lines of a changed file as it is now. It shows to the user at once, as a note under those lines. Call it as soon as you are sure of each finding.',
+          schema: pr ? PrFindingInput : FindingInput,
+          run: async (input: z.infer<typeof FindingInput>) => {
             try {
-              const result = await this.addFinding(threadId, parentId, input);
+              const result = await this.addFinding(
+                threadId,
+                parentId,
+                input,
+                pr ? this.headOf(threadId, parentId) : undefined,
+              );
 
               return typeof result === 'string'
                 ? fail(result)
@@ -463,11 +542,20 @@ export class AgentReviews {
     };
   }
 
-  /** Adds a finding to the parent's review; a string says why it wasn't. */
+  /** The PR head a PR review was started at; after a restart, the session's as its thread keeps it. */
+  private headOf(threadId: string, parentId: string): string | undefined {
+    return (
+      this.heads.get(threadId) ??
+      this.ctx.store.thread(parentId)?.prReview?.headSha
+    );
+  }
+
+  /** Adds a finding to the parent's review, at `sha` when it's a PR's; a string says why it wasn't. */
   private async addFinding(
     threadId: string,
     parentId: string,
     input: z.infer<typeof FindingInput>,
+    sha?: string,
   ): Promise<ReviewFinding | string> {
     const review = await readReview(this.dir(parentId));
     const run = review.agentReview;
@@ -506,6 +594,7 @@ export class AgentReviews {
         title: input.title,
         comment: input.comment,
         ...(input.suggestion?.trim() && {suggestion: input.suggestion}),
+        ...(sha && {sha}),
       };
 
       added = finding;

@@ -1,6 +1,16 @@
 import {execFile, spawn} from 'node:child_process';
 
 import type {PostPrReviewInput} from '@n8n-werk/protocol/host-api/inputs';
+import {
+  PR_FILES_MAX,
+  PR_PATCH_MAX,
+  PR_PATCHES_TOTAL_MAX,
+  type PrDetails,
+  type PrFile,
+  type PrOverview,
+  type PrPatchFile,
+  type PrPatchFiles,
+} from '@n8n-werk/protocol/host-api/pr-review';
 import type {
   BranchPr,
   PostPrReviewResult,
@@ -287,7 +297,9 @@ async function cloudSignals(
 
     interface Signals {
       reviewDecision?: string | null;
-      commits?: {nodes?: {commit?: {statusCheckRollup?: {state: string}}}[]};
+      commits?: {
+        nodes?: {commit?: {statusCheckRollup?: {state: string}}}[];
+      };
     }
 
     const {data} = (await res.json()) as {
@@ -523,43 +535,62 @@ function prBody(body: unknown): {body?: string} {
   return typeof body === 'string' && body.trim() ? {body} : {};
 }
 
+/**
+ * Runs `gh` in `root`. With `maxStdout`, gh is stopped once it has printed more than that many bytes, and the result
+ * says `overflow` with what it printed by then.
+ */
 function runGh(
   root: string,
   args: string[],
   stdin?: string,
-): Promise<{ok: boolean; stdout: string; stderr: string}> {
+  timeoutMs = GH_TIMEOUT_MS,
+  maxStdout = Infinity,
+): Promise<{ok: boolean; stdout: string; stderr: string; overflow?: true}> {
   return new Promise(done => {
     const child = spawn('gh', args, {
       cwd: root,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 
-    let stdout = '';
-    let stderr = '';
+    // Bytes kept as they come and decoded once: a character split across two chunks would otherwise be mangled.
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    let outBytes = 0;
+    let spawnError = '';
     let finished = false;
 
-    const finish = (ok: boolean) => {
+    const finish = (ok: boolean, overflow = false) => {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
-      done({ok, stdout, stderr});
+      done({
+        ok,
+        stdout: Buffer.concat(out).toString('utf8'),
+        stderr: Buffer.concat(err).toString('utf8') + spawnError,
+        ...(overflow && {overflow: true as const}),
+      });
     };
 
     const timer = setTimeout(() => {
       child.kill();
       finish(false);
-    }, GH_TIMEOUT_MS);
+    }, timeoutMs);
 
-    child.stdout.on('data', chunk => {
-      stdout += String(chunk);
+    child.stdout.on('data', (chunk: Buffer) => {
+      if (finished) return;
+      out.push(chunk);
+      outBytes += chunk.length;
+      if (outBytes <= maxStdout) return;
+      child.kill();
+      finish(false, true);
     });
 
-    child.stderr.on('data', chunk => {
-      stderr += String(chunk);
+    child.stderr.on('data', (chunk: Buffer) => {
+      err.push(chunk);
     });
 
-    child.on('error', err => {
-      stderr += err.message;
+    child.on('error', e => {
+      spawnError += e.message;
       finish(false);
     });
 
@@ -589,6 +620,9 @@ const prListCache = new Map<
   string,
   {at: number; list: Promise<PullRequestChoice[]>}
 >();
+
+/** Each root's last list of open PRs once it came in, for what's known of a PR without asking GitHub again. */
+const listedPrs = new Map<string, PullRequestChoice[]>();
 
 interface RawPrListItem {
   number?: unknown;
@@ -723,6 +757,7 @@ export function listPullRequests(root: string): Promise<PullRequestChoice[]> {
   })();
 
   prListCache.set(root, {at: Date.now(), list});
+  void list.then(prs => listedPrs.set(root, prs));
 
   return list;
 }
@@ -797,6 +832,336 @@ async function remoteFor(root: string, slug: string): Promise<string> {
     });
 
   return named?.[0] ?? 'origin';
+}
+
+const PR_REVIEW_FIELDS =
+  'number,title,author,url,headRefName,baseRefName,headRefOid,body,isCrossRepository';
+
+/** Reads the `gh pr view --json` output of {@link PR_REVIEW_FIELDS}; null when it isn't a PR. */
+export function parsePrDetails(json: string): PrDetails | null {
+  try {
+    const raw = JSON.parse(json) as Record<string, unknown>;
+    const author = raw.author as {login?: unknown} | null | undefined;
+
+    if (
+      typeof raw.number !== 'number' ||
+      typeof raw.headRefName !== 'string' ||
+      !raw.headRefName ||
+      typeof raw.headRefOid !== 'string' ||
+      !raw.headRefOid
+    ) {
+      return null;
+    }
+
+    return {
+      number: raw.number,
+      title: typeof raw.title === 'string' ? raw.title : `PR #${raw.number}`,
+      author: typeof author?.login === 'string' ? author.login : '',
+      url: typeof raw.url === 'string' ? raw.url : '',
+      headRefName: raw.headRefName,
+      baseRefName: typeof raw.baseRefName === 'string' ? raw.baseRefName : '',
+      headSha: raw.headRefOid,
+      body: typeof raw.body === 'string' ? raw.body : '',
+      isFork: raw.isCrossRepository === true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Reads `gh pr view --json` output of {@link PR_REVIEW_FIELDS} with `isDraft` and `files`; null when it isn't a PR. */
+export function parsePrOverview(json: string): PrOverview | null {
+  const details = parsePrDetails(json);
+  if (!details) return null;
+  const raw = JSON.parse(json) as {isDraft?: unknown; files?: unknown};
+  const files: PrFile[] = [];
+
+  for (const f of Array.isArray(raw.files) ? (raw.files as unknown[]) : []) {
+    const file = f as {
+      path?: unknown;
+      additions?: unknown;
+      deletions?: unknown;
+    };
+
+    if (typeof file?.path !== 'string' || !file.path) continue;
+    const count = (n: unknown) =>
+      typeof n === 'number' && Number.isInteger(n) && n > 0 ? n : 0;
+
+    files.push({
+      path: file.path,
+      additions: count(file.additions),
+      deletions: count(file.deletions),
+    });
+  }
+
+  return {...details, isDraft: raw.isDraft === true, files};
+}
+
+async function viewPr<T>(
+  root: string,
+  prNumber: number,
+  fields: string,
+  parse: (json: string) => T | null,
+): Promise<T> {
+  const res = await runGh(root, [
+    'pr',
+    'view',
+    String(prNumber),
+    '--json',
+    fields,
+  ]);
+
+  if (!res.ok) {
+    const detail = res.stderr.trim() || res.stdout.trim() || 'gh failed.';
+    throw new Error(`Could not read PR #${prNumber} from GitHub: ${detail}`);
+  }
+
+  const details = parse(res.stdout);
+
+  if (!details)
+    throw new Error(`GitHub returned no details for PR #${prNumber}.`);
+
+  return details;
+}
+
+/** Reads what a PR Review needs of `prNumber`; throws a readable error when `gh` can't. */
+export function inspectPrForReview(
+  root: string,
+  prNumber: number,
+): Promise<PrDetails> {
+  return viewPr(root, prNumber, PR_REVIEW_FIELDS, parsePrDetails);
+}
+
+/** What a PR Review needs of `prNumber`, with whether it's a draft and the files it changes, in one `gh` call. */
+export function inspectPrOverview(
+  root: string,
+  prNumber: number,
+): Promise<PrOverview> {
+  return viewPr(
+    root,
+    prNumber,
+    `${PR_REVIEW_FIELDS},isDraft,files`,
+    parsePrOverview,
+  );
+}
+
+/** Files per page of GitHub's pulls/N/files: its most. */
+const PR_FILES_PAGE = 100;
+/** Up to 30 pages for GitHub's 3000 files, so longer than one call's wait. */
+const PR_FILES_TIMEOUT_MS = 60_000;
+
+const PATCH_STATUSES = new Set<PrPatchFile['status']>([
+  'added',
+  'removed',
+  'modified',
+  'renamed',
+  'copied',
+  'changed',
+  'unchanged',
+]);
+
+/**
+ * The JSON values in `text`, one a line, as `gh api --jq '.[]'` prints them: compact, so a value never spans lines. A
+ * line that isn't whole JSON (the last one, when gh was stopped mid-way) is left out.
+ */
+export function jsonLines(text: string): unknown[] {
+  const out: unknown[] = [];
+
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+
+    try {
+      out.push(JSON.parse(line));
+    } catch {
+      // Cut off.
+    }
+  }
+
+  return out;
+}
+
+/** The commit a file's `contents_url` reads it at (`?ref=<sha>`); null when it names none. */
+function contentsRef(url: unknown): string | null {
+  if (typeof url !== 'string') return null;
+
+  return /[?&]ref=([0-9a-f]{40,64})(?:&|$)/.exec(url)?.[1] ?? null;
+}
+
+/**
+ * Reads the files of `gh api repos/{owner}/{repo}/pulls/N/files --paginate`, every page's in order, as far as GitHub's
+ * 3000. A file with no name is left out; one without a patch (binary, or too big for GitHub) keeps none, as does one
+ * whose patch is longer than {@link PR_PATCH_MAX}, and every one once the patches kept reach
+ * {@link PR_PATCHES_TOTAL_MAX} in all.
+ *
+ * `headSha` is the commit the patches were read at, as each file's `contents_url` names it (a removed file's names
+ * another, so it doesn't count). Null when none names it, or when pages disagree: the PR was pushed to between them.
+ */
+export function parsePrPatchFiles(raws: readonly unknown[]): PrPatchFiles {
+  const files: PrPatchFile[] = [];
+  const heads = new Set<string>();
+  let bytes = 0;
+  const count = (n: unknown) =>
+    typeof n === 'number' && Number.isInteger(n) && n > 0 ? n : 0;
+
+  const result = (): PrPatchFiles => ({
+    headSha: heads.size === 1 ? ([...heads][0] ?? null) : null,
+    files,
+  });
+
+  for (const raw of raws) {
+    if (files.length >= PR_FILES_MAX) return result();
+    const f = raw as Record<string, unknown> | null;
+    if (typeof f?.filename !== 'string' || !f.filename) continue;
+    const status = PATCH_STATUSES.has(f.status as PrPatchFile['status'])
+      ? (f.status as PrPatchFile['status'])
+      : 'modified';
+
+    if (status !== 'removed') {
+      const ref = contentsRef(f.contents_url);
+      if (ref) heads.add(ref);
+    }
+
+    const patch =
+      typeof f.patch === 'string' &&
+      f.patch.length <= PR_PATCH_MAX &&
+      bytes + f.patch.length <= PR_PATCHES_TOTAL_MAX
+        ? f.patch
+        : undefined;
+
+    if (patch) bytes += patch.length;
+
+    files.push({
+      filename: f.filename,
+      status,
+      additions: count(f.additions),
+      deletions: count(f.deletions),
+      ...(typeof f.previous_filename === 'string' &&
+        f.previous_filename && {previous_filename: f.previous_filename}),
+      ...(patch && {patch}),
+    });
+  }
+
+  return result();
+}
+
+/** How much of gh's output is read for a PR's files: past it gh is stopped, and the rest come without patches. */
+export const PR_FILES_OUTPUT_MAX = 2 * PR_PATCHES_TOTAL_MAX;
+
+/**
+ * The files of a PR whose output ran past {@link PR_FILES_OUTPUT_MAX}: `cut` is what was read of it, and `all` every
+ * file without its patch. The ones read keep their patches, when both were read at the same head.
+ */
+export function mergeCutPatches(
+  cut: PrPatchFiles,
+  all: PrPatchFiles,
+): PrPatchFiles {
+  if (!cut.headSha || cut.headSha !== all.headSha) return all;
+  const patches = new Map(
+    cut.files.flatMap(f => (f.patch ? [[f.filename, f.patch] as const] : [])),
+  );
+
+  return {
+    ...all,
+    files: all.files.map(f => {
+      const patch = patches.get(f.filename);
+
+      return patch ? {...f, patch} : f;
+    }),
+  };
+}
+
+/**
+ * Each file `prNumber` changes, with its patch, from GitHub (100 a page, up to its 3000); throws when `gh` can't. gh
+ * prints one file a line, so each is parsed on its own; past {@link PR_FILES_OUTPUT_MAX} it's stopped and asked again
+ * for the files without their patches.
+ */
+export async function prPatchFiles(
+  root: string,
+  prNumber: number,
+): Promise<PrPatchFiles> {
+  const files = (jq: string, max?: number) =>
+    runGh(
+      root,
+      [
+        'api',
+        '--paginate',
+        '-H',
+        'Accept: application/vnd.github+json',
+        '--jq',
+        jq,
+        `repos/{owner}/{repo}/pulls/${prNumber}/files?per_page=${PR_FILES_PAGE}`,
+      ],
+      undefined,
+      PR_FILES_TIMEOUT_MS,
+      max,
+    );
+
+  const failed = (res: {stdout: string; stderr: string}) => {
+    const detail = res.stderr.trim() || res.stdout.trim() || 'gh failed.';
+
+    return new Error(
+      `Could not read PR #${prNumber}'s files from GitHub: ${detail}`,
+    );
+  };
+
+  const res = await files('.[]', PR_FILES_OUTPUT_MAX);
+  if (res.ok) return parsePrPatchFiles(jsonLines(res.stdout));
+  if (!res.overflow) throw failed(res);
+
+  const cut = parsePrPatchFiles(jsonLines(res.stdout));
+  const bare = await files('.[] | del(.patch)');
+  if (!bare.ok) throw failed(bare);
+
+  return mergeCutPatches(cut, parsePrPatchFiles(jsonLines(bare.stdout)));
+}
+
+/** The PR's base branch as the last list of open PRs gave it, if that list is in and has the PR. Never asks GitHub. */
+export function listedPrBase(root: string, prNumber: number): string | null {
+  return listedPrs.get(root)?.find(p => p.number === prNumber)?.base ?? null;
+}
+
+/** The PR's current head commit, or null when `gh` can't say. */
+export async function prHeadSha(
+  root: string,
+  prNumber: number,
+): Promise<string | null> {
+  const res = await runGh(root, [
+    'pr',
+    'view',
+    String(prNumber),
+    '--json',
+    'headRefOid',
+    '--jq',
+    '.headRefOid',
+  ]);
+
+  const sha = res.stdout.trim();
+
+  return res.ok && sha ? sha : null;
+}
+
+/** The body `postPullRequestReview` sends to GitHub's create-review endpoint. */
+export function reviewPayload(input: PostPrReviewInput): object {
+  return {
+    // GitHub anchors the review and its comments to this commit.
+    commit_id: input.headSha,
+    event: input.event,
+    ...(input.body.trim() && {body: input.body}),
+    ...(input.comments.length > 0 && {
+      comments: input.comments.map(c => ({
+        path: c.path,
+        // A range's first line is on the same side as its last; GitHub rejects one that isn't strictly above it.
+        ...(c.startLine !== undefined &&
+          c.startLine < c.line && {
+            start_line: c.startLine,
+            start_side: c.side,
+          }),
+        line: c.line,
+        side: c.side,
+        body: c.body,
+      })),
+    }),
+  };
 }
 
 /**
@@ -924,23 +1289,7 @@ export async function postPullRequestReview(
 
   if (outside) throw new Error(outside);
 
-  const payload = {
-    commit_id: input.headSha,
-    event: input.event,
-    ...(input.body.trim() && {body: input.body}),
-    ...(input.comments.length > 0 && {
-      comments: input.comments.map(c => ({
-        path: c.path,
-        ...(c.startLine !== undefined && {
-          start_line: c.startLine,
-          start_side: c.side,
-        }),
-        line: c.line,
-        side: c.side,
-        body: c.body,
-      })),
-    }),
-  };
+  const payload = reviewPayload(input);
 
   const res = await runGh(
     root,

@@ -45,6 +45,7 @@ import {HubPages, type HubView} from '@/features/hub';
 import {McpIconsContext} from '@/features/mcp';
 import {MemoryPage, type MemoryView, type useMemory} from '@/features/memory';
 import {modIcon, ModSlotRenderer, type ModsState} from '@/features/mods';
+import {PrReviewPage} from '@/features/pr-review';
 import {
   OverviewPage,
   ProjectPage,
@@ -71,6 +72,7 @@ import {host, local as localApi} from '@/lib/host';
 import {resolveConflictsRequest} from '@/lib/places';
 import {telemetry} from '@/lib/telemetry';
 
+import {isHiddenThread} from '../lib/hidden-thread';
 import {LiveTranscriptView} from './live-transcript-view';
 import type {TranscriptStore} from './transcript-store';
 import type {usePlace} from './use-place';
@@ -85,6 +87,7 @@ const BoardPage = deferred(() =>
 export type MainPageKind =
   | 'bots'
   | 'todos'
+  | 'pr-review'
   | 'memory'
   | 'scratchpad'
   | 'mod'
@@ -145,6 +148,7 @@ interface Props {
   settingsProvider: string | null;
   onSettingsProvider(id: string | null): void;
   todos: TodosState;
+  /** The projects listed in the app (not bots'): Tasks and PR Review pick from them. */
   todoProjects: Project[];
   mods: ModsState;
   onAskLoopMod(prompt: string): void;
@@ -296,6 +300,14 @@ export function MainPage(props: Props): ReactNode {
             onOpenMcpSettings={() => nav.openSettings('mcp')}
           />
         </McpIconsContext.Provider>
+      );
+
+    case 'pr-review':
+      return (
+        <PrReviewPage
+          projectId={props.project?.id ?? null}
+          projects={props.todoProjects}
+        />
       );
 
     case 'bots':
@@ -531,7 +543,7 @@ export function MainPage(props: Props): ReactNode {
               t =>
                 t.projectId === project.id &&
                 !t.automationId &&
-                !t.reviewOf &&
+                !isHiddenThread(t) &&
                 !t.privateTo,
             )}
           />
@@ -550,7 +562,7 @@ export function MainPage(props: Props): ReactNode {
                   t.projectId === project.id &&
                   !t.orchestratorGroupId &&
                   !t.automationId &&
-                  !t.reviewOf &&
+                  !isHiddenThread(t) &&
                   !t.privateTo,
               )}
               runningThreadIds={

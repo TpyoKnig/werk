@@ -18,6 +18,7 @@ import {
   prMatchesCheckout,
 } from '../git/branch-pr';
 import {mapLimit} from '../map-limit';
+import {isHiddenThread} from '../pr-review/hidden-thread';
 import type {StoredWorktree} from '../sources';
 import type {ThreadMeta} from '../stores/workspace/types';
 import {
@@ -404,7 +405,7 @@ export function issueService(
         t =>
           t.projectId === projectId &&
           t.placement === placement &&
-          !t.reviewOf &&
+          !isHiddenThread(t) &&
           !t.archivedAt,
       );
 

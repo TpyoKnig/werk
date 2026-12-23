@@ -170,7 +170,7 @@ export function ManageWorktreesDialog({
 
   const inLoop = useMemo<InLoopItem[]>(() => {
     return project.worktrees
-      .filter(w => (w.placement ?? 'local') === placement)
+      .filter(w => !w.reviewManaged && (w.placement ?? 'local') === placement)
       .map(w => {
         const ws = status?.worktrees[w.id];
         const pr = prs[w.id] ?? null;

@@ -1053,12 +1053,14 @@ function untrackedLines(root: string, rels: string[]) {
 
 /**
  * Lines added and removed on the branch since it left `base`, including changes not committed yet and untracked
- * files, under the folder. Null when the branch and `base` share no history.
+ * files, under the folder; with `committedOnly`, its commits alone, read from git without the files on disk. Null when
+ * the branch and `base` share no history.
  */
 export async function branchLines(
   root: string,
   base: string,
   knownFork?: string,
+  committedOnly = false,
 ): Promise<LineCount | null> {
   const fork =
     knownFork === undefined ? await mergeBase(root, base) : knownFork;
@@ -1066,8 +1068,16 @@ export async function branchLines(
   if (!fork) return null;
 
   const [diff, untracked] = await Promise.all([
-    git(root, ['diff', '--numstat', '-M', '--relative', fork, '--']),
-    untrackedFiles(root),
+    git(root, [
+      'diff',
+      '--numstat',
+      '-M',
+      '--relative',
+      fork,
+      ...(committedOnly ? ['HEAD'] : []),
+      '--',
+    ]),
+    committedOnly ? [] : untrackedFiles(root),
   ]);
 
   // Without -z each line is `added<TAB>removed<TAB>path`, with `-` for binary files.

@@ -200,6 +200,12 @@ interface StoredSettings {
   promptSuggestions?: boolean;
   /** End git commit messages with Co-Authored-By and Assisted-By trailers for the model and subagents that wrote them; off when absent. */
   commitAttribution?: boolean;
+  /** Draw a diagram of a PR's changes when its thread opens it; on when absent. */
+  prAutoDiagram?: boolean;
+  /** Review a PR when its thread opens it; on when absent. */
+  prAutoReview?: boolean;
+  /** What every PR review should look for; empty when absent. */
+  prReviewGuidelines?: string;
   /** Patterns of ignored files new worktrees copy, in every project; `DEFAULT_WORKTREE_COPY` when absent. */
   worktreeCopy?: string[];
   /** Memory watch: `on` when absent, `shadow` to decide and log without writing, `off` to stop every background source. */
@@ -635,6 +641,18 @@ export class SettingsStore {
     return this.data.commitAttribution ?? false;
   }
 
+  get prAutoDiagram(): boolean {
+    return this.data.prAutoDiagram ?? true;
+  }
+
+  get prAutoReview(): boolean {
+    return this.data.prAutoReview ?? true;
+  }
+
+  get prReviewGuidelines(): string {
+    return this.data.prReviewGuidelines ?? '';
+  }
+
   get worktreeCopy(): readonly string[] {
     return this.data.worktreeCopy ?? DEFAULT_WORKTREE_COPY;
   }
@@ -1032,6 +1050,11 @@ export class SettingsStore {
       this.data.promptSuggestions = u.promptSuggestions;
     if (u.commitAttribution !== undefined)
       this.data.commitAttribution = u.commitAttribution;
+    if (u.prAutoDiagram !== undefined)
+      this.data.prAutoDiagram = u.prAutoDiagram;
+    if (u.prAutoReview !== undefined) this.data.prAutoReview = u.prAutoReview;
+    if (u.prReviewGuidelines !== undefined)
+      this.data.prReviewGuidelines = u.prReviewGuidelines;
     if (u.worktreeCopy !== undefined)
       this.data.worktreeCopy = u.worktreeCopy
         .map(p => p.trim())
@@ -2174,6 +2197,9 @@ export class SettingsStore {
       autoPullDefaultBranch: this.autoPullDefaultBranch,
       promptSuggestions: this.promptSuggestions,
       commitAttribution: this.commitAttribution,
+      prAutoDiagram: this.prAutoDiagram,
+      prAutoReview: this.prAutoReview,
+      prReviewGuidelines: this.prReviewGuidelines,
       worktreeCopy: [...this.worktreeCopy],
       archiveRetentionDays: this.archiveRetentionDays,
       turnHistoryMB: this.data.turnHistoryMB ?? 50,

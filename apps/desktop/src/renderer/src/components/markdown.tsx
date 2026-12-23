@@ -8,6 +8,7 @@ import {
   type ReactElement,
   type ReactNode,
   useContext,
+  useState,
 } from 'react';
 import ReactMarkdown, {
   type Components,
@@ -41,6 +42,7 @@ import {
 } from './markdown-blocks';
 import {MarkdownImage} from './markdown-image';
 import {remarkFileLinks} from './remark-file-links';
+import {untrustedWebUrl} from './untrusted-links';
 
 /** Renders `tag` with `classes`, keeping any class react-markdown adds (task lists, footnotes). */
 function styled<T extends keyof JSX.IntrinsicElements>(
@@ -342,6 +344,87 @@ const plainComponents: Components = {
 
 const plugins = [remarkGfm, remarkFileLinks];
 
+/** Someone else's link: a web address opens in the browser; anything else is its text. */
+function UntrustedLink({
+  href,
+  children,
+  className,
+}: JSX.IntrinsicElements['a'] & ExtraProps) {
+  const url = untrustedWebUrl(href);
+  if (!url) return <span className={className}>{children}</span>;
+
+  return (
+    // A new window goes through the main process to the system browser.
+    <a
+      className={cn(LINK, className)}
+      href={url}
+      target="_blank"
+      rel="noreferrer"
+    >
+      {children}
+    </a>
+  );
+}
+
+/** Someone else's image: loaded from its web address only once asked, so showing the text tells its server nothing. */
+function UntrustedImage({src, alt}: JSX.IntrinsicElements['img'] & ExtraProps) {
+  const [shown, setShown] = useState(false);
+  const url = untrustedWebUrl(typeof src === 'string' ? src : undefined);
+  const label = alt?.trim() || 'Image';
+  if (!url) return <span className="text-muted-ink">[{label}]</span>;
+
+  if (shown)
+    return (
+      <img
+        src={url}
+        alt={alt}
+        referrerPolicy="no-referrer"
+        className="max-w-full rounded-(--radius-control)"
+      />
+    );
+
+  return (
+    <button
+      type="button"
+      onClick={() => setShown(true)}
+      title={`Loads ${url}`}
+      className="inline-flex cursor-pointer items-center gap-1.5 rounded-(--radius-control) border border-dashed border-hairline px-2 py-1 text-[12px] text-muted-ink hover:text-ink"
+    >
+      Show image: {label}
+    </button>
+  );
+}
+
+/**
+ * For someone else's text: no file or thread links, no images read from this computer or loaded until asked, and
+ * inline code stays code (a path in it isn't looked up).
+ */
+const untrustedComponents: Components = {
+  ...components,
+  a: UntrustedLink,
+  img: UntrustedImage,
+  code: props => {
+    const text = String(props.children ?? '');
+    const fenced =
+      /language-/.test(props.className ?? '') || text.includes('\n');
+
+    if (fenced) return renderCode(props, true);
+    const {node: _node, className, ...rest} = props;
+
+    return (
+      <code
+        className={cn(
+          'font-mono text-[0.88em] text-ink [overflow-wrap:anywhere]',
+          className,
+        )}
+        {...rest}
+      />
+    );
+  },
+};
+
+const untrustedPlugins = [remarkGfm];
+
 /** How many parsed blocks and total characters are kept, so going back to a thread doesn't parse its replies again. */
 const CACHED_BLOCKS = 3000;
 const MAX_CACHED_CHARS = 8 * 1024 * 1024;
@@ -390,13 +473,27 @@ const MarkdownBlock = memo(function MarkdownBlock({
   plainCode,
   skipHtml,
   live,
+  untrusted,
 }: {
   text: string;
   plainCode?: boolean;
   skipHtml?: boolean;
   /** Still being streamed: it changes every token, so it isn't worth keeping. */
   live?: boolean;
+  untrusted?: boolean;
 }) {
+  if (untrusted)
+    return (
+      <ReactMarkdown
+        remarkPlugins={untrustedPlugins}
+        components={untrustedComponents}
+        urlTransform={defaultUrlTransform}
+        skipHtml
+      >
+        {text}
+      </ReactMarkdown>
+    );
+
   // Kept blocks show raw HTML as text; a comment that skips it is parsed on its own.
   if (plainCode || live || skipHtml)
     return (
@@ -421,11 +518,17 @@ export const Markdown = memo(function Markdown({
   text,
   streaming,
   skipHtml,
+  untrusted,
   base,
 }: {
   text: string;
   streaming?: boolean;
   skipHtml?: boolean;
+  /**
+   * Someone else's text, e.g. a PR's description: raw HTML dropped, only web links (to the browser), no file or thread
+   * links, and images only on a click.
+   */
+  untrusted?: boolean;
   /** The file's directory when rendering a workspace Markdown file, so relative images and links resolve beside it. */
   base?: MarkdownBase;
 }) {
@@ -442,6 +545,7 @@ export const Markdown = memo(function Markdown({
           text={block}
           plainCode={plainLast && i === last}
           skipHtml={skipHtml}
+          untrusted={untrusted}
           live={streaming && i === last}
         />
       ))}

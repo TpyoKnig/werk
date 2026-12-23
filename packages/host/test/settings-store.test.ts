@@ -2871,3 +2871,35 @@ test('new installs start on "auto", and a saved policy is kept', async () => {
   const saved = await SettingsStore.open(testEnv(fresh));
   assert.equal(saved.toPublic(catalog).policy, 'yolo');
 });
+
+test('PR review settings default on with empty guidelines, and update round-trips all three', async () => {
+  const {SettingsStore, catalog} = await load();
+  const tmp = mkdtempSync(path.join(tmpdir(), 'loop-pr-review-'));
+
+  try {
+    const store = await SettingsStore.open(testEnv(tmp));
+    const view = store.toPublic(catalog);
+    assert.equal(view.prAutoDiagram, true);
+    assert.equal(view.prAutoReview, true);
+    assert.equal(view.prReviewGuidelines, '');
+
+    store.update({
+      prAutoDiagram: false,
+      prAutoReview: false,
+      prReviewGuidelines: 'Flag missing tests.',
+    });
+
+    const updated = store.toPublic(catalog);
+    assert.equal(updated.prAutoDiagram, false);
+    assert.equal(updated.prAutoReview, false);
+    assert.equal(updated.prReviewGuidelines, 'Flag missing tests.');
+    assert.equal(store.prAutoDiagram, false);
+    await store.flush();
+
+    const reopened = await SettingsStore.open(testEnv(tmp));
+    assert.equal(reopened.prAutoReview, false);
+    assert.equal(reopened.prReviewGuidelines, 'Flag missing tests.');
+  } finally {
+    rmSync(tmp, {recursive: true, force: true});
+  }
+});

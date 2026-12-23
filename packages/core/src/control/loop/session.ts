@@ -281,10 +281,10 @@ export class Session {
 
     const watching = this.opts.watchWorkspace ?? Boolean(this.opts.loadTools);
     this.watch = watching
-      ? workspaceWatch(
-          this.opts.sandbox,
-          typeof watching === 'object' ? watching : {},
-        )
+      ? workspaceWatch(this.opts.sandbox, {
+          ...(typeof watching === 'object' && watching),
+          gitConfig: this.opts.harnessGitConfig,
+        })
       : undefined;
 
     const sources: NoteSource[] = [
@@ -1372,6 +1372,7 @@ export class Session {
             ? (this.extra.deferred ?? [])
             : undefined,
           jobs: this.jobs?.running(),
+          gitConfig: this.opts.harnessGitConfig,
         },
         {snapshots: !before},
       ),

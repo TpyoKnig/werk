@@ -1,0 +1,108 @@
+{
+  "version": 2,
+  "components": [
+    {
+      "id": "chat",
+      "label": "Agent test chat",
+      "role": "user",
+      "change": "context",
+      "sources": [],
+      "note": "A user runs a test chat that saves and restores simulated worlds."
+    },
+    {
+      "id": "gym",
+      "label": "Gym simulation backend",
+      "sublabel": "agents/simulation",
+      "role": "service",
+      "change": "changed",
+      "sources": [
+        {
+          "path": "packages/cli/src/modules/agents/simulation/gym/gym-simulation-backend.ts",
+          "line": 753,
+          "endLine": 775
+        }
+      ],
+      "note": "Each LLM mock restore now uses its own world ID: tenant ID plus a random UUID."
+    },
+    {
+      "id": "mock",
+      "label": "LLM mock backend",
+      "sublabel": "fallback SimulationBackend",
+      "role": "service",
+      "change": "context",
+      "sources": [],
+      "note": "Keeps scenarios by world ID; restoreWorld and closeWorld act on that ID."
+    },
+    {
+      "id": "store",
+      "label": "LLM mock scenario store",
+      "sublabel": "scenarios keyed by world ID",
+      "role": "store",
+      "change": "context",
+      "sources": []
+    },
+    {
+      "id": "tenant",
+      "label": "Gym tenant",
+      "sublabel": "gym.openTenant",
+      "role": "external",
+      "change": "context",
+      "sources": [
+        {
+          "path": "packages/cli/src/modules/agents/simulation/gym/gym-simulation-backend.ts",
+          "line": 219
+        }
+      ]
+    }
+  ],
+  "boundaries": [],
+  "links": [
+    {
+      "from": "chat",
+      "to": "gym",
+      "label": "save / restore world"
+    },
+    {
+      "from": "gym",
+      "to": "tenant",
+      "label": "openTenant"
+    },
+    {
+      "from": "gym",
+      "to": "mock",
+      "label": "restoreWorld(tenantId-uuid)"
+    },
+    {
+      "from": "gym",
+      "to": "mock",
+      "label": "closeWorld(own world ID)"
+    },
+    {
+      "from": "mock",
+      "to": "store",
+      "label": "write/delete scenario by ID"
+    }
+  ],
+  "flows": [
+    {
+      "name": "Late restore of an older world copy",
+      "steps": [
+        {
+          "from": "chat",
+          "to": "gym",
+          "note": "Main drops an older copy and restores a newer one."
+        },
+        {
+          "from": "gym",
+          "to": "mock",
+          "note": "Each restore gets a unique world ID."
+        },
+        {
+          "from": "mock",
+          "to": "store",
+          "note": "The late restore writes only its own scenario."
+        }
+      ]
+    }
+  ]
+}

@@ -291,6 +291,7 @@ import {useIsMobile} from '@/lib/use-is-mobile';
 import {cn} from '@/lib/utils';
 import {useVimMode} from '@/lib/vim-mode';
 
+import {isHiddenThread} from '../lib/hidden-thread';
 import {AppLoading} from './app-loading';
 import {AppRail, type RailView} from './app-rail';
 import {buildStripItems} from './build-strip-items';
@@ -395,6 +396,7 @@ export function App() {
   const showingScratchpad = rail?.page === 'scratchpad';
   const scratchpad = useScratchpad(showingScratchpad);
   const showingTodos = todosOn && rail?.page === 'todos';
+  const showingPrReview = rail?.page === 'pr-review';
   const todos = useTodos(todosOn);
   const showUsage = Boolean(coverOf(view, 'usage'));
   const editor = coverOf(view, 'project')?.editor;
@@ -741,7 +743,7 @@ export function App() {
     const ofBots: ThreadSummary[] = [];
 
     for (const t of workspace?.threads ?? []) {
-      if (t.archivedAt || t.reviewOf || t.privateTo) continue;
+      if (t.archivedAt || isHiddenThread(t) || t.privateTo) continue;
 
       if (botProjectIds.has(t.projectId)) {
         ofBots.push(t);
@@ -2440,6 +2442,7 @@ export function App() {
 
   const mainKind = ((): MainPageKind => {
     if (showingTodos) return 'todos';
+    if (showingPrReview) return 'pr-review';
     if (showingBots) return 'bots';
     if (showingMemory) return 'memory';
     if (showingScratchpad) return 'scratchpad';
@@ -2580,6 +2583,7 @@ export function App() {
   const pickedBot =
     showingBots ||
     showingTodos ||
+    showingPrReview ||
     showingMemory ||
     showSettings ||
     showingUsage ||
@@ -2719,6 +2723,10 @@ export function App() {
   const openTodos = () => {
     if (!todosOn) return;
     dispatch({type: 'cover', cover: {kind: 'rail', page: 'todos'}});
+  };
+
+  const openPrReview = () => {
+    dispatch({type: 'cover', cover: {kind: 'rail', page: 'pr-review'}});
   };
 
   const todosLabel =
@@ -4261,7 +4269,12 @@ export function App() {
         .filter(p => !botProjectIds.has(p.id))
         .map(p => ({id: p.id, name: p.name})),
       threads: workspace.threads
-        .filter(t => !t.archivedAt && !botProjectIds.has(t.projectId))
+        .filter(
+          t =>
+            !t.archivedAt &&
+            !isHiddenThread(t) &&
+            !botProjectIds.has(t.projectId),
+        )
         .sort((a, b) => b.updatedAt - a.updatedAt)
         .slice(0, 30)
         .map(t => ({
@@ -4303,7 +4316,12 @@ export function App() {
       const found = await host.searchThreads(query, {limit: 20});
 
       return found
-        .filter(t => !t.archivedAt && !botProjectIds.has(t.projectId))
+        .filter(
+          t =>
+            !t.archivedAt &&
+            !isHiddenThread(t) &&
+            !botProjectIds.has(t.projectId),
+        )
         .map(t => ({
           id: t.id,
           title: t.title || 'New thread',
@@ -6326,6 +6344,7 @@ export function App() {
                       setSettingsTab(tab);
                     }}
                     todos={showingTodos ? todosLabel : null}
+                    prReview={showingPrReview}
                     bots={showingBots ? 'Overview' : null}
                     memory={showingMemory ? memoryLabel : null}
                     scratchpad={
@@ -6469,6 +6488,7 @@ export function App() {
                     }}
                     onEditProject={openProject}
                     onTodos={openTodos}
+                    onPrReview={openPrReview}
                     onMemory={openMemory}
                     onScratchpad={openScratchpad}
                     onSettings={() => openSettings()}

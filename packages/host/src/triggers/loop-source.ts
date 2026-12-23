@@ -5,6 +5,7 @@ import type {TriggerEvent} from '@n8n-werk/protocol/host-api/triggers';
 import type {GitJobOutcome} from '@n8n-werk/protocol/host-api/types';
 
 import {cardAsks} from '../bots/bot-handoff';
+import {isHiddenThread} from '../pr-review/hidden-thread';
 import type {TriggerSource} from './trigger-hub';
 
 export interface CommittedInfo {
@@ -24,6 +25,7 @@ export interface LoopSourceDeps {
         title: string;
         projectId: string;
         reviewOf?: string;
+        prReview?: {prNumber: number};
         board?: {stageId: string; status: string};
       }
     | undefined;
@@ -71,7 +73,7 @@ export class LoopTriggerSource implements TriggerSource {
   /** A thread of the user's, with the lines every event about it starts with; undefined for ones triggers skip. */
   private place(threadId: string) {
     const t = this.deps.thread(threadId);
-    if (!t || t.reviewOf || this.deps.ofBot(threadId)) return undefined;
+    if (!t || isHiddenThread(t) || this.deps.ofBot(threadId)) return undefined;
     const project = this.deps.projectName(t.projectId);
 
     return {

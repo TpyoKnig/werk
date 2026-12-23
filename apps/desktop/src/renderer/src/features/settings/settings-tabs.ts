@@ -4,6 +4,7 @@ import {
   CloudIcon,
   DownloadIcon,
   FlaskConicalIcon,
+  GitPullRequestIcon,
   KeyboardIcon,
   MonitorIcon,
   PlugIcon,
@@ -72,6 +73,15 @@ export const SETTINGS_TABS = [
     blurb: 'Control how n8n Werk works on your behalf.',
     keywords:
       'approval approve ask first auto permissions sandbox seatbelt network access worktrees subagents bots teams hierarchy depth steps time limit archive retention',
+  },
+  {
+    id: 'pr-review',
+    label: 'PR review',
+    icon: GitPullRequestIcon,
+    blurb:
+      'Choose what PR Review does on its own and how the reviewer judges a PR.',
+    keywords:
+      'pr pull request review diagram automatic auto start guidelines rules conventions reviewer',
   },
   {
     id: 'mcp',

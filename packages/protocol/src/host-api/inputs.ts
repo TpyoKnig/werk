@@ -89,6 +89,9 @@ export const SettingsUpdate = z.strictObject({
   autoPullDefaultBranch: z.boolean().optional(),
   promptSuggestions: z.boolean().optional(),
   commitAttribution: z.boolean().optional(),
+  prAutoDiagram: z.boolean().optional(),
+  prAutoReview: z.boolean().optional(),
+  prReviewGuidelines: text(4000).optional(),
   /** Files git ignores that new worktrees get a copy of, in every project; empty copies nothing. */
   worktreeCopy: z.array(text(200)).max(50).optional(),
   /** Days archived threads are kept before permanent deletion; 0 keeps them forever. */
@@ -242,6 +245,8 @@ export const ProjectInput = z.strictObject({
   warnSharedCommits: z.boolean().optional(),
   /** Keeps the project's threads out of long-term memory. Omitted keeps the current setting. */
   memoryOff: z.boolean().optional(),
+  /** What PR reviews in this project should look for. Empty removes it; omitted keeps the current one. */
+  reviewGuidelines: text(4000).optional(),
   /**
    * Files git ignores that new worktrees get a copy of, added to or replacing the account-wide ones. Null goes back to
    * the account-wide setting; omitted keeps the current setting.

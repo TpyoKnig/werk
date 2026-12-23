@@ -10,6 +10,7 @@ import type {
 
 import type {AppContext} from '../app-context';
 import {modelPrice} from '../model-price';
+import {isHiddenThread} from '../pr-review/hidden-thread';
 import {CloudSetupError, ProjectError} from '../runtime';
 import type {ThreadMeta} from '../stores/workspace/types';
 
@@ -186,7 +187,7 @@ export function workspaceView(
     const t = rawThreads[i]!;
     if (ctx.cloudHidden(t)) continue;
     // Agent reviews stay out of every list; one is sent only while it's open, from its thread's Files view.
-    if (t.reviewOf && t.id !== activeThreadId) continue;
+    if (isHiddenThread(t) && t.id !== activeThreadId) continue;
     visible.push(t);
   }
 
@@ -282,7 +283,6 @@ export function searchThreadsView(
   const q = query.trim().toLowerCase();
   const limit = opts?.limit ?? 50;
   const excluded = opts?.excludeIds?.length ? new Set(opts.excludeIds) : null;
-  const activeThreadId = store.activeThreadId;
   const candidates = opts?.projectId
     ? store.threadIndex.inProject(opts.projectId)
     : store.threadIndex.all;
@@ -306,7 +306,8 @@ export function searchThreadsView(
     if (t.archivedAt || t.privateTo) continue;
     if (excluded?.has(t.id)) continue;
     if (ctx.cloudHidden(t)) continue;
-    if (t.reviewOf && t.id !== activeThreadId) continue;
+    // Hidden threads aren't found even while one is open: a PR review's opens from its mode, not from a search.
+    if (isHiddenThread(t)) continue;
 
     if (q) {
       const idHit = t.id.toLowerCase() === q;
@@ -351,7 +352,7 @@ export function listProjectThreadsView(
   for (let i = 0; i < raw.length; i++) {
     const t = raw[i]!;
     if (ctx.cloudHidden(t)) continue;
-    if (t.reviewOf && t.id !== activeThreadId) continue;
+    if (isHiddenThread(t) && t.id !== activeThreadId) continue;
     visible.push(t);
   }
 

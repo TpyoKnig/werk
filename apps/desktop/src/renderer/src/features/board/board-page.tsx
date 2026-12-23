@@ -47,6 +47,7 @@ import {host} from '@/lib/host';
 import {relativeTime} from '@/lib/relative-time';
 import {cn} from '@/lib/utils';
 
+import {isHiddenThread} from '../../lib/hidden-thread';
 import {BoardOnboarding} from './board-onboarding';
 import {ExistingThreadPicker} from './existing-thread-picker';
 import {NewTaskPopover} from './new-task-popover';
@@ -158,7 +159,8 @@ export function BoardPage({
   }
 
   const activeThreads = useMemo(
-    () => threads.filter(t => !t.archivedAt && !t.reviewOf && !t.privateTo),
+    () =>
+      threads.filter(t => !t.archivedAt && !isHiddenThread(t) && !t.privateTo),
     [threads],
   );
 

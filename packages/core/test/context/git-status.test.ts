@@ -176,3 +176,77 @@ test('session turn 1 runs collectNotes and buildContext in parallel and shares g
   assert.ok(second);
   assert.equal(statusCalls, 2);
 });
+
+test("a session's harnessGitConfig goes on every git lookup the harness makes, and none goes on otherwise", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'loop-git-config-'));
+  git(dir, 'init', '-b', 'main');
+  writeFileSync(path.join(dir, 'a.txt'), 'a\n');
+  git(dir, 'add', 'a.txt');
+  git(dir, 'commit', '-m', 'init');
+  writeFileSync(path.join(dir, 'b.txt'), 'b\n');
+
+  const HARDENED = [
+    '-c',
+    'core.fsmonitor=false',
+    '-c',
+    'core.hooksPath=/dev/null',
+  ];
+
+  const run = async (harnessGitConfig?: readonly string[]) => {
+    const baseSandbox = new LocalSandbox({root: dir, isolation: 'none'});
+    const calls: string[][] = [];
+    const recording: LocalSandbox = Object.create(baseSandbox, {
+      run: {
+        value: async (
+          cmd: string,
+          args: string[],
+          opts: Parameters<LocalSandbox['run']>[2],
+        ) => {
+          if (cmd === 'git') calls.push(args);
+
+          return baseSandbox.run(cmd, args, opts);
+        },
+      },
+    });
+
+    const chunks: LanguageModelV4StreamPart[] = [
+      {type: 'text-start', id: 't'},
+      {type: 'text-delta', id: 't', delta: 'ok'},
+      {type: 'text-end', id: 't'},
+      {
+        type: 'finish',
+        usage: {
+          inputTokens: {total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0},
+          outputTokens: {total: 5, text: 5, reasoning: 0},
+        },
+        finishReason: {unified: 'stop', raw: 'end_turn'},
+      },
+    ];
+
+    const session = new Session({
+      model: new MockLanguageModelV4({
+        doStream: [{stream: simulateReadableStream({chunks})}],
+      }),
+      policy: 'auto',
+      sandbox: recording,
+      watchWorkspace: true,
+      ...(harnessGitConfig && {harnessGitConfig}),
+      onEvent: () => {},
+    });
+
+    await session.handle({type: 'session.message', text: 'hello'});
+
+    return calls;
+  };
+
+  const hardened = await run(HARDENED);
+  // The context's status, the watch's status and its HEAD.
+  assert.ok(hardened.some(a => a.includes('status')));
+  assert.ok(hardened.some(a => a.includes('rev-parse')));
+  for (const args of hardened)
+    assert.deepEqual(args.slice(0, HARDENED.length), HARDENED, args.join(' '));
+
+  const plain = await run();
+  assert.ok(plain.some(a => a.includes('status')));
+  for (const args of plain) assert.equal(args[0], '--no-optional-locks');
+});

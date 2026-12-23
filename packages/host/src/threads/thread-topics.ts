@@ -7,6 +7,7 @@ import type {CoreEvent, MessageIntent} from '@n8n-werk/protocol';
 import type {ThreadTopic} from '@n8n-werk/protocol/host-api/types';
 
 import type {AppContext} from '../app-context';
+import {isHiddenThread} from '../pr-review/hidden-thread';
 import {smallThreadModel} from '../thread-model';
 
 interface TurnEntry {
@@ -59,7 +60,7 @@ export function createTopicTracker(ctx: AppContext): TopicTracker {
   const eligible = (threadId: string): boolean => {
     const meta = store.thread(threadId);
     if (!meta) return false;
-    if (meta.reviewOf || meta.automationId) return false;
+    if (isHiddenThread(meta) || meta.automationId) return false;
     if (ctx.bots.ofThread(threadId)) return false;
 
     return true;

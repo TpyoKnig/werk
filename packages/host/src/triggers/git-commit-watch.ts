@@ -4,6 +4,7 @@ import {join, resolve} from 'node:path';
 import {git} from '../git/git';
 import {LOG_FORMAT, parseLog} from '../git/parse';
 import {mapLimit} from '../map-limit';
+import {isHiddenThread} from '../pr-review/hidden-thread';
 import type {CommittedInfo} from './loop-source';
 
 /** How long to wait after a ref change for git lockfiles and multi-step writes to settle. */
@@ -330,6 +331,7 @@ export interface CommitAttributionContext {
     placement: 'local' | 'cloud';
     archivedAt?: number;
     reviewOf?: string;
+    prReview?: {prNumber: number};
     updatedAt: number;
   }[];
   running: (threadId: string) => boolean;
@@ -344,7 +346,7 @@ export interface CommitAttributionContext {
 export function attributeCommitThread(
   ctx: CommitAttributionContext,
 ): string | undefined {
-  const eligible = ctx.threads.filter(t => !t.archivedAt && !t.reviewOf);
+  const eligible = ctx.threads.filter(t => !t.archivedAt && !isHiddenThread(t));
   const newest = <T extends {updatedAt: number}>(list: readonly T[]) =>
     list.reduce<T | undefined>(
       (best, t) => (!best || t.updatedAt > best.updatedAt ? t : best),

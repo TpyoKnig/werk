@@ -10,6 +10,7 @@ import {
   MessagesSquareIcon,
   Columns3Icon,
   FolderIcon,
+  GitPullRequestIcon,
   LayoutGridIcon,
   NotebookTextIcon,
   PanelLeftIcon,
@@ -83,6 +84,7 @@ export type RailView =
   | {kind: 'bots'}
   | {kind: 'project'; projectId: string}
   | {kind: 'todos'}
+  | {kind: 'pr-review'}
   | {kind: 'memory'}
   | {kind: 'scratchpad'}
   | {kind: 'settings'}
@@ -122,6 +124,7 @@ interface AppRailProps {
   onOpenProjectBoard: (project: Project) => void;
   onEditProject: (project: Project) => void;
   onTodos: () => void;
+  onPrReview: () => void;
   onMemory: () => void;
   onScratchpad: () => void;
   onSettings: () => void;
@@ -146,6 +149,7 @@ export function AppRail(props: AppRailProps): ReactNode {
   const onOpenProjectBoard = useStableCallback(props.onOpenProjectBoard);
   const onEditProject = useStableCallback(props.onEditProject);
   const onTodos = useStableCallback(props.onTodos);
+  const onPrReview = useStableCallback(props.onPrReview);
   const onMemory = useStableCallback(props.onMemory);
   const onScratchpad = useStableCallback(props.onScratchpad);
   const onSettings = useStableCallback(props.onSettings);
@@ -166,6 +170,7 @@ export function AppRail(props: AppRailProps): ReactNode {
       onOpenProjectBoard={onOpenProjectBoard}
       onEditProject={onEditProject}
       onTodos={onTodos}
+      onPrReview={onPrReview}
       onMemory={onMemory}
       onScratchpad={onScratchpad}
       onSettings={onSettings}
@@ -219,6 +224,7 @@ const Rail = memo(function Rail({
   onOpenProjectBoard,
   onEditProject,
   onTodos,
+  onPrReview,
   onMemory,
   onScratchpad,
   onSettings,
@@ -556,6 +562,14 @@ const Rail = memo(function Rail({
               </svg>
             </RailButton>
           )}
+          <RailButton
+            label="PR Review"
+            showLabel={showNames}
+            active={view.kind === 'pr-review'}
+            onClick={onPrReview}
+          >
+            <GitPullRequestIcon size={iconSize} />
+          </RailButton>
           <RailButton
             label="Memory"
             showLabel={showNames}

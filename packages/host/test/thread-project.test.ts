@@ -719,3 +719,26 @@ test('update adds, updates, removes, and validates workspace scripts and hooks',
     {projectId: data.id, id: hookId},
   ]);
 });
+
+test('project reviewGuidelines set, then an empty string removes it', async () => {
+  const {store, data} = await setup();
+  const input = {name: data.name, sources: data.sources};
+
+  store.updateProject(data.id, {...input, reviewGuidelines: 'Be strict.'});
+  assert.equal(store.project(data.id)!.reviewGuidelines, 'Be strict.');
+
+  store.updateProject(data.id, {...input, reviewGuidelines: ''});
+  assert.equal('reviewGuidelines' in store.project(data.id)!, false);
+});
+
+test('a new project can carry review guidelines', async () => {
+  const {store, dataDir} = await setup();
+
+  const p = store.createProject({
+    name: 'g',
+    sources: [{kind: 'folder', path: dataDir}],
+    reviewGuidelines: 'Check naming.',
+  });
+
+  assert.equal(p.reviewGuidelines, 'Check naming.');
+});

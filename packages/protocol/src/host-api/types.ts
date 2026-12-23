@@ -210,6 +210,8 @@ export interface Worktree {
   placement: Placement;
   /** Created for or attached to the project's board; shown with a Board badge in the sidebar. */
   boardManaged?: boolean;
+  /** Made by PR Review mode for one PR; never shown in the sidebar. */
+  reviewManaged?: boolean;
   /**
    * Made outside n8n Werk (by hand or another app) and added from disk. Removing it only takes it out of the sidebar:
    * its folder and branch stay.
@@ -385,6 +387,8 @@ export interface Project {
   warnSharedCommits?: boolean;
   /** Its threads neither see long-term memory nor suggest entries for it. On when absent. */
   memoryOff?: boolean;
+  /** What PR reviews in this project should look for, on top of the account-wide guidelines. Empty when absent. */
+  reviewGuidelines?: string;
   /**
    * Gitignore-style patterns for files git ignores (like `.env`) that each new worktree gets a copy of from the main
    * checkout, added to or replacing the account-wide setting. Absent uses the account-wide setting as it is.
@@ -504,6 +508,8 @@ export interface ThreadSummary {
   automationId?: string;
   /** The thread whose changes it reviews, when it's an agent review; such threads stay out of every list. */
   reviewOf?: string;
+  /** The PR it reviews, when it's a PR review's thread; such threads stay out of every list. */
+  prReview?: {prNumber: number};
   /** The thread whose agent started it, when one did. */
   startedBy?: string;
   /**

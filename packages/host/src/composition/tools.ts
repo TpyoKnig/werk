@@ -49,6 +49,11 @@ import {
 } from '../memory/memory-sql-tool';
 import {searchThreads} from '../memory/thread-search';
 import {modAppTool} from '../mods/mod-tool';
+import {
+  projectSkillsAllowed,
+  reviewSubagentsAllowed,
+  slotRunnerTools,
+} from '../pr-review/pr-roles';
 import {resolveRequestedSubagentModel, resolveSubagentModel} from '../runtime';
 import {scratchpadTools} from '../scratchpad/scratchpad-tool';
 import type {ThreadRegistry} from '../threads/thread-registry';
@@ -536,16 +541,36 @@ export function sessionTools(ctx: AppContext): ExtraTools {
         attribution?.recordSubagent(modelName, effort),
     });
 
-    const review = reviewer && ctx.agentReviews.tools(threadId);
+    // A PR review's slot runner reports the diagram's data (or that it failed) in place of findings.
+    const slotRunner = reviewer ? slotRunnerTools(ctx, threadId) : undefined;
+    // A fork's reviewer and the slot runners get no subagents: one would run commands their own tools don't allow.
+    const meta = store.thread(threadId);
+    const withSubagents =
+      !reviewer ||
+      (!!meta &&
+        reviewSubagentsAllowed(
+          meta,
+          meta.reviewOf ? store.thread(meta.reviewOf) : undefined,
+        ));
+
+    const review = slotRunner ?? (reviewer && ctx.agentReviews.tools(threadId));
 
     if (review) {
       const s = skillOptions;
+      // A PR's checkout could ship a skill that takes the place of the app's: none of its folders' skills are read.
+      const ownSkills =
+        !meta ||
+        projectSkillsAllowed(
+          meta,
+          meta.reviewOf ? store.thread(meta.reviewOf) : undefined,
+        );
+
       const skills = await skillsForSession(
-        s.projectDirs,
+        ownSkills ? s.projectDirs : [],
         s.home,
         s.appDir,
         s.learned,
-        s.sandbox,
+        ownSkills ? s.sandbox : undefined,
         s.callbacks,
         undefined,
         s.extraSkills,
@@ -553,7 +578,11 @@ export function sessionTools(ctx: AppContext): ExtraTools {
         s.excludeAppSkills,
       );
 
-      return mergeProviders(subagents, skills, review);
+      return mergeProviders(
+        ...(withSubagents ? [subagents] : []),
+        skills,
+        review,
+      );
     }
 
     const isBot = Boolean(ctx.bots.ofThread(threadId));

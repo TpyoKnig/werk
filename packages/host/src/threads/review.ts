@@ -39,6 +39,11 @@ export async function writeReview(
 // One write at a time per review file, so a slow save never lands over a newer one.
 const writes = new Map<string, Promise<void>>();
 
+/** Settles once every change to the review in `threadDir` queued so far, and any queued meanwhile, is written. */
+export async function reviewWritesSettled(threadDir: string): Promise<void> {
+  for (let w = writes.get(threadDir); w; w = writes.get(threadDir)) await w;
+}
+
 /** Changes a thread's saved review, after any change to it still being written. */
 export function updateReview(
   threadDir: string,
@@ -270,10 +275,21 @@ export async function conversation(
   }
 }
 
+const PR_DESCRIPTION_MAX = 4000;
+
+/** A pull request's description for the model's context, cut to length. Empty when there is none. */
+export function prContext(description: string): string {
+  const text = description.trim();
+
+  return text ? `PR description:\n${text.slice(0, PR_DESCRIPTION_MAX)}` : '';
+}
+
 export function reviewHandlers(
   ctx: AppContext,
   diffs: Diffs,
   scopeContext?: ScopeContext,
+  /** A pull request thread's description, which says what the change is for. */
+  prDescription?: (threadId: string) => Promise<string>,
 ) {
   const {store} = ctx;
 
@@ -291,35 +307,37 @@ export function reviewHandlers(
 
   ctx.agentReviews.diffs = diffs;
   ctx.agentReviews.scopeContext = scopeContext;
+  ctx.agentReviews.prDescription = prDescription;
 
   const reviewContext = async (
     threadId: string,
     scope: DiffScope | undefined,
     max = 12_000,
   ) => {
-    const [conv, branch] = await Promise.all([
+    const [conv, branch, description] = await Promise.all([
       conversation(ctx, threadId, max),
       scope && scopeContext
         ? scopeContext(threadId, scope).catch(() => '')
         : '',
+      prDescription
+        ? prDescription(threadId)
+            .then(prContext)
+            .catch(() => '')
+        : '',
     ]);
 
-    return [branch, conv].filter(Boolean).join('\n\n');
+    return [description, branch, conv].filter(Boolean).join('\n\n');
   };
 
   return {
     getReview: async (threadId: string) =>
-      ctx.agentReviews.settled(await readReview(dir(threadId))),
+      ctx.prReviews.settled(
+        threadId,
+        ctx.agentReviews.settled(await readReview(dir(threadId))),
+      ),
 
     saveReview: (threadId: string, state: ReviewState) =>
-      // The guide, the findings and the agent review are the host's to make; a page that loaded before they were made
-      // mustn't drop them. The decisions on findings are the page's.
-      save(threadId, prev => ({
-        ...state,
-        guide: state.guide ?? prev.guide,
-        findings: withDecisions(prev.findings, state.findings),
-        agentReview: prev.agentReview,
-      })),
+      save(threadId, prev => mergeSavedReview(prev, state)),
 
     startAgentReview: (
       threadId: string,
@@ -353,7 +371,7 @@ export function reviewHandlers(
 
       // Keep only real paths, each once; files the model skipped go in a last step so none go missing.
       const left = new Set(paths);
-      const steps: ReviewGuide['steps'] = proposed.flatMap((s, i) => {
+      const steps: ReviewGuide['steps'] = proposed.steps.flatMap((s, i) => {
         const files = s.files.filter(f => left.delete(f.path));
 
         return files.length
@@ -378,7 +396,8 @@ export function reviewHandlers(
           files: [...left].map(path => ({path, note: ''})),
         });
 
-      const guide = {fingerprint, steps};
+      const guide: ReviewGuide = {fingerprint, steps};
+
       await save(threadId, prev => ({...prev, guide}));
 
       return guide;
@@ -419,5 +438,25 @@ export function reviewHandlers(
 
       return text || 'No answer came back.';
     },
+  };
+}
+
+/**
+ * What a review saved by the window becomes. The guide, the findings, the agent review and a PR review's results are
+ * the host's to make; a page that loaded before they were made (or made again) mustn't drop or roll them back. The
+ * decisions on findings are the page's.
+ */
+export function mergeSavedReview(
+  prev: ReviewState,
+  state: ReviewState,
+): ReviewState {
+  return {
+    ...state,
+    guide: prev.guide ?? state.guide,
+    findings: withDecisions(prev.findings, state.findings),
+    agentReview: prev.agentReview,
+    guideError: prev.guideError,
+    prSlots: prev.prSlots,
+    prDiagram: prev.prDiagram,
   };
 }

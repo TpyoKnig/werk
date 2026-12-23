@@ -14,6 +14,10 @@ import {after, beforeEach, test} from 'node:test';
 import {previewKey} from '@n8n-werk/protocol/host-api/preview';
 
 import type {AppContext} from '../src/app-context.ts';
+import {
+  deduplicatePreviewDir,
+  previewFileOnDisk,
+} from '../src/canvas/preview-cas.ts';
 import {fileHandlers} from '../src/handlers/file-handlers.ts';
 import {UserEdits} from '../src/threads/user-edits.ts';
 
@@ -31,8 +35,8 @@ beforeEach(() => {
   writeFileSync(join(root, 'README.md'), '# app\n');
 });
 
-/** The handlers over one local folder, "app", open in thread t1. */
-function setup() {
+/** The handlers over one local folder, "app", open in thread t1 (with `meta`, as its thread's). */
+function setup(meta: Record<string, unknown> = {}) {
   const userEdits = new UserEdits();
   const revealed: string[] = [];
   const browserOpened: string[] = [];
@@ -43,7 +47,7 @@ function setup() {
     project: () => ({id: 'p1'}),
     placement: () => 'local',
     mounts: () => [{name: 'app', path: root}],
-    thread: () => ({placement: 'local'}),
+    thread: () => ({placement: 'local', ...meta}),
     attachmentsDir: (threadId: string) => join(threadsDir, threadId),
   };
 
@@ -299,4 +303,49 @@ test('pagePath and openPage resolve snapshotted show_page files and reject escap
     handlers.openPage('t1', 'call_1', 'missing.html', 'browser'),
     /isn't saved on disk/,
   );
+});
+
+test('previewFileOnDisk gives a legacy page as written, and null for a content-addressed one or a missing page', async () => {
+  const legacy = join(threadsDir, 't1', 'previews', previewKey('legacy'));
+  mkdirSync(legacy, {recursive: true});
+  writeFileSync(join(legacy, 'index.html'), '<!doctype html><title>A</title>');
+
+  assert.equal(
+    previewFileOnDisk(legacy, 'index.html'),
+    join(legacy, 'index.html'),
+  );
+
+  assert.equal(previewFileOnDisk(legacy, 'missing.html'), null);
+  assert.equal(previewFileOnDisk(legacy, '../../escaped.html'), null);
+
+  const cas = join(threadsDir, 't1', 'previews', previewKey('cas'));
+  mkdirSync(cas, {recursive: true});
+  writeFileSync(join(cas, 'index.html'), '<!doctype html><title>B</title>');
+  await deduplicatePreviewDir(cas, dir);
+  assert.equal(existsSync(join(cas, 'index.html')), false);
+  assert.equal(previewFileOnDisk(cas, 'index.html'), null);
+});
+
+test('openPage opens a content-addressed show_page page as a standalone copy, not the missing raw file', async () => {
+  const {handlers, browserOpened, revealed} = setup();
+  const previewDir = join(threadsDir, 't1', 'previews', previewKey('call_d'));
+  mkdirSync(previewDir, {recursive: true});
+  writeFileSync(
+    join(previewDir, 'index.html'),
+    '<!doctype html><title>Diagram</title><p>boxes</p>',
+  );
+
+  // What a PR review's diagram slot has: only manifest.json in its previews folder.
+  await deduplicatePreviewDir(previewDir, dir);
+
+  await handlers.openPage('t1', 'call_d', 'index.html', 'browser');
+  assert.equal(browserOpened.length, 1);
+  const opened = browserOpened[0]!;
+  assert.notEqual(opened, join(previewDir, 'index.html'));
+  assert.ok(existsSync(opened));
+  assert.match(readFileSync(opened, 'utf8'), /<title>Diagram<\/title>/);
+
+  await handlers.openPage('t1', 'call_d', 'index.html', 'reveal');
+  assert.deepEqual(revealed, [opened]);
+  rmSync(opened, {force: true});
 });

@@ -181,6 +181,9 @@ function memoryHost() {
     autoPullDefaultBranch: false,
     promptSuggestions: true,
     commitAttribution: false,
+    prAutoDiagram: true,
+    prAutoReview: true,
+    prReviewGuidelines: '',
     worktreeCopy: ['.env*'],
     featureFlags: {
       cloud: false,

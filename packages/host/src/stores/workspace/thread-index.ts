@@ -36,6 +36,7 @@ export type ThreadPatch = Partial<
     | 'topicsCheckedTurns'
     | 'issue'
     | 'linearProgress'
+    | 'prReview'
   >
 >;
 
@@ -140,6 +141,9 @@ export class ThreadIndex {
       ...(run?.fromBot && {fromBot: true}),
       ...(run?.privateTo && {privateTo: run.privateTo}),
       ...(run?.reviewOf && {reviewOf: run.reviewOf}),
+      ...(run?.prReview && {prReview: run.prReview}),
+      ...(run?.reviewMode && {reviewMode: run.reviewMode}),
+      ...(run?.prSlot && {prSlot: run.prSlot}),
       ...(run?.policy && {policy: run.policy}),
       ...(run?.mcpServers && {mcpServers: run.mcpServers}),
       ...(run?.effort && {effort: run.effort}),

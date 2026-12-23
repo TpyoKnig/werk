@@ -3,6 +3,7 @@ import {
   type ReactNode,
   useEffect,
   useLayoutEffect,
+  useCallback,
   useRef,
   useState,
   useSyncExternalStore,
@@ -23,6 +24,11 @@ import {EDITOR_OPTIONS} from './editor-options';
 
 import './diff-viewer.css';
 import {languageFor, monaco} from './monaco';
+import {
+  type RevealLines,
+  revealTargets,
+  selectionsToRestore,
+} from './reveal-lines';
 import {lineLabel, type ReviewComment} from './review';
 import type {Draft, ReviewDraft} from './review-drafts';
 import type {ReviewApi} from './use-review';
@@ -62,6 +68,16 @@ interface Props {
   onEditComment?: (id: string, text: string) => void;
   onDeleteComment?: (id: string) => void;
   lineNumbers?: boolean;
+  /**
+   * The number each line shows, when the texts are only part of the file (a PR's hunks from GitHub): by 1-based line of
+   * each side, '' for none. `minChars` is the widest. Selections then aren't offered to ask about: their lines aren't
+   * the file's.
+   */
+  lineLabels?: {
+    original: (line: number) => string;
+    modified: (line: number) => string;
+    minChars: number;
+  };
   sideBySide?: boolean;
   notes?: DiffNote[];
   /**
@@ -69,10 +85,54 @@ interface Props {
    * lays out once when this turns false.
    */
   offscreen?: boolean;
+  /**
+   * Lines to show now, unfolding the unchanged lines that hide them (with a few around them): e.g. a finding picked
+   * elsewhere, whose note sits under lines the diff folded away. Asked again whenever `seq` changes.
+   */
+  reveal?: RevealLines;
   /** Height to hold before Monaco finishes folding unchanged lines, so remounting offscreen diffs never jumps. */
   initialHeight?: number;
   /** Called with the editor's measured height once unchanged lines are folded. */
   onHeightChange?: (height: number) => void;
+}
+
+type LineLabels = NonNullable<Props['lineLabels']>;
+
+/** Room in the gutter for the widest of the numbers shown in place of Monaco's own. */
+function labelWidth(
+  labels: LineLabels | undefined,
+): monaco.editor.IEditorOptions {
+  if (!labels) return {};
+
+  return {
+    lineNumbersMinChars: Math.max(
+      EDITOR_OPTIONS.lineNumbersMinChars ?? 0,
+      labels.minChars,
+    ),
+  };
+}
+
+/** The numbers a whole new or deleted file shows, from its one side's labels. */
+function plainLabels(
+  labels: LineLabels | undefined,
+  whole: 'added' | 'deleted',
+): monaco.editor.IEditorOptions {
+  if (!labels) return {};
+
+  return {
+    lineNumbers: whole === 'deleted' ? labels.original : labels.modified,
+  };
+}
+
+/** Shows `labels` as the diff's line numbers: the modified side's, and the original's when it's beside it. */
+function labelSides(
+  diff: monaco.editor.IStandaloneDiffEditor,
+  labels: LineLabels,
+  sideBySide: boolean,
+): void {
+  diff.getModifiedEditor().updateOptions({lineNumbers: labels.modified});
+  if (sideBySide)
+    diff.getOriginalEditor().updateOptions({lineNumbers: labels.original});
 }
 
 /** The most a diff shows of its file while the unchanged lines aren't folded away yet. */
@@ -97,6 +157,8 @@ export function DiffViewer(props: Props) {
   } = props;
 
   const lineNumbers = props.lineNumbers ?? true;
+  // Read when the editor is made: going from GitHub's hunks (labelled) to git's whole diff (not) makes it again.
+  const labelled = Boolean(props.lineLabels);
   const sideBySide = props.sideBySide ?? false;
   const canAsk = Boolean(props.onAsk);
   const deletedFile = modified === '' && original !== '';
@@ -123,6 +185,11 @@ export function DiffViewer(props: Props) {
 
   // Lays out a diff whose host resized while it was offscreen; null while there's no editor.
   const relayout = useRef<(() => void) | null>(null);
+  // A reveal is moving the cursors (see `useReveal`).
+  const revealing = useRef(false);
+  const markRevealing = useCallback((on: boolean) => {
+    revealing.current = on;
+  }, []);
 
   // Handlers change every render; the editor's listeners and zones read the latest through this.
   const latest = useRef(props);
@@ -179,17 +246,20 @@ export function DiffViewer(props: Props) {
 
     // `automaticLayout: false`: we drive layout from our own ResizeObserver and skip 0x0 hidden tabs, so hiding a
     // tab (`display: none`) doesn't make Monaco re-wrap every line to 0px and then snap back when reopened.
+    const labels = lineNumbers ? latest.current.lineLabels : undefined;
     const options: monaco.editor.IEditorOptions = {
       ...EDITOR_OPTIONS,
       ...codeEditorOptions(),
       automaticLayout: false,
       ...(lineNumbers ? {} : {lineNumbers: 'off'}),
+      ...labelWidth(labels),
     };
 
     if (whole) {
       const plain = monaco.editor.create(hostEl, {
         ...options,
         model: shownModel,
+        ...plainLabels(labels, whole),
       });
 
       const last = shownModel.getLineCount();
@@ -248,6 +318,8 @@ export function DiffViewer(props: Props) {
       });
 
       diff.setModel(diffViewModel);
+      if (labels) labelSides(diff, labels, sideBySide);
+
       const changed = diff;
       folded = false;
       changed.onDidUpdateDiff(() => {
@@ -429,29 +501,38 @@ export function DiffViewer(props: Props) {
         ?.getBoundingClientRect().bottom ??
       scroller.getBoundingClientRect().top;
 
-    side.onDidChangeCursorSelection(e => {
-      const sel = e.selection;
-
+    // What's selected, for asking about it.
+    const offerSelection = (sel: monaco.Selection) => {
       if (sel.isEmpty()) {
         if (getActiveEditorSelection()?.path === path) {
           setActiveEditorSelection(null);
         }
-      } else {
-        const startLine = sel.startLineNumber;
-        const endLine =
-          sel.endLineNumber > startLine && sel.endColumn === 1
-            ? sel.endLineNumber - 1
-            : sel.endLineNumber;
 
-        const text = side.getModel()?.getValueInRange(sel) ?? '';
-        setActiveEditorSelection({
-          path,
-          startLine,
-          endLine,
-          text,
-          diff: true,
-        });
+        return;
       }
+
+      const startLine = sel.startLineNumber;
+      const endLine =
+        sel.endLineNumber > startLine && sel.endColumn === 1
+          ? sel.endLineNumber - 1
+          : sel.endLineNumber;
+
+      const text = side.getModel()?.getValueInRange(sel) ?? '';
+      setActiveEditorSelection({
+        path,
+        startLine,
+        endLine,
+        text,
+        diff: true,
+      });
+    };
+
+    side.onDidChangeCursorSelection(e => {
+      // The cursors a reveal moves aren't the user's selection: nothing to offer or float a button for.
+      if (revealing.current) return;
+      const sel = e.selection;
+      // Part of the file, numbered as it (`labels`): its selection's lines aren't the file's to ask about.
+      if (!labels) offerSelection(sel);
 
       if (sel.isEmpty() || !host.current) return;
       const scroller = scrollParent(host.current);
@@ -834,7 +915,7 @@ export function DiffViewer(props: Props) {
         modifiedModel.dispose();
       }, 0);
     };
-  }, [path, original, modified, lineNumbers, sideBySide]);
+  }, [path, original, modified, lineNumbers, labelled, sideBySide]);
 
   useEffect(() => {
     if (!props.offscreen) relayout.current?.();
@@ -938,6 +1019,13 @@ export function DiffViewer(props: Props) {
   }
 
   useViewZones(editor, noteItems);
+  useReveal(
+    editor,
+    wholeFile ? null : lineChanges,
+    props.reveal,
+    markRevealing,
+  );
+
   useViewZones(origEditor, origNoteItems);
 
   return (
@@ -1130,6 +1218,50 @@ function useViewZones(
       });
     }
   }, [editor, items]);
+}
+
+/**
+ * Unfolds what hides the lines asked for, once the diff is worked out (`changes`: Monaco folds unchanged lines only
+ * then). A cursor on a hidden line makes Monaco's diff show it, from the nearer edge of the folded region, so each end
+ * of the lines (with a few around them) gets an empty selection; the editor isn't focused, so no caret shows.
+ */
+function useReveal(
+  editor: monaco.editor.ICodeEditor | null,
+  changes: readonly monaco.editor.ILineChange[] | null,
+  reveal: RevealLines | undefined,
+  /** Marks while the reveal moves the cursors, so the selection handler leaves them alone. */
+  markRevealing: (on: boolean) => void,
+) {
+  const ready = !!editor && !!changes;
+  const seq = reveal?.seq;
+  // Only a new ask (`seq`) reveals again; the lines it holds are read from here.
+  const asked = useRef(reveal);
+  useLayoutEffect(() => {
+    asked.current = reveal;
+  });
+
+  useEffect(() => {
+    const lines = asked.current;
+    if (!ready || !editor || !lines || seq === undefined) return;
+    const lineCount = editor.getModel()?.getLineCount() ?? 0;
+    if (lineCount === 0) return;
+    const [from, to] = revealTargets(lines.startLine, lines.endLine, lineCount);
+
+    // Monaco unfolds as the cursors move (synchronously); then what the user had selected goes back.
+    const restore = selectionsToRestore(editor.getSelections());
+    markRevealing(true);
+
+    try {
+      editor.setSelections([
+        new monaco.Selection(from, 1, from, 1),
+        new monaco.Selection(to, 1, to, 1),
+      ]);
+
+      if (restore) editor.setSelections(restore);
+    } finally {
+      markRevealing(false);
+    }
+  }, [ready, editor, seq, markRevealing]);
 }
 
 /**

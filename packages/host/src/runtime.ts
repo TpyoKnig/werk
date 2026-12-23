@@ -17,6 +17,7 @@ import {allowedFolders, type PermissionRule} from '@n8n-werk/protocol';
 import type {Sandbox, SandboxFactory} from '@n8n-werk/sandbox';
 
 import {CloudSetupError, type CloudThreads} from './cloud/cloud';
+import {prRunNetworkOf} from './pr-review/pr-network';
 import {sandboxMounts, sourceProblem, worktreeProblem} from './sources';
 import type {SettingsStore} from './stores/settings-store';
 import type {StoredProject, WorkspaceStore} from './stores/workspace-store';
@@ -339,8 +340,11 @@ function localSandbox(
     }
   }
 
+  // A PR review's fork reviewer and diagram runner get no network, whatever their own or the app's.
   const network =
-    (threadId && store.thread(threadId)?.network) || settings.network;
+    prRunNetworkOf(store, threadId) ||
+    (threadId && store.thread(threadId)?.network) ||
+    settings.network;
 
   const sandbox = sandboxes({
     mounts,

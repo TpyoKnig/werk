@@ -70,6 +70,7 @@ import type {HostEnv} from './env';
 import type {HostEvents} from './events';
 import {CheckoutWatch, FileWatch} from './file-watch';
 import {fullAccessGate} from './full-access-gate';
+import {setReviewCheckouts} from './git/git-host';
 import {GitLocks} from './git/git-locks';
 import {GitQueue, type GitPlace} from './git/git-queue';
 import {localThreadRepos} from './git/thread-repos';
@@ -96,6 +97,9 @@ import {
 import type {SkillWatch} from './memory/skill-watch';
 import {modelPrice} from './model-price';
 import type {ModManager} from './mods/mod-manager';
+import {isHiddenThread} from './pr-review/hidden-thread';
+import {PrReviews} from './pr-review/pr-reviews';
+import {reviewCheckoutPaths} from './pr-review/review-worktree';
 import {resolveRuntime} from './runtime';
 import {threadEffort} from './runtime';
 import {ScriptRunner} from './scripts/script-runner';
@@ -325,6 +329,8 @@ export class AppContext {
   readonly userEdits = new UserEdits();
   /** Agent reviews of threads' changes, each run in a hidden thread of its own. */
   readonly agentReviews: AgentReviews = new AgentReviews(this);
+  /** PR Review sessions: a hidden thread and worktree per PR, and the runs that review it. */
+  readonly prReviews: PrReviews = new PrReviews(this);
   /** Settings as the agent's tool sees and changes them: through the same handler as the settings page. */
   readonly settingsHost: SettingsHost = {
     view: () => this.settings.toPublic(this.catalog),
@@ -366,6 +372,8 @@ export class AppContext {
     mcpStore: McpConfigStore | undefined,
   ) {
     settings.setCatalog(this.catalog);
+    // Every local git run in a PR review's checkout is hardened against what the PR ships, whoever runs it.
+    setReviewCheckouts(() => reviewCheckoutPaths(store));
     const push = events.push.bind(events);
     this.telemetry = env.telemetry ?? noopTelemetry;
     this.telemetry.setEnabled(settings.telemetryEnabled);
@@ -490,7 +498,7 @@ export class AppContext {
 
         if (
           meta &&
-          !meta.reviewOf &&
+          !isHiddenThread(meta) &&
           !meta.orchestratorGroupId &&
           meta.placement === 'local' &&
           !this.bots.ofProject(meta.projectId)
@@ -770,6 +778,7 @@ export class AppContext {
         // A reviewer's work is followed by its review, and isn't the user's to remember.
         if (store.thread(threadId)?.reviewOf) {
           this.agentReviews.onThreadEvent(threadId, event);
+          this.prReviews.onThreadEvent(threadId, event);
 
           return;
         }
@@ -981,7 +990,7 @@ export class AppContext {
 
           if (
             meta &&
-            !meta.reviewOf &&
+            !isHiddenThread(meta) &&
             !meta.orchestratorGroupId &&
             meta.placement === 'local' &&
             !this.bots.ofProject(meta.projectId)
@@ -1023,7 +1032,7 @@ export class AppContext {
         )
           store.updateCloud(meta.projectId, {state: 'ready'});
         // The status change that follows pushes the workspace. A review's news shows in its thread's Files view.
-        if (!meta?.reviewOf)
+        if (!meta || !isHiddenThread(meta))
           this.attention.markUnread(
             threadId,
             this.threads.lastTurnStatus(threadId) === 'failed',
@@ -1046,7 +1055,7 @@ export class AppContext {
 
         if (
           meta &&
-          !meta.reviewOf &&
+          !isHiddenThread(meta) &&
           !meta.orchestratorGroupId &&
           meta.placement === 'local' &&
           !this.bots.ofProject(meta.projectId)
@@ -1063,7 +1072,8 @@ export class AppContext {
         }
       },
       onAttention: threadId => {
-        if (store.thread(threadId)?.reviewOf) return;
+        const meta = store.thread(threadId);
+        if (meta && isHiddenThread(meta)) return;
         if (this.attention.markUnread(threadId)) this.broadcastWorkspace();
       },
       // Several threads changing at once (or a turn ending, then being marked unread) go out as one workspace push.

@@ -83,6 +83,11 @@ export interface LocalThread {
   others: () => OtherThread[] | Promise<OtherThread[]>;
   /** Serializes git work that writes to a repository. */
   locks: Pick<GitLocks, 'repo'>;
+  /**
+   * The branch is only its commits: a PR review's checkout, whose files may not be on disk yet (see
+   * `createReviewWorktree`), so the branch's lines are counted from git alone.
+   */
+  committedOnly?: boolean;
 }
 
 /**
@@ -309,6 +314,7 @@ export class LocalThreadGit implements ThreadGit {
           base,
           this.folders.length > 1 ? `${f.name}/` : '',
           prTarget,
+          this.thread.committedOnly,
         );
 
     return null;
@@ -664,6 +670,7 @@ async function branchLog(
   /** Put before each file's path, naming the folder when the thread has several. */
   prefix: string,
   prTarget?: string,
+  committedOnly = false,
 ): Promise<BranchLog> {
   // Everything except `branchLines` depends only on git refs, not working-tree edits. Caching it by ref stamp skips
   // ~11 git spawns whenever a build or edit touches files without moving HEAD or any branch.
@@ -781,7 +788,7 @@ async function branchLog(
   );
 
   const lines = refPart.base
-    ? await branchLines(root, refPart.base, refPart.fork)
+    ? await branchLines(root, refPart.base, refPart.fork, committedOnly)
     : null;
 
   return {

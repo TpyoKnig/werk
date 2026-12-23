@@ -14,6 +14,7 @@ import {
   groupPlaces,
   groupThreadWorktree,
   isPlainProject,
+  placesSignature,
   showMainPlaceHeader,
   sidebarThreads,
 } from '../src/renderer/src/features/sidebar/project-places.ts';
@@ -517,5 +518,26 @@ test('worktrees without open threads go last and both parts keep their order', (
   assert.deepEqual(
     emptyLast(['a', 'b', 'c', 'd'], id => !open.has(id)),
     ['b', 'd', 'a', 'c'],
+  );
+});
+
+test("a PR review's worktree coming or going doesn't change the project's places", () => {
+  const project = (worktrees: {id: string; reviewManaged?: boolean}[]) =>
+    ({id: 'p', name: 'P', sources: [], worktrees}) as unknown as Project;
+
+  const threads = [t('a', 1)];
+  const mine = placesSignature(project([{id: 'w1'}]), threads);
+
+  assert.equal(
+    placesSignature(
+      project([{id: 'w1'}, {id: 'review', reviewManaged: true}]),
+      threads,
+    ),
+    mine,
+  );
+
+  assert.notEqual(
+    placesSignature(project([{id: 'w1'}, {id: 'w2'}]), threads),
+    mine,
   );
 });

@@ -9,6 +9,8 @@ import {
   usesLocalCheckout,
 } from '@/lib/places';
 
+import {isHiddenThread} from '../lib/hidden-thread';
+
 /**
  * Where the open thread works (its worktree or Local, on this computer or in the cloud), the git jobs waiting there,
  * and the checkout's conflicts. A blank thread works where the draft does.
@@ -85,7 +87,7 @@ export function usePlace(
       !open ||
       open.archivedAt ||
       open.automationId ||
-      open.reviewOf ||
+      isHiddenThread(open) ||
       open.privateTo
     )
       return;

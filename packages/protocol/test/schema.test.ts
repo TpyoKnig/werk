@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
 import {BotInput} from '../src/host-api/bots.ts';
-import {SettingsUpdate} from '../src/host-api/inputs.ts';
+import {ProjectInput, SettingsUpdate} from '../src/host-api/inputs.ts';
 import {invokes} from '../src/host-api/ipc.ts';
 import {
   AdapterId,
@@ -547,4 +547,27 @@ test('BotInput distinguishes omitted parentId from explicit null', () => {
   assert.equal(BotInput.parse({...base, parentId: 'mgr-1'}).parentId, 'mgr-1');
   assert.equal(BotInput.parse({...base, parentId: null}).parentId, null);
   assert.equal(BotInput.safeParse({...base, parentId: ''}).success, false);
+});
+
+test('guidelines are capped at 4000 characters in SettingsUpdate and ProjectInput', () => {
+  assert.ok(
+    SettingsUpdate.safeParse({prReviewGuidelines: 'x'.repeat(4000)}).success,
+  );
+
+  assert.equal(
+    SettingsUpdate.safeParse({prReviewGuidelines: 'x'.repeat(4001)}).success,
+    false,
+  );
+
+  const project = {name: 'p', sources: []};
+  assert.ok(
+    ProjectInput.safeParse({...project, reviewGuidelines: 'x'.repeat(4000)})
+      .success,
+  );
+
+  assert.equal(
+    ProjectInput.safeParse({...project, reviewGuidelines: 'x'.repeat(4001)})
+      .success,
+    false,
+  );
 });

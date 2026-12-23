@@ -1,7 +1,7 @@
 import path from 'node:path';
 
 import type {WorkspaceView} from '../../execution/sandbox.ts';
-import {scanGitStatus} from './git-status.ts';
+import {type HarnessGitConfig, scanGitStatus} from './git-status.ts';
 import type {NoteMoment, NoteSource} from './notes.ts';
 
 const GIT_TIMEOUT_MS = 3_000;
@@ -20,11 +20,14 @@ interface FolderState {
 type WorkspaceState = Map<string, FolderState>;
 
 /** The git state of each folder that's in a repository. Cheap enough to take at the end of every turn. */
-async function workspaceState(sandbox: WorkspaceView): Promise<WorkspaceState> {
+async function workspaceState(
+  sandbox: WorkspaceView,
+  gitConfig: HarnessGitConfig,
+): Promise<WorkspaceState> {
   const state: WorkspaceState = new Map();
   await Promise.all(
     sandbox.mounts.map(async m => {
-      const folder = await folderState(sandbox, m.path);
+      const folder = await folderState(sandbox, m.path, gitConfig);
       if (folder) state.set(m.name, folder);
     }),
   );
@@ -106,10 +109,13 @@ export interface WorkspaceWatch {
  */
 export function workspaceWatch(
   sandbox: WorkspaceView,
-  {intervalMs = STEP_INTERVAL_MS}: {intervalMs?: number} = {},
+  {
+    intervalMs = STEP_INTERVAL_MS,
+    gitConfig = [],
+  }: {intervalMs?: number; gitConfig?: HarnessGitConfig} = {},
 ): WorkspaceWatch {
   const multi = sandbox.mounts.length > 1;
-  const take = () => workspaceState(sandbox).catch(() => undefined);
+  const take = () => workspaceState(sandbox, gitConfig).catch(() => undefined);
   /** As the last turn ended. */
   let turnBase: WorkspaceState | undefined;
   /** As the last step's tools finished; cleared once the next tools run without a new one. */
@@ -149,7 +155,7 @@ export function workspaceWatch(
 
         const base = turnBase;
         turnBase = undefined;
-        const now = await workspaceState(sandbox);
+        const now = await workspaceState(sandbox, gitConfig);
         // The agent hasn't done anything yet this turn: where the first step's check starts.
         stepBase = now;
         lastStepCheck = Date.now();
@@ -164,12 +170,13 @@ export function workspaceWatch(
 async function folderState(
   sandbox: WorkspaceView,
   dir: string,
+  gitConfig: HarnessGitConfig,
 ): Promise<FolderState | undefined> {
   // Resolve HEAD while status walks the tree. An empty repository has no HEAD yet.
   const [scan, head] = await Promise.all([
-    scanGitStatus(sandbox, dir),
+    scanGitStatus(sandbox, dir, gitConfig),
     sandbox
-      .run('git', ['--no-optional-locks', 'rev-parse', 'HEAD'], {
+      .run('git', [...gitConfig, '--no-optional-locks', 'rev-parse', 'HEAD'], {
         cwd: dir,
         timeoutMs: GIT_TIMEOUT_MS,
       })

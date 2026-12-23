@@ -154,6 +154,12 @@ import {
 } from './mods.ts';
 import {type ListeningPort, StopPortInput} from './ports.ts';
 import {
+  type PrOverview,
+  type PrPatchFiles,
+  PrRetryOptions,
+  type PrReviewSession,
+} from './pr-review.ts';
+import {
   type AgentReviewRun,
   type ReviewGuide,
   ReviewQuestion,
@@ -839,6 +845,52 @@ export const invokes = {
   postPrReview: returns<PostPrReviewResult>()(
     z.tuple([Checkout, PostPrReviewInput]),
   ),
+  /** The project's open PR Review sessions, newest first. */
+  listPrReviews: returns<PrReviewSession[]>()(z.tuple([Id])),
+  /**
+   * The PR as GitHub has it now: its details, description and changed files, read without touching git, so the window
+   * shows it while the session is still being made. Kept for a few seconds, so the open that follows reads it once.
+   */
+  getPrDetails: returns<PrOverview>()(z.tuple([Id, z.number().int().min(1)])),
+  /**
+   * Each file the PR changes with GitHub's patch for it (up to GitHub's 3000), read without touching git, so Code review
+   * shows the diff while the PR is fetched, with the head GitHub read them at. Kept for that head.
+   */
+  getPrFiles: returns<PrPatchFiles>()(z.tuple([Id, z.number().int().min(1)])),
+  /**
+   * Opens a PR Review session for the PR, or reuses the project's one for it, and makes it the active one: the previous
+   * active session's running work stops (what it produced stays), and whatever this one hasn't finished starts.
+   */
+  openPrReview: returns<PrReviewSession>()(
+    z.tuple([Id, z.number().int().min(1)]),
+  ),
+  /** Asks GitHub for the PR's head now, and keeps it on the session when it moved past the session's. */
+  checkPrReview: returns<{latestHeadSha: string | null}>()(z.tuple([Id])),
+  /**
+   * Moves the session to the PR's head on GitHub. Refused while a run is working; what was generated stays, stale by its
+   * head, and comments made on the old head are marked for re-check.
+   */
+  updatePrReview: returns<PrReviewSession>()(z.tuple([Id])),
+  /**
+   * Makes the session's guide, agent review and diagram again for its current head, as after Update. Refused while a run
+   * is working.
+   */
+  regeneratePrReview: returns()(z.tuple([Id])),
+  /**
+   * Puts the session in front and starts only what didn't finish for its head: the guide, a stopped agent review, a
+   * diagram cut off. Reopening a session never does it by itself.
+   */
+  resumePrReview: returns()(z.tuple([Id])),
+  /**
+   * Makes one result of the session again for its current head, alone: `diagram`, refused while it's being made, or
+   * `review`, the agent review (its findings replaced), refused while it runs. `opts.guidelines`, for the review, are
+   * used for that run only in place of the saved ones.
+   */
+  retryPrSlot: returns()(
+    z.tuple([Id, z.enum(['diagram', 'review']), PrRetryOptions.optional()]),
+  ),
+  /** Ends the session: stops its runs and removes its threads, its worktree and everything generated. */
+  closePrReview: returns()(z.tuple([Id])),
   /**
    * The files in the real git index of the thread's folders, across their repositories. `paths` are the thread's changed
    * files, so staged ones come back named as the thread names them. Empty for cloud threads.
@@ -1789,6 +1841,8 @@ export interface Pushes {
   threadSpendChanged: ThreadSpend & {call?: UsageRecord};
   /** The host changed a thread's review: an agent review started, found something, or ended. */
   reviewChanged: {threadId: string; review: ReviewState};
+  /** A project's PR Review sessions were opened, updated or closed; lists should fetch again. */
+  prReviewsChanged: {projectId: string};
   /** A queued git job ran (or failed): its result, to show like any git action's. */
   gitJobFinished: GitJobOutcome;
   /** Settings changed, from any client or the agent. */

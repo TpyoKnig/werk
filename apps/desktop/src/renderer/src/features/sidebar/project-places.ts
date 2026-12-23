@@ -9,6 +9,8 @@ import type {
   WorktreeStatus,
 } from '@n8n-werk/protocol/host-api/types';
 
+import {isHiddenThread} from '../../lib/hidden-thread';
+
 /**
  * The threads a project's sidebar rows count: runs of the old automations are listed with the bot that took each over,
  * and a bot's own threads are opened from its conversation.
@@ -23,7 +25,7 @@ export const sidebarThreads = (
       !t.archivedAt &&
       !t.orchestratorGroupId &&
       !t.automationId &&
-      !t.reviewOf &&
+      !isHiddenThread(t) &&
       !t.privateTo,
   );
 
@@ -44,7 +46,10 @@ export function groupPlaces(
   const visible = (id: string) => (isDefault ? !ids.has(id) : ids.has(id));
 
   return {
-    visibleWorktrees: project.worktrees.filter(w => visible(w.id)),
+    // A PR review's worktree is the mode's own: it never shows in the sidebar.
+    visibleWorktrees: project.worktrees.filter(
+      w => !w.reviewManaged && visible(w.id),
+    ),
     visibleThreads: threads.filter(t =>
       t.worktreeId === null
         ? (t.workspaceGroupId ?? 'default') === group.id
@@ -95,7 +100,9 @@ export const placesSignature = (
   threads: readonly ThreadSummary[],
 ): string =>
   [
+    // A PR review's worktree coming or going isn't a change to the user's places.
     project.worktrees
+      .filter(w => !w.reviewManaged)
       .map(w => w.id)
       .sort()
       .join(),
@@ -122,7 +129,11 @@ export const isPlainProject = (
   project: Project,
 ): boolean =>
   status?.git !== true &&
-  usesProjectThreads(project) &&
+  // A PR review's worktree is the mode's own: it doesn't give the project places.
+  usesProjectThreads({
+    ...project,
+    worktrees: project.worktrees.filter(w => !w.reviewManaged),
+  }) &&
   project.cloud?.state !== 'ready';
 
 /** Whether a place tree's main checkout needs its own collapsible header row. Without git or worktrees, the top machine switch already names Local vs Cloud. */

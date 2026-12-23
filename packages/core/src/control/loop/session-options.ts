@@ -130,6 +130,11 @@ export interface SessionOptions {
    */
   watchWorkspace?: boolean | {intervalMs: number};
   /**
+   * `-c` settings for the harness's own git lookups in the workspace (the context's status, the watch's status and
+   * HEAD), e.g. to keep a PR review checkout's hooks and fsmonitor from running. None by default.
+   */
+  harnessGitConfig?: readonly string[];
+  /**
    * Observational memory: condense long threads while their prompt cache is warm, and resume from that after the cache
    * expires. On by default for sessions with extra tools. Subagents only compact within the current run.
    */

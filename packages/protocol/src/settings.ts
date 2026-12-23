@@ -329,6 +329,12 @@ export const SettingsView = z.object({
   promptSuggestions: z.boolean(),
   /** End git commit messages with Co-Authored-By and Assisted-By trailers for the model and subagents that wrote them. Off by default. */
   commitAttribution: z.boolean(),
+  /** Draw a diagram of a pull request's changes when its thread opens it. On by default. */
+  prAutoDiagram: z.boolean(),
+  /** Review a pull request when its thread opens it. On by default. */
+  prAutoReview: z.boolean(),
+  /** What every PR review should look for, in every project; empty adds nothing. At most 4,000 characters. */
+  prReviewGuidelines: z.string().max(4000),
   /**
    * Gitignore-style patterns for files git ignores (like `.env`) that each new worktree gets a copy of from the main
    * checkout, in every project; a project can add to them or replace them.

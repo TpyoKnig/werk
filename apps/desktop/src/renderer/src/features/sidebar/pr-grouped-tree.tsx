@@ -82,7 +82,7 @@ export function PrGroupedTree(
 
   const groups = useMemo(() => {
     const worktrees = shared.visibleWorktrees.filter(
-      w => (w.placement ?? 'local') === pl,
+      w => !w.reviewManaged && (w.placement ?? 'local') === pl,
     );
 
     return groupByPr({

@@ -8,7 +8,9 @@ import {EMPTY_REVIEW} from '@n8n-werk/protocol/host-api/review';
 
 import {
   compactDiff,
+  mergeSavedReview,
   numberedDiff,
+  prContext,
   readReview,
   writeReview,
 } from '../src/threads/review.ts';
@@ -140,4 +142,60 @@ test('numberedDiff numbers kept and added lines as they are now, and cuts long u
   // The unchanged middle between the two changes is cut, not listed or marked as changed.
   assert.ok(!out.some(l => l.endsWith(' l10')));
   assert.ok(out.includes('…'));
+});
+
+test('the PR description joins the review context, cut to 4000 characters', () => {
+  assert.equal(
+    prContext('  Fixes the retry loop. '),
+    'PR description:\nFixes the retry loop.',
+  );
+
+  assert.equal(prContext('   '), '');
+  assert.equal(
+    prContext('x'.repeat(5000)),
+    `PR description:\n${'x'.repeat(4000)}`,
+  );
+});
+
+test('a review the window saves keeps the guide and PR results the host made since', () => {
+  const made = {fingerprint: 'new', steps: []};
+  const slot = {state: 'done' as const, sha: 'bbb'};
+  const prDiagram = {
+    sha: 'bbb',
+    diagram: {
+      version: 2 as const,
+      components: [],
+      boundaries: [],
+      links: [],
+      flows: [],
+    },
+  };
+
+  const prev = {
+    ...EMPTY_REVIEW,
+    guide: made,
+    prSlots: {diagram: slot},
+    prDiagram,
+  };
+
+  const saved = mergeSavedReview(prev, {
+    ...EMPTY_REVIEW,
+    viewed: ['a.ts'],
+    guide: {fingerprint: 'old', steps: []},
+    prSlots: {diagram: {state: 'working', sha: 'aaa'}},
+  });
+
+  assert.deepEqual(saved.viewed, ['a.ts']);
+  assert.equal(saved.guide, made);
+  assert.deepEqual(saved.prSlots, {diagram: slot});
+  // A window that loaded before the diagram was drawn doesn't drop it.
+  assert.equal(saved.prDiagram, prDiagram);
+
+  // A guide only the window has (none saved yet) still goes in.
+  const first = mergeSavedReview(EMPTY_REVIEW, {
+    ...EMPTY_REVIEW,
+    guide: {fingerprint: 'f', steps: []},
+  });
+
+  assert.equal(first.guide?.fingerprint, 'f');
 });

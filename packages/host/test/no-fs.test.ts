@@ -30,6 +30,7 @@ const ALLOWED: Record<string, string> = {
     'blobs: purging expired thread files and worktrees',
   'threads/turn-history.ts': 'blobs',
   'threads/review.ts': 'blobs',
+  'pr-review/pr-reviews.ts': "blobs: a PR review's session, beside its review",
   'stores/workspace/thread-files.ts': 'blobs',
   'stores/skill-store.ts': "blobs: skills' folders the agent runs scripts from",
   'skills/skill-sources.ts':
@@ -61,6 +62,8 @@ const ALLOWED: Record<string, string> = {
   'triggers/git-commit-watch.ts':
     'git: watches local .git refs for commit triggers',
   'worktrees/place-machine.ts': 'worktrees',
+  'pr-review/review-worktree.ts':
+    "worktrees: removes a PR review worktree's emptied folder, and a lock a stopped git left in it",
   'worktrees/thread-project.ts': 'worktrees',
   'worktrees/worktree-service.ts': 'worktrees',
   'stores/workspace-store.ts':
