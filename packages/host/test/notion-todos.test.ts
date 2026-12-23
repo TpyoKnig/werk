@@ -427,4 +427,306 @@ describe('notion todo sync', () => {
       ['Notes about task planning', 'Assigned row'],
     );
   });
+  it('pages through a source until it finds the user’s rows', async () => {
+    const other = (n: number) => ({
+      url: `https://www.notion.so/${n.toString(16).padStart(32, '0')}`,
+      Name: `Other ${n}`,
+      Assignee: `["user://${OTHER}"]`,
+      Status: 'Not started',
+    });
+
+    const {mcp, calls} = fakeMcp({
+      ...workspace,
+      'notion-query-data-sources': args =>
+        args.start_cursor === 'page-2'
+          ? json({...ROWS, has_more: false})
+          : json({
+              has_more: true,
+              next_cursor: 'page-2',
+              results: Array.from({length: 100}, (_, i) => other(i + 100)),
+            }),
+    });
+
+    const res = await TODO_ADAPTERS.notion.sync(mcp, config);
+    const queries = calls.filter(c => c.tool === 'notion-query-data-sources');
+
+    assert.equal(queries.length, 2);
+    assert.equal(queries[1]!.args.start_cursor, 'page-2');
+    assert.equal(res.error, undefined);
+    assert.equal(res.items.length, 3);
+  });
+
+  it('says so when a source has more rows than one sync reads', async () => {
+    const {mcp, calls} = fakeMcp({
+      ...workspace,
+      'notion-query-data-sources': args =>
+        json({
+          ...ROWS,
+          has_more: true,
+          next_cursor: `after-${String(args.start_cursor ?? '0')}`,
+        }),
+    });
+
+    const res = await TODO_ADAPTERS.notion.sync(mcp, config);
+
+    assert.equal(res.connectionState, 'connected');
+    assert.equal(res.items.length, 3);
+    assert.match(res.error ?? '', /rows/i);
+    assert.ok(
+      calls.filter(c => c.tool === 'notion-query-data-sources').length <= 5,
+    );
+  });
+
+  it('reports a failed user lookup as an error, not an empty list', async () => {
+    const {mcp} = fakeMcp({
+      ...workspace,
+      'notion-get-self': () => ({ok: false, text: '', error: 'rate limited'}),
+    });
+
+    const res = await TODO_ADAPTERS.notion.sync(mcp, config);
+
+    assert.equal(res.connectionState, 'error');
+    assert.equal(res.error, 'rate limited');
+  });
+
+  it('reports a failed database fetch as an error, or needs-auth', async () => {
+    for (const [reply, state] of [
+      [{ok: false, text: '', error: 'rate limited'}, 'error'],
+      [{ok: false, text: '', error: 'sign in', needsAuth: true}, 'needs-auth'],
+    ] as const) {
+      const {mcp} = fakeMcp({...workspace, 'notion-fetch': () => reply});
+      const res = await TODO_ADAPTERS.notion.sync(mcp, config);
+
+      assert.equal(res.connectionState, state);
+      assert.deepEqual(res.items, []);
+    }
+  });
+
+  it('reports a failed rows query as an error, or needs-auth', async () => {
+    for (const [reply, state] of [
+      [{ok: false, text: '', error: 'rate limited'}, 'error'],
+      [{ok: false, text: '', error: 'sign in', needsAuth: true}, 'needs-auth'],
+    ] as const) {
+      const {mcp} = fakeMcp({
+        ...workspace,
+        'notion-query-data-sources': () => reply,
+      });
+
+      const res = await TODO_ADAPTERS.notion.sync(mcp, config);
+
+      assert.equal(res.connectionState, state);
+      assert.deepEqual(res.items, []);
+    }
+  });
+
+  it('reports an error when one of several sources fails', async () => {
+    const second = 'collection://ffffffff-ffff-4fff-8fff-ffffffffffff';
+    const text = DATABASE_FETCH.text.replace(
+      '</database>',
+      DATABASE_FETCH.text
+        .split('\n')
+        .slice(1, -1)
+        .join('\n')
+        .replace(SOURCE, second) + '\n</database>',
+    );
+
+    const {mcp} = fakeMcp({
+      ...workspace,
+      'notion-fetch': () => json({...DATABASE_FETCH, text}),
+      'notion-query-data-sources': args =>
+        args.data_source_url === SOURCE
+          ? json(ROWS)
+          : {ok: false, text: '', error: 'timed out'},
+    });
+
+    const res = await TODO_ADAPTERS.notion.sync(mcp, config);
+
+    assert.equal(res.connectionState, 'error');
+    assert.deepEqual(res.items, []);
+  });
+
+  it('checks the assignee property, not every person property', async () => {
+    const {mcp} = fakeMcp({
+      ...workspace,
+      'notion-fetch': () =>
+        json({
+          ...DATABASE_FETCH,
+          text: DATABASE_FETCH.text.replace(
+            '"Notes":',
+            '"Reviewer":{"type":"person"},"Notes":',
+          ),
+        }),
+      'notion-query-data-sources': () =>
+        json({
+          has_more: false,
+          results: [
+            ...ROWS.results,
+            {
+              url: pageUrl(6),
+              Name: 'Reviewing only',
+              Assignee: `["user://${OTHER}"]`,
+              Reviewer: `["user://${ME}"]`,
+              Status: 'Not started',
+            },
+          ],
+        }),
+    });
+
+    const res = await TODO_ADAPTERS.notion.sync(mcp, config);
+
+    assert.deepEqual(
+      res.items.map(i => i.title),
+      ['Mine in progress', 'Mine blocked', 'Mine done'],
+    );
+  });
+
+  it('uses any person property when none is named like an assignee', async () => {
+    const {mcp} = fakeMcp({
+      ...workspace,
+      'notion-fetch': () =>
+        json({
+          ...DATABASE_FETCH,
+          text: DATABASE_FETCH.text.replace('"Assignee"', '"Who"'),
+        }),
+      'notion-query-data-sources': () =>
+        json({
+          has_more: false,
+          results: ROWS.results.map(({Assignee, ...r}) => ({...r, Who: Assignee})),
+        }),
+    });
+
+    const res = await TODO_ADAPTERS.notion.sync(mcp, config);
+
+    assert.equal(res.items.length, 3);
+  });
+
+  it('reads a done checkbox as status, but not any other checkbox', async () => {
+    const schema = (props: Record<string, string>) =>
+      [
+        `<data-source url="${SOURCE}">`,
+        '<data-source-state>',
+        JSON.stringify({
+          name: 'Tasks',
+          schema: Object.fromEntries(
+            Object.entries({Name: 'title', Assignee: 'person', ...props}).map(
+              ([k, type]) => [k, {type}],
+            ),
+          ),
+        }),
+        '</data-source-state>',
+        '</data-source>',
+      ].join('\n');
+
+    const row = {
+      url: pageUrl(1),
+      Name: 'Urgent open task',
+      Assignee: `["user://${ME}"]`,
+      Priority: 'High',
+      Urgent: '__YES__',
+      Done: '__NO__',
+    };
+
+    const run = async (props: Record<string, string>) => {
+      const {mcp, calls} = fakeMcp({
+        ...workspace,
+        'notion-fetch': () => json({...DATABASE_FETCH, text: schema(props)}),
+        'notion-query-data-sources': () =>
+          json({has_more: false, results: [row]}),
+      });
+
+      return {res: await TODO_ADAPTERS.notion.sync(mcp, config), calls};
+    };
+
+    const withDone = await run({
+      Priority: 'select',
+      Urgent: 'checkbox',
+      Done: 'checkbox',
+    });
+
+    assert.equal(withDone.res.items[0]!.remoteStatus!.id, 'not-started');
+    assert.equal(withDone.res.items[0]!.completed, false);
+
+    const urgentOnly = await run({Priority: 'select', Urgent: 'checkbox'});
+    assert.deepEqual(urgentOnly.res.items, []);
+    assert.match(urgentOnly.res.error ?? '', /tasks database/i);
+    assert.ok(
+      !urgentOnly.calls.some(c => c.tool === 'notion-query-data-sources'),
+    );
+  });
+
+  it('reads rows of a source whose schema is unknown by property name', async () => {
+    const {mcp} = fakeMcp({
+      ...workspace,
+      'notion-fetch': () =>
+        json({
+          ...DATABASE_FETCH,
+          text: `<database url="${DB}">\n<data-source url="${SOURCE}">\n</data-source>\n</database>`,
+        }),
+      'notion-query-data-sources': () =>
+        json({
+          has_more: false,
+          results: [
+            ...ROWS.results,
+            {
+              url: pageUrl(6),
+              Name: 'Reviewing only',
+              Reviewer: `["user://${ME}"]`,
+              Status: 'Not started',
+            },
+          ],
+        }),
+    });
+
+    const res = await TODO_ADAPTERS.notion.sync(mcp, config);
+
+    assert.deepEqual(
+      res.items.map(i => [i.title, i.remoteStatus!.label]),
+      [
+        ['Mine in progress', 'In progress'],
+        ['Mine blocked', 'Blocked'],
+        ['Mine done', 'Done'],
+      ],
+    );
+  });
+
+  it('ignores a user list from notion-get-users that holds other people', async () => {
+    const {'notion-get-self': _, ...rest} = workspace;
+    const {mcp} = fakeMcp({
+      ...rest,
+      'notion-get-users': () =>
+        json({
+          results: [
+            {id: OTHER, type: 'person'},
+            {id: ME, type: 'person'},
+          ],
+        }),
+    });
+
+    const res = await TODO_ADAPTERS.notion.sync(mcp, config);
+
+    assert.deepEqual(res.items, []);
+    assert.match(res.error ?? '', /Notion user/);
+  });
+
+  it('reads the status a custom search result carries', async () => {
+    const {mcp} = fakeMcp({
+      ...workspace,
+      'notion-search': () =>
+        json({
+          results: [
+            {
+              id: '4'.repeat(32),
+              title: 'Shipped page',
+              type: 'page',
+              properties: {Status: {name: 'Done'}},
+            },
+          ],
+        }),
+    });
+
+    const res = await TODO_ADAPTERS.notion.sync(mcp, {...config, scope: 'x'});
+
+    assert.equal(res.items[0]!.remoteStatus!.id, 'done');
+    assert.equal(res.items[0]!.completed, true);
+  });
 });
