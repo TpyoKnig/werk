@@ -112,14 +112,17 @@ interface Reply {
 function fakeMcp(
   replies: Partial<Record<string, (args: Record<string, unknown>) => Reply>>,
   tools = Object.keys(replies),
+  {idle = false} = {},
 ) {
   const calls: Array<{tool: string; args: Record<string, unknown>}> = [];
+  // Like McpService, an idle server lists no tools until a call starts it.
+  const started = () => !idle || calls.length > 0;
   const mcp = {
     server: () => ({
       name: 'notion',
-      state: 'connected',
+      state: started() ? 'connected' : 'idle',
       signedIn: true,
-      tools: tools.map(name => ({name})),
+      tools: started() ? tools.map(name => ({name})) : [],
     }),
     async callToolRaw(
       _server: string,
@@ -159,12 +162,45 @@ const workspace = {
       : {ok: false, text: '', error: 'unknown data source'},
 };
 
+/** A tasks data source with a title, an Assignee and the given property types. */
+function tasksSource(props: Record<string, string>) {
+  return [
+    `<data-source url="${SOURCE}">`,
+    '<data-source-state>',
+    JSON.stringify({
+      name: 'Tasks',
+      schema: Object.fromEntries(
+        Object.entries({Name: 'title', Assignee: 'person', ...props}).map(
+          ([k, type]) => [k, {type}],
+        ),
+      ),
+    }),
+    '</data-source-state>',
+    '</data-source>',
+  ].join('\n');
+}
+
 const config: TodoSourceConfig = {
   id: 'notion',
   enabled: true,
   mcpServer: 'notion',
   scope: 'assigned-to-me',
 };
+
+/** Syncs one tasks source with the given property types and rows. */
+async function syncSource(
+  props: Record<string, string>,
+  results: Array<Record<string, unknown>>,
+) {
+  const {mcp, calls} = fakeMcp({
+    ...workspace,
+    'notion-fetch': () => json({...DATABASE_FETCH, text: tasksSource(props)}),
+    'notion-query-data-sources': () => json({has_more: false, results}),
+    'notion-update-page': () => json({}),
+  });
+
+  return {mcp, calls, res: await TODO_ADAPTERS.notion.sync(mcp, config)};
+}
 
 describe('notion todo sync', () => {
   it('returns only database rows assigned to the connected user', async () => {
@@ -630,22 +666,6 @@ describe('notion todo sync', () => {
   });
 
   it('reads a done checkbox as status, but not any other checkbox', async () => {
-    const schema = (props: Record<string, string>) =>
-      [
-        `<data-source url="${SOURCE}">`,
-        '<data-source-state>',
-        JSON.stringify({
-          name: 'Tasks',
-          schema: Object.fromEntries(
-            Object.entries({Name: 'title', Assignee: 'person', ...props}).map(
-              ([k, type]) => [k, {type}],
-            ),
-          ),
-        }),
-        '</data-source-state>',
-        '</data-source>',
-      ].join('\n');
-
     const row = {
       url: pageUrl(1),
       Name: 'Urgent open task',
@@ -655,16 +675,7 @@ describe('notion todo sync', () => {
       Done: '__NO__',
     };
 
-    const run = async (props: Record<string, string>) => {
-      const {mcp, calls} = fakeMcp({
-        ...workspace,
-        'notion-fetch': () => json({...DATABASE_FETCH, text: schema(props)}),
-        'notion-query-data-sources': () =>
-          json({has_more: false, results: [row]}),
-      });
-
-      return {res: await TODO_ADAPTERS.notion.sync(mcp, config), calls};
-    };
+    const run = (props: Record<string, string>) => syncSource(props, [row]);
 
     const withDone = await run({
       Priority: 'select',
@@ -757,5 +768,126 @@ describe('notion todo sync', () => {
 
     assert.equal(res.items[0]!.remoteStatus!.id, 'done');
     assert.equal(res.items[0]!.completed, true);
+  });
+
+  it('starts an idle server before choosing its tools, so its tasks stay', async () => {
+    const {mcp} = fakeMcp(workspace, undefined, {idle: true});
+    const res = await TODO_ADAPTERS.notion.sync(mcp, config);
+
+    assert.equal(res.connectionState, 'connected');
+    assert.equal(res.error, undefined);
+    assert.equal(res.items.length, 3);
+  });
+
+  it('writes status to the property it was read from', async () => {
+    const mine = `["user://${ME}"]`;
+    const updates = (
+      calls: Array<{tool: string; args: Record<string, unknown>}>,
+    ) =>
+      calls
+        .filter(c => c.tool === 'notion-update-page')
+        .map(c => (c.args.data as {properties: unknown}).properties);
+
+    const stage = await syncSource({Stage: 'select'}, [
+      {url: pageUrl(1), Name: 'Staged', Assignee: mine, Stage: 'In progress'},
+    ]);
+
+    const staged = stage.res.items[0]!;
+    assert.equal(staged.remoteStatus!.id, 'in-progress');
+    await TODO_ADAPTERS.notion.update!(stage.mcp, config, staged, {
+      statusId: 'done',
+    });
+
+    // A record cached before the property was kept still writes Status.
+    const {statusProperty: _, ...cached} = staged;
+    await TODO_ADAPTERS.notion.update!(stage.mcp, config, cached, {
+      completed: true,
+    });
+
+    assert.deepEqual(updates(stage.calls), [{Stage: 'Done'}, {Status: 'Done'}]);
+    assert.equal(
+      (
+        stage.calls.find(c => c.tool === 'notion-update-page')?.args.data as {
+          page_id: string;
+        }
+      ).page_id,
+      '1'.repeat(32),
+    );
+
+    const box = await syncSource({Resolved: 'checkbox'}, [
+      {url: pageUrl(1), Name: 'Boxed', Assignee: mine, Resolved: '__NO__'},
+    ]);
+
+    const boxed = box.res.items[0]!;
+    // A checkbox holds only open or done.
+    assert.deepEqual(
+      boxed.statusOptions!.map(s => s.id),
+      ['not-started', 'done'],
+    );
+
+    const done = await TODO_ADAPTERS.notion.update!(box.mcp, config, boxed, {
+      completed: true,
+    });
+
+    const started = await TODO_ADAPTERS.notion.update!(box.mcp, config, boxed, {
+      statusId: 'in-progress',
+    });
+
+    assert.deepEqual(updates(box.calls), [
+      {Resolved: '__YES__'},
+      {Resolved: '__NO__'},
+    ]);
+
+    assert.deepEqual(
+      [done, started].map(p => [p?.remoteStatus?.id, p?.completed]),
+      [
+        ['done', true],
+        ['not-started', false],
+      ],
+    );
+  });
+
+  it('reads Incomplete and Not done as open, not complete', async () => {
+    const mine = `["user://${ME}"]`;
+    const {res} = await syncSource({Status: 'status'}, [
+      {url: pageUrl(1), Name: 'Half', Assignee: mine, Status: 'Incomplete'},
+      {url: pageUrl(2), Name: 'Later', Assignee: mine, Status: 'Not done'},
+    ]);
+
+    assert.deepEqual(
+      res.items.map(i => [i.title, i.remoteStatus!.type, i.completed]),
+      [
+        ['Half', 'unstarted', false],
+        ['Later', 'unstarted', false],
+      ],
+    );
+
+    // Its checked box means open, so it can't be read as the done flag.
+    const box = await syncSource({Incomplete: 'checkbox'}, [
+      {url: pageUrl(1), Name: 'Half', Assignee: mine, Incomplete: '__YES__'},
+    ]);
+
+    assert.deepEqual(box.res.items, []);
+    assert.match(box.res.error ?? '', /tasks database/i);
+  });
+
+  it('reads a Resolved or Status checkbox as the done flag', async () => {
+    const mine = `["user://${ME}"]`;
+
+    for (const name of ['Resolved', 'Status']) {
+      const {res} = await syncSource({[name]: 'checkbox'}, [
+        {url: pageUrl(1), Name: 'Open', Assignee: mine, [name]: '__NO__'},
+        {url: pageUrl(2), Name: 'Closed', Assignee: mine, [name]: '__YES__'},
+      ]);
+
+      assert.equal(res.error, undefined);
+      assert.deepEqual(
+        res.items.map(i => [i.title, i.remoteStatus!.id, i.completed]),
+        [
+          ['Open', 'not-started', false],
+          ['Closed', 'done', true],
+        ],
+      );
+    }
   });
 });
