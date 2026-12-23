@@ -3,7 +3,7 @@ import {
   MENTION_RE,
   mentionOf,
   mentionText,
-} from '@/features/mentions/mention';
+} from '../mentions/mention';
 
 /**
  * What the message box holds: plain text runs, link chips, which stand for their full URL, image chips, which stand for
@@ -85,4 +85,12 @@ function imageTokens(text: string, keys: readonly string[]): Segment[] {
   if (at < text.length) out.push(text.slice(at));
 
   return out;
+}
+
+/** `segments` with `text` after anything already typed; the same list when it's there already. */
+export function appendText(segments: Segment[], text: string): Segment[] {
+  const typed = segmentsToText(segments);
+  if (typed.includes(text)) return segments;
+
+  return typed.trim() ? [...segments, '\n\n', text] : [text];
 }

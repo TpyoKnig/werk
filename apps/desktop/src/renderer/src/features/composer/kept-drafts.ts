@@ -3,7 +3,7 @@ import {useSyncExternalStore} from 'react';
 import {markFreshlyOpened} from '@/lib/archive';
 import {viewState} from '@/lib/view-state';
 
-import {type Segment, segmentsToText} from './segments';
+import {appendText, type Segment} from './segments';
 
 /** Where unsent text is kept between runs of the app, in the host's view state. */
 const KEY = 'drafts';
@@ -221,10 +221,8 @@ const FILL_DRAFT_EVENT = 'n8n-werk:fill-draft';
 /** Puts `text` in a new thread's box, after anything already typed there, and only once. */
 export function fillDraft(key: string, text: string): void {
   const had = keptDrafts.get(key) ?? [];
-  const typed = segmentsToText(had);
-
-  if (!typed.includes(text))
-    keptDrafts.set(key, typed.trim() ? [...had, '\n\n', text] : [text]);
+  const next = appendText(had, text);
+  if (next !== had) keptDrafts.set(key, next);
 
   window.dispatchEvent(new CustomEvent(FILL_DRAFT_EVENT, {detail: key}));
 }
