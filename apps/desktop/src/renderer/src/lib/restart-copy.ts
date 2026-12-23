@@ -5,26 +5,31 @@ const count = (n: number, one: string, many = `${one}s`) =>
 
 /** What restarting into a downloaded update means right now, and whether there's anything to wait for first. */
 export function restartOffer(work: RunningWork | null): {
-  detail: string;
+  /** What's going on. */
+  summary: string;
+  /** What restarting now does to that work. */
+  nowDetail: string;
   canWait: boolean;
 } {
   const agents = work?.agents.length ?? 0;
   const queued = work?.queued ?? 0;
-  const lines: string[] = [];
+  const now: string[] = [];
 
   if (agents)
-    lines.push(
+    now.push(
       agents === 1
-        ? '1 agent is still working. If you restart now, it stops and picks up again after the update.'
-        : `${agents} agents are still working. If you restart now, they stop and pick up again after the update.`,
+        ? 'The agent continues after the update.'
+        : 'Agents continue after the update.',
     );
-  if (queued)
-    lines.push(`Restarting now loses ${count(queued, 'queued message')}.`);
+  if (queued) now.push(`Loses ${count(queued, 'queued message')}.`);
 
-  return {
-    detail: lines.join(' ') || 'Restart to install the update.',
-    canWait: lines.length > 0,
-  };
+  let summary = 'Restart to install the update.';
+  if (agents)
+    summary = `${count(agents, 'agent is', 'agents are')} still working.`;
+  else if (queued)
+    summary = `${count(queued, 'queued message is', 'queued messages are')} still to run.`;
+
+  return {summary, nowDetail: now.join(' '), canWait: now.length > 0};
 }
 
 /** What a restart that waits for agents is up to: a headline, and what the user can do to move it along. */

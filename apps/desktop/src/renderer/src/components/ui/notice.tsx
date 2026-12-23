@@ -1,6 +1,12 @@
-import {CheckIcon, CopyIcon, LoaderCircleIcon, XIcon} from 'lucide-react';
-import {type ReactNode, useState} from 'react';
+import {
+  CheckIcon,
+  CopyIcon,
+  LoaderCircleIcon,
+  XIcon,
+} from 'lucide-react';
+import {type ReactNode, useRef, useState} from 'react';
 
+import {SplitMenu, type SplitMenuItem} from '@/components/ui/split-menu';
 import {cn} from '@/lib/utils';
 
 /** What a notice is about: its indicator. `busy` spins, for work still running. */
@@ -11,6 +17,10 @@ export interface NoticeAction {
   onClick: () => void;
   /** The one thing the notice asks for, in ink fill. Others are outlined. */
   primary?: boolean;
+  /** A side step such as Cancel or Release notes: plain text, so it doesn't compete with the buttons. */
+  quiet?: boolean;
+  /** Other ways to do the same thing, behind a chevron joined to the button. */
+  menu?: SplitMenuItem[];
   /** Discards or breaks something: faint red. */
   danger?: boolean;
   /** For a toggle such as Details: whether what it shows is open. */
@@ -64,7 +74,47 @@ function actionClass(a: NoticeAction, tall?: boolean): string {
       ? 'bg-danger/15 text-danger hover:bg-danger/25'
       : a.primary
         ? 'bg-ink text-surface hover:bg-ink/85'
-        : 'border border-hairline bg-surface/60 text-ink hover:bg-floor-hover',
+        : a.quiet
+          ? 'text-muted-ink hover:bg-floor-hover hover:text-ink'
+          : 'border border-hairline bg-surface/60 text-ink hover:bg-floor-hover',
+  );
+}
+
+function ActionButton({action: a, tall}: {action: NoticeAction; tall?: boolean}) {
+  const split = useRef<HTMLDivElement>(null);
+  const button = (
+    <button
+      type="button"
+      className={cn(actionClass(a, tall), a.menu && 'rounded-r-none pr-2')}
+      aria-expanded={a.expanded}
+      onClick={a.onClick}
+    >
+      {a.label}
+    </button>
+  );
+
+  if (!a.menu) return button;
+
+  return (
+    <div ref={split} className="inline-flex items-center">
+      {button}
+      <SplitMenu
+        items={a.menu}
+        anchor={split}
+        // Above the notices, which float over everything else.
+        positionerClassName="z-[10000]"
+        trigger={
+          <button
+            type="button"
+            className={cn(
+              actionClass(a, tall),
+              'rounded-l-none border-l pr-2 pl-1.5',
+              a.primary && 'border-surface/20',
+            )}
+          />
+        }
+      />
+    </div>
   );
 }
 
@@ -202,15 +252,7 @@ export function Notice({
             {actions.length > 0 && (
               <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
                 {actions.map((a, i) => (
-                  <button
-                    key={i}
-                    type="button"
-                    className={actionClass(a)}
-                    aria-expanded={a.expanded}
-                    onClick={a.onClick}
-                  >
-                    {a.label}
-                  </button>
+                  <ActionButton key={i} action={a} />
                 ))}
               </div>
             )}
@@ -328,15 +370,7 @@ export function Notice({
         {actions.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
             {actions.map((a, i) => (
-              <button
-                key={i}
-                type="button"
-                className={actionClass(a, true)}
-                aria-expanded={a.expanded}
-                onClick={a.onClick}
-              >
-                {a.label}
-              </button>
+              <ActionButton key={i} action={a} tall />
             ))}
           </div>
         )}

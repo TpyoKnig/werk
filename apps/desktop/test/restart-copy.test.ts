@@ -37,20 +37,22 @@ test('says that restarting now loses queued messages', () => {
 test('offers to wait only while there is something to wait for', () => {
   const one = restartOffer({agents: [agent('A')], commands: 0, queued: 0});
   assert.equal(one.canWait, true);
-  assert.match(one.detail, /^1 agent is still working\./);
+  assert.equal(one.summary, '1 agent is still working.');
+  assert.equal(one.nowDetail, 'The agent continues after the update.');
   const two = restartOffer({
     agents: [agent('A'), agent('B')],
     commands: 0,
     queued: 1,
   });
 
-  assert.match(two.detail, /^2 agents are still working\./);
-  assert.match(two.detail, /loses 1 queued message\./);
+  assert.equal(two.summary, '2 agents are still working.');
+  assert.match(two.nowDetail, /Loses 1 queued message\./);
 
   // Background commands may never end, so there's no waiting for them.
   for (const work of [null, {agents: [], commands: 2, queued: 0}])
     assert.deepEqual(restartOffer(work), {
-      detail: 'Restart to install the update.',
+      summary: 'Restart to install the update.',
+      nowDetail: '',
       canWait: false,
     });
 });

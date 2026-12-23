@@ -42,32 +42,38 @@ export function useUpdateNotice(
       endOffer();
       let shown: string | undefined;
       stopWatching = watchRunningWork(local, work => {
-        const {detail, canWait} = restartOffer(work);
-        if (detail === shown) return;
-        shown = detail;
+        const {summary, nowDetail, canWait} = restartOffer(work);
+        const key = summary + nowDetail;
+        if (key === shown) return;
+        shown = key;
         showNotice({
           id: NOTICE,
           sticky: true,
           tone: 'info',
           title: `n8n Werk ${version} is ready`,
-          lines: [detail],
+          lines: [summary],
           actions: [
             {
-              label: canWait ? 'Restart when agents finish' : 'Restart',
+              label: canWait ? 'Restart when done' : 'Restart',
               primary: true,
               // Waits too if an agent started a moment ago.
               onClick: () => void local.updateInstall('idle'),
+              menu: canWait
+                ? [
+                    {
+                      label: 'Restart now',
+                      detail: nowDetail,
+                      onClick: () => void local.updateInstall('now'),
+                    },
+                  ]
+                : undefined,
             },
-            ...(canWait
-              ? [
-                  {
-                    label: 'Restart now',
-                    onClick: () => void local.updateInstall('now'),
-                  },
-                ]
-              : []),
             // The notice stays, so Restart is still there after reading them.
-            {label: 'Release notes', onClick: () => releaseNotes.current()},
+            {
+              label: 'Release notes',
+              quiet: true,
+              onClick: () => releaseNotes.current(),
+            },
           ],
           onDismiss: endOffer,
         });
@@ -89,12 +95,13 @@ export function useUpdateNotice(
         lines: detail ? [detail] : [],
         actions: [
           {
-            label: 'Cancel restart',
-            onClick: () => void local.updateCancelRestart(),
-          },
-          {
             label: 'Restart now',
             onClick: () => void local.updateInstall('now'),
+          },
+          {
+            label: 'Cancel',
+            quiet: true,
+            onClick: () => void local.updateCancelRestart(),
           },
         ],
         onDismiss: () => {

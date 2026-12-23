@@ -15,6 +15,7 @@ import {
 } from '@/components/settings-group';
 import {Badge} from '@/components/ui/badge';
 import {Button} from '@/components/ui/button';
+import {SplitMenu} from '@/components/ui/split-menu';
 import {local as localApi} from '@/lib/host';
 import {restartOffer, restartProgress} from '@/lib/restart-copy';
 import {watchRunningWork} from '@/lib/running-work';
@@ -67,7 +68,7 @@ function describe(s: UpdateState, work: RunningWork | null): string {
     case 'downloading':
       return `Downloading ${s.next ?? 'update'}… ${s.percent ?? 0}%`;
     case 'ready':
-      return `Version ${s.next} is ready. ${restartOffer(work).detail}`;
+      return `Version ${s.next} is ready. ${restartOffer(work).summary}`;
     case 'installing':
       return `Installing ${s.next ?? 'the update'}… the app will reopen.`;
     case 'error':
@@ -154,7 +155,7 @@ export function UpdatesTab({blurb}: {blurb: string}) {
   const state = useUpdateState();
   const offered = state?.status === 'ready' && !state.restart;
   const work = useRunningWork(offered);
-  const canWait = offered && restartOffer(work).canWait;
+  const {canWait, nowDetail} = restartOffer(offered ? work : null);
   const [checking, setChecking] = useState(() => Boolean(local));
 
   const checkForUpdates = () => {
@@ -218,26 +219,36 @@ export function UpdatesTab({blurb}: {blurb: string}) {
                 Cancel restart
               </Button>
             )}
-            {canWait && (
-              <Button
-                variant="outline"
-                onClick={() => void local?.updateInstall('now')}
-              >
-                Restart now
-              </Button>
-            )}
             {state?.status === 'ready' && (
-              <Button
-                onClick={() =>
-                  void local?.updateInstall(state.restart ? 'now' : 'idle')
-                }
-              >
-                {state.restart
-                  ? 'Restart now'
-                  : canWait
-                    ? 'Restart when agents finish'
-                    : 'Restart to update'}
-              </Button>
+              <div className="flex">
+                <Button
+                  className={cn(canWait && 'rounded-r-none')}
+                  onClick={() =>
+                    void local?.updateInstall(state.restart ? 'now' : 'idle')
+                  }
+                >
+                  {state.restart
+                    ? 'Restart now'
+                    : canWait
+                      ? 'Restart when done'
+                      : 'Restart to update'}
+                </Button>
+                {canWait && (
+                  <SplitMenu
+                    align="end"
+                    items={[
+                      {
+                        label: 'Restart now',
+                        detail: nowDetail,
+                        onClick: () => void local?.updateInstall('now'),
+                      },
+                    ]}
+                    trigger={
+                      <Button className="w-7 rounded-l-none border-l-surface/20 px-0" />
+                    }
+                  />
+                )}
+              </div>
             )}
           </SettingsRow>
         </SettingsCard>
