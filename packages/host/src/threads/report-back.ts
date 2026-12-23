@@ -1,5 +1,7 @@
 import type {CoreEvent, MessageIntent} from '@n8n-werk/protocol';
+import {stripHandoff} from '@n8n-werk/protocol/host-api/bots';
 import {runDigest} from '@n8n-werk/protocol/host-api/run-digest';
+import type {QueuedMessage} from '@n8n-werk/protocol/host-api/types';
 
 import type {OutgoingMessage} from './message-queue';
 
@@ -60,4 +62,50 @@ export function reportBack(
   if (message) parent.post(message);
 
   return message;
+}
+
+/**
+ * The one message a round of held child reports goes out as, so the Orchestrator answers them in one turn: each report
+ * under its own heading, with the link to its child it already ends in. A single report goes out as it was written.
+ * Either way a report says how many earlier ones from the same child it replaced, and the message ends with `note`.
+ */
+export function joinReports(
+  reports: readonly QueuedMessage[],
+  note?: string,
+): OutgoingMessage {
+  const end = note ? '\n\n' + note : '';
+  const replaced = (m: QueuedMessage) =>
+    m.report?.replaced
+      ? `\n(This replaces ${m.report.replaced} earlier report${m.report.replaced === 1 ? '' : 's'} from this thread in the same round; the child thread still has ${m.report.replaced === 1 ? 'it' : 'them'}.)`
+      : '';
+
+  const [only] = reports;
+  if (only && reports.length === 1)
+    return {
+      text: only.text + replaced(only) + end,
+      attachments: only.attachments,
+      ...(only.intent && {intent: only.intent}),
+    };
+
+  return {
+    text:
+      `Child outcomes from ${reports.length} threads (information only, not a new request). Each report is separate:\n\n` +
+      reports
+        .map(
+          (m, i) =>
+            `=== Report ${i + 1} of ${reports.length}${m.intent?.kind === 'thread' ? `, from the thread "${m.intent.title}" (id ${m.intent.threadId})` : ''} ===\n` +
+            stripHandoff(m.text) +
+            replaced(m),
+        )
+        .join('\n\n') +
+      end,
+    attachments: reports.flatMap(m => m.attachments),
+    // Still a message from the project's threads rather than one the user typed, but from no single one: its card
+    // names how many and opens none, and each report's own link does.
+    intent: {
+      kind: 'thread',
+      threadId: '',
+      title: `${reports.length} threads`,
+    },
+  };
 }

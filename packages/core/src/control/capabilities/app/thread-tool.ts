@@ -64,11 +64,15 @@ export interface ThreadStarterHost {
     threadId: string,
     text: string,
   ): ThreadPlan | Promise<ThreadPlan>;
-  /** Sends an existing thread a message; for a bot, its answer comes back here. */
+  /**
+   * Sends an existing thread a message; for a bot, its answer comes back here. `report` marks a child's automatic
+   * outcome for its Orchestrator, which waits for the other children's.
+   */
   message?(
     threadId: string,
     text: string,
     orchestratorGroupId?: string,
+    report?: boolean,
   ): string | Promise<string>;
   /** Lists bot-queued messages on a thread (or all threads with queued bot messages when `threadId` is absent). */
   queueList?(threadId?: string): string;

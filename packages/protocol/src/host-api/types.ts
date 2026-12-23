@@ -1175,8 +1175,11 @@ export interface EarlierEventsPage {
   omittedFinishedTurns?: number;
 }
 
-/** Why a thread's bot message queue is paused. */
-export type BotQueuePauseReason = 'working' | 'typing' | 'manual';
+/**
+ * Why a thread's bot message queue is paused. `children`: only a project Orchestrator's child reports wait, for its
+ * other children to finish.
+ */
+export type BotQueuePauseReason = 'working' | 'typing' | 'manual' | 'children';
 
 /** A message the user sent while the agent was working, waiting to go out as the next turn. */
 export interface QueuedMessage {
@@ -1192,6 +1195,11 @@ export interface QueuedMessage {
   interrupting?: boolean;
   /** Held in the special bot queue rather than the user's own message queue. */
   botQueue?: boolean;
+  /**
+   * A child thread's outcome for its project Orchestrator: held until the round of reports goes out as one turn.
+   * `replaced` counts the earlier reports from the same child that this one stands in for.
+   */
+  report?: {replaced: number};
   /** When the message was queued (epoch ms), for ordering and display. */
   queuedAt?: number;
 }

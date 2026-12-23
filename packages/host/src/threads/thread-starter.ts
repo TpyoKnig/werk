@@ -917,7 +917,12 @@ export function threadStarterHost(
       };
     },
 
-    message(rawId: string, text: string, orchestratorGroupId?: string) {
+    message(
+      rawId: string,
+      text: string,
+      orchestratorGroupId?: string,
+      report?: boolean,
+    ) {
       const threadId = resolveRecipient(rawId);
       checkRecipient(threadId);
       if (
@@ -965,7 +970,7 @@ export function threadStarterHost(
       };
 
       const queuedId = paused
-        ? ctx.queue.addBotMessage(threadId, message)
+        ? ctx.queue.addBotMessage(threadId, message, {report})
         : ctx.queue.add(threadId, message);
 
       if (bot && t.board) {

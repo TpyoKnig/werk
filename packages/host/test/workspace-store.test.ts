@@ -395,6 +395,7 @@ test('deleting a group rejects stale confirmation and keeps the original worktre
     queue: {clear() {}},
     drainOrchestrator: async () => {},
     activate() {},
+    recheckReports() {},
     broadcastWorkspace() {},
   } as unknown as AppContext);
 

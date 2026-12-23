@@ -7,6 +7,8 @@ import type {
   QueuedMessage,
 } from '@n8n-werk/protocol/host-api/types';
 
+import {joinReports} from './report-back';
+
 /** A message as it goes out, with its attachments already saved with the thread. */
 export type OutgoingMessage = Pick<
   QueuedMessage,
@@ -29,6 +31,13 @@ export interface MessageQueueDeps {
   held(threadId: string): boolean;
   /** True while bot messages should stay queued without blocking human messages (e.g. board stage bot check-in). */
   botHeld?(threadId: string): boolean;
+  /**
+   * True while a round of reports to the thread is still open (a project Orchestrator with a child still at work):
+   * reports wait for the rest, then go out as one turn. Other bot messages are not held by it.
+   */
+  roundOpen?(threadId: string): boolean;
+  /** A closing line for the round's message: what it did not wait for. */
+  roundNote?(threadId: string): string | undefined;
   /** True when the thread's last turn ended in context-full: automated bot messages wait instead of starting dead turns. */
   contextFull?(threadId: string): boolean;
   /** True when the thread is archived (or no longer exists): bot queues never auto-drain into archived threads. */
@@ -85,6 +94,10 @@ interface ThreadQueue {
  *   input box), the bot queue is paused by default and auto-resumes when thread activity stalls and the input box is
  *   empty.
  * - Bots can inspect the queue, update messages they created, or remove messages they created.
+ *
+ * Reports (`report` set: a child's outcome for its project Orchestrator) are bot messages that go out together, as one
+ * turn: once their round has settled (`roundOpen` is false), without the stall wait, or steered into a turn the user
+ * starts there. A later report from the same thread replaces its earlier one.
  */
 export class MessageQueue {
   private readonly threads = new Map<string, ThreadQueue>();
@@ -189,8 +202,13 @@ export class MessageQueue {
    * activity, or composing in the input box), the queue is paused with a reason and auto-resumes when thread activity
    * stalls and the input box is empty. If the thread is completely idle and stalled (no recent activity, not composing,
    * not held, not manually paused, no regular messages waiting), it goes out right away (returning null).
+   * With `opts.report` it is a report: it also waits while its round is open, and replaces the sender's earlier one.
    */
-  addBotMessage(threadId: string, message: OutgoingMessage): string | null {
+  addBotMessage(
+    threadId: string,
+    message: OutgoingMessage,
+    opts?: {report?: boolean},
+  ): string | null {
     const q = this.queue(threadId);
     const id = randomUUID();
     const item: QueuedMessage = {
@@ -201,8 +219,30 @@ export class MessageQueue {
       queuedAt: this.now(),
     };
 
+    if (opts?.report) {
+      const from =
+        message.intent?.kind === 'thread' ? message.intent.threadId : null;
+
+      // Only the sender's latest report counts; one a turn is already taking stays.
+      const earlier = q.messages.filter(
+        m =>
+          m.report &&
+          !m.steering &&
+          !m.interrupting &&
+          m.intent?.kind === 'thread' &&
+          m.intent.threadId === from,
+      );
+
+      q.messages = q.messages.filter(m => !earlier.includes(m));
+      item.report = {
+        replaced: earlier.reduce((n, m) => n + 1 + m.report!.replaced, 0),
+      };
+    }
+
     q.messages.push(item);
     this.refreshBotPauseState(threadId);
+    // A report that settles its round goes out with those held before it.
+    const next = this.nextBot(threadId);
 
     if (
       !q.botPaused &&
@@ -211,9 +251,10 @@ export class MessageQueue {
       !this.deps.botHeld?.(threadId) &&
       !this.deps.contextFull?.(threadId) &&
       !q.messages.some(m => !m.botQueue) &&
-      q.messages[0]?.id === id
+      next &&
+      (next.id === id || (item.report && next.report))
     ) {
-      this.send(threadId, id);
+      this.send(threadId, next.id);
 
       return null;
     }
@@ -329,6 +370,27 @@ export class MessageQueue {
     this.changed(threadId);
 
     return taken;
+  }
+
+  /** Looks again at the reports held on the thread: what their round waited for may have ended. */
+  recheckReports(threadId: string): void {
+    if (this.list(threadId).some(m => m.report)) this.onStall(threadId);
+  }
+
+  /** Hands the reports held on one thread to the one that replaces it, where they wait as before. */
+  moveReports(from: string, to: string): void {
+    const q = this.threads.get(from);
+    const reports =
+      q?.messages.filter(m => m.report && !m.steering && !m.interrupting) ?? [];
+
+    if (!q || reports.length === 0) return;
+    q.messages = q.messages.filter(m => !reports.includes(m));
+    const target = this.queue(to);
+    target.messages.push(...reports);
+    // Paused by the user, they stay paused: moving is not a reason to send.
+    if (q.botManualPaused === true) target.botManualPaused = true;
+    this.changed(from);
+    this.recheckReports(to);
   }
 
   /** Manually pauses or resumes the bot queue for a thread. */
@@ -451,6 +513,8 @@ export class MessageQueue {
     const q = this.threads.get(threadId);
     if (q) this.clearStallTimer(q);
     this.threads.delete(threadId);
+    // What waited on a message queued here (a round of reports, the card that sent it) hears that it is gone.
+    if (q?.messages.length) this.changed(threadId);
   }
 
   dispose(): void {
@@ -471,6 +535,17 @@ export class MessageQueue {
       if (queue.botManualPaused === false && !queue.drainingBot) {
         queue.botManualPaused = undefined;
       }
+
+      // A turn the user started takes the held reports with it, rather than leaving them for a turn of their own.
+      if (!queue.drainingBot && queue.botManualPaused !== true)
+        for (const m of queue.messages)
+          if (
+            m.report &&
+            !m.steering &&
+            !m.interrupting &&
+            this.deps.steer(threadId, joinReports([m]))
+          )
+            m.steering = true;
 
       queue.drainingBot = false;
 
@@ -538,7 +613,19 @@ export class MessageQueue {
     if (regular) return regular;
     if (q.botPaused || this.deps.botHeld?.(threadId)) return undefined;
 
-    return q.messages.find(m => m.botQueue);
+    return this.nextBot(threadId);
+  }
+
+  /**
+   * The first bot message that may go out: reports are passed over while their round is open, unless the user resumed
+   * the queue by hand.
+   */
+  private nextBot(threadId: string): QueuedMessage | undefined {
+    const q = this.threads.get(threadId);
+    const reportsWait =
+      q?.botManualPaused !== false && Boolean(this.deps.roundOpen?.(threadId));
+
+    return q?.messages.find(m => m.botQueue && !(reportsWait && m.report));
   }
 
   private tryDrainBotQueue(threadId: string): void {
@@ -559,7 +646,7 @@ export class MessageQueue {
       return;
     // Regular user messages take priority.
     if (q.messages.some(m => !m.botQueue)) return;
-    const next = q.messages.find(m => m.botQueue);
+    const next = this.nextBot(threadId);
     if (next) this.send(threadId, next.id);
   }
 
@@ -568,6 +655,7 @@ export class MessageQueue {
    * 1. Manual pause (`botManualPaused === true`)
    * 2. User typing in the composer (`composing === true`)
    * 3. Thread actively working (`running` or activity within `stallMs`) unless user explicitly resumed (`botManualPaused === false`)
+   * 4. Only reports wait and their round is still open (`children`)
    *
    * Schedules a stall timer to auto-resume when activity stalls and the composer is empty.
    */
@@ -617,10 +705,21 @@ export class MessageQueue {
       return;
     }
 
+    const next = this.nextBot(threadId);
+
+    if (!next) {
+      q.botPaused = true;
+      q.botPauseReason = 'children';
+
+      return;
+    }
+
     const elapsed =
       q.lastActivityAt !== undefined ? this.now() - q.lastActivityAt : Infinity;
 
-    if (elapsed < this.stallMs) {
+    // A settled round goes out at once: the user typing or a turn running here already held it, and the wait for
+    // its round was the quiet time.
+    if (elapsed < this.stallMs && !next.report) {
       q.botPaused = true;
       q.botPauseReason = 'working';
       const remaining = Math.max(1, this.stallMs - elapsed);
@@ -665,7 +764,14 @@ export class MessageQueue {
     const message = q.messages.find(m => m.id === id);
     if (!message) return;
     const prevManualPaused = q.botManualPaused;
-    q.messages = q.messages.filter(m => m.id !== id);
+    // A report takes the others waiting with it: the round is one turn.
+    const sent = message.report
+      ? q.messages.filter(
+          m => m === message || (m.report && !m.steering && !m.interrupting),
+        )
+      : [message];
+
+    q.messages = q.messages.filter(m => !sent.includes(m));
 
     if (!q.messages.some(m => m.botQueue)) {
       this.clearStallTimer(q);
@@ -676,11 +782,16 @@ export class MessageQueue {
 
     try {
       q.drainingBot = Boolean(message.botQueue);
-      this.deps.start(threadId, message);
+      this.deps.start(
+        threadId,
+        message.report
+          ? joinReports(sent, this.deps.roundNote?.(threadId))
+          : message,
+      );
     } catch (err) {
       q.drainingBot = false;
       // It stays first in line, for the user to try again.
-      q.messages.unshift(message);
+      q.messages.unshift(...sent);
 
       if (message.botQueue) {
         q.botManualPaused = prevManualPaused;
