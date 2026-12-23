@@ -300,6 +300,7 @@ test('seeding prior text restores open fence and mid-line state without re-emitt
     inListFence.push(listExample) + inListFence.finish(),
     listExample,
   );
+
   assert.equal(inListFence.leaked, false);
 
   // A backtick after the seeded opener line means it never opened a fence.
