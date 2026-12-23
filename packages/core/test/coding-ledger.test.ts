@@ -341,6 +341,11 @@ describe('coding-ledger deterministic reducer', () => {
                     subject: 'rm -rf /',
                     status: 'denied',
                   },
+                  {
+                    tool: 'run_command',
+                    subject: 'git push',
+                    status: 'unanswered',
+                  },
                 ],
               },
             },

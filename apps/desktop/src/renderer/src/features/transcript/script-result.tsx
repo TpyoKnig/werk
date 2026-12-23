@@ -119,9 +119,15 @@ function isNonZeroExit(step: ScriptStep): boolean {
   return step.status === 'error' && step.exitCode !== undefined;
 }
 
+/** The step never ran: the user rejected it, or nobody answered its approval card. */
+function isRefused(step: ScriptStep): boolean {
+  return step.status === 'denied' || step.status === 'unanswered';
+}
+
 function stepMeta(step: ScriptStep): string {
   if (step.status === 'running') return 'Unfinished';
   if (step.status === 'denied') return 'Denied';
+  if (step.status === 'unanswered') return 'Not answered';
 
   if (step.exitCode !== undefined) {
     return step.exitCode === 0 ? 'Passed' : `Exit ${step.exitCode}`;
@@ -142,11 +148,20 @@ function stepMeta(step: ScriptStep): string {
 }
 
 function stepsSummary(steps: ScriptStep[]): string {
-  const c = {edit: 0, read: 0, search: 0, list: 0, cmd: 0, other: 0, denied: 0};
+  const c = {
+    edit: 0,
+    read: 0,
+    search: 0,
+    list: 0,
+    cmd: 0,
+    other: 0,
+    denied: 0,
+    unanswered: 0,
+  };
 
   for (const s of steps) {
-    if (s.status === 'denied') {
-      c.denied++;
+    if (s.status === 'denied' || s.status === 'unanswered') {
+      c[s.status]++;
       continue;
     }
 
@@ -166,6 +181,7 @@ function stepsSummary(steps: ScriptStep[]): string {
     c.cmd && plural(c.cmd, 'command'),
     c.other && plural(c.other, 'call'),
     c.denied && `${c.denied} denied`,
+    c.unanswered && `${c.unanswered} not answered`,
   ]
     .filter(Boolean)
     .join(' · ');
@@ -868,9 +884,7 @@ function StepDetail({
           command={step.subject}
           output={termOutput}
           running={step.status === 'running'}
-          failed={
-            (step.status === 'error' || step.status === 'denied') && !softExit
-          }
+          failed={(step.status === 'error' || isRefused(step)) && !softExit}
           flush
           padding="py-2.5 pr-3 pl-[33px]"
         />
@@ -944,7 +958,7 @@ function OpenFileButton({
 function stepTone(step: ScriptStep, soft: boolean, boldSoft = false): string {
   if (soft)
     return boldSoft ? 'font-medium text-warning-ink' : 'text-warning-ink';
-  if (step.status === 'error' || step.status === 'denied') return 'text-danger';
+  if (step.status === 'error' || isRefused(step)) return 'text-danger';
 
   return 'text-muted-soft';
 }
@@ -1059,7 +1073,7 @@ function InlineStep({
     (step.tool === 'run_command' && step.exitCode !== undefined);
 
   const [open, setOpen] = useState(
-    (step.status === 'error' || step.status === 'denied') && !soft,
+    (step.status === 'error' || isRefused(step)) && !soft,
   );
 
   const isFileStep = FILE_TOOLS.has(step.tool) && Boolean(step.subject);
@@ -1262,16 +1276,17 @@ function footerStatus(
 
 function failureSummary(
   steps: ScriptStep[],
-  failedCount: number,
-  deniedCount: number,
+  failed: ScriptStep[],
   timedOut: boolean,
 ): string {
   if (timedOut) return 'Timed out';
   if (steps.length === 1 && steps[0]) return stepMeta(steps[0]);
-  if (deniedCount === failedCount)
-    return `${plural(deniedCount, 'step')} denied`;
+  const count = plural(failed.length, 'step');
+  if (failed.every(s => s.status === 'denied')) return `${count} denied`;
+  if (failed.every(s => s.status === 'unanswered'))
+    return `${count} not answered`;
 
-  return `${plural(failedCount, 'step')} failed`;
+  return `${count} failed`;
 }
 
 function SourceDrawer({
@@ -1318,10 +1333,9 @@ export function ScriptSummary({item}: {item: ScriptItem}): ReactElement | null {
   const steps = item.scriptSteps;
   if (!steps?.length) return null;
   const failed = steps.filter(
-    s => (s.status === 'error' && !isNonZeroExit(s)) || s.status === 'denied',
+    s => (s.status === 'error' && !isNonZeroExit(s)) || isRefused(s),
   );
 
-  const deniedCount = failed.filter(s => s.status === 'denied').length;
   const softExit =
     item.status === 'ok'
       ? steps.find(s => s.exitCode !== undefined && s.exitCode !== 0)
@@ -1332,7 +1346,7 @@ export function ScriptSummary({item}: {item: ScriptItem}): ReactElement | null {
   if (timedOut || failed.length) {
     return (
       <span className="shrink-0 text-[11.5px] text-danger">
-        {failureSummary(steps, failed.length, deniedCount, timedOut)}
+        {failureSummary(steps, failed, timedOut)}
       </span>
     );
   }
@@ -1380,7 +1394,7 @@ export function ScriptResult({
     timeout ||
     item.status === 'error' ||
     steps.some(
-      s => (s.status === 'error' && !isNonZeroExit(s)) || s.status === 'denied',
+      s => (s.status === 'error' && !isNonZeroExit(s)) || isRefused(s),
     );
 
   const repeated = steps.some(s => s.output === text);

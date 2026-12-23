@@ -514,7 +514,8 @@ export const ScriptStep = z.object({
   tool: z.string(),
   subject: z.string(),
   count: z.number().optional(),
-  status: z.enum(['ok', 'error', 'running', 'denied']),
+  /** `unanswered`: it waited for approval until the card was skipped because nobody answered. */
+  status: z.enum(['ok', 'error', 'running', 'denied', 'unanswered']),
   output: z.string().optional(),
   exitCode: z.number().optional(),
 });

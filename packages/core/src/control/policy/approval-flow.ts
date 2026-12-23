@@ -99,6 +99,8 @@ export interface ApprovalHost {
 export interface Refusal {
   summary: string;
   reason: string;
+  /** Nobody answered the card in time, so the call was skipped rather than refused. */
+  expired?: boolean;
 }
 
 /** Whether a call may run, and the action the user (or a rule) approved for it, for tools that run only that. */
@@ -121,6 +123,7 @@ function rejection(
     return {
       summary: 'Skipped, nobody answered',
       reason: `${decision.note ?? 'Nobody answered in time'}; skipped. Say in your reply that this needs the user, and what was left undone because of it. Don't ask for it again in this turn.`,
+      expired: true,
     };
   }
 
@@ -187,7 +190,7 @@ export class ApprovalFlow {
 
   /**
    * Decides whether a parsed call may run: reaching outside the workspace, then the tool's own gate, then middleware,
-   * then the saved rules, asking the user where one says to.
+   * then the saved rules, asking the user where one says to. A card it shows closes unanswered when `info.signal` aborts.
    */
   async authorize(
     def: Tool,
@@ -203,7 +206,7 @@ export class ApprovalFlow {
       signal: info.signal,
     };
 
-    const refused = await this.allowOutside(def, input, info.callId);
+    const refused = await this.allowOutside(def, input, info);
     if (refused) return {refused};
 
     const middleware = opts.middleware ?? [];
@@ -293,7 +296,7 @@ export class ApprovalFlow {
     }
 
     if (gate?.decision === 'ask') {
-      const decision = await this.request(gate, info.callId, undefined, true);
+      const decision = await this.request(gate, info.callId, info.signal, true);
 
       return decision.approved
         ? {approved: decision.action}
@@ -349,7 +352,7 @@ export class ApprovalFlow {
   private async allowOutside(
     def: Tool,
     input: unknown,
-    callId: string,
+    {callId, signal}: ToolCallInfo,
   ): Promise<Refusal | null> {
     const {opts} = this.host;
 
@@ -381,7 +384,11 @@ export class ApprovalFlow {
         };
 
       if ((ruled ?? decideExternal(opts.policy, opts.parentPolicy)) === 'ask') {
-        const decision = await this.request({decision: 'ask', action}, callId);
+        const decision = await this.request(
+          {decision: 'ask', action},
+          callId,
+          signal,
+        );
 
         if (!decision.approved) {
           if (decision.expired) return rejection(decision);

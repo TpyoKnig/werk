@@ -334,7 +334,13 @@ export function reduceCodingLedger(
         const steps = readScriptSteps(part);
 
         for (const step of steps) {
-          if (!step.subject || step.status === 'denied') continue;
+          // Denied or unanswered calls never ran.
+          if (
+            !step.subject ||
+            step.status === 'denied' ||
+            step.status === 'unanswered'
+          )
+            continue;
 
           if (READ_TOOLS.has(step.tool) && step.status === 'ok') {
             recordFileRead(files, step.subject);
