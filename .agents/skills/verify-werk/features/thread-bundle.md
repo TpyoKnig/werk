@@ -17,5 +17,9 @@ commands or evidence. The native file picker is a different entry point.
   refreshes repo identities), and import from the inactive one. `button "Workspace <name>"` should name the workspace
   whose remote matches. A bundle with no `remote` in `manifest.repos` opens on `button "Workspace Choose…"` with
   `button "Import" (disabled)` until one is picked.
+- Export: `click button "Thread actions"`, `wait-for menuitem "Report a problem…"` (clicking before the menu opens
+  fails), click it, `wait-for button "Export…"`, `snapshot --root dialog`. With a server `origin` on the first folder,
+  Included lists `Repository: <host/owner/repo>` without credentials; a local-path origin lists none. `call
+  prepareThreadExport` then `call readThreadExport` gives the file's bytes, to read `manifest.repos`.
 - werkctl can't reach the main process. Add `--inspect=<port>` to `LOOPCTL_ELECTRON_ARGS`, then `Runtime.evaluate`
   with `includeCommandLineAPI: true` to stub `globalThis.fetch` and `require('electron').app.emit('second-instance', …)`.
