@@ -10,6 +10,7 @@ import {
   modelView,
   requestPreamble,
   REVIEW_PROFILE,
+  ROLE,
   Session,
   type SessionOptions,
   type ThreadHistoryReader,
@@ -43,6 +44,33 @@ import {reviewerSession} from './agent-review';
 import {attachmentReader, saveAttachment} from './attachments';
 import {rewindThreadData} from './fork';
 import {changedTurnRuntime, turnRuntime} from './turn-runtime';
+
+/**
+ * The provider-measured context size covering `history` when reopening a saved thread, or undefined when the thread
+ * resumed from observations after its last model call or ended with unmeasured messages (e.g. an interrupted tool run).
+ */
+export function lastMeasuredContextTokens(
+  events: readonly CoreEvent[],
+  history: readonly {role: string}[],
+): number | undefined {
+  if (history.length === 0 || history.at(-1)?.role !== ROLE.assistant) {
+    return undefined;
+  }
+
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i]!;
+
+    if (event.type === 'memory.updated' && event.phase === 'resumed') {
+      return undefined;
+    }
+
+    if (event.type === 'context.updated' && event.contextTokens > 0) {
+      return event.contextTokens;
+    }
+  }
+
+  return undefined;
+}
 
 /** A thread that has been opened since launch. Its session is created lazily and dropped when settings change. */
 /** How long a running turn's write lease stays valid before another host can take over after a crash. */
@@ -768,6 +796,9 @@ export class ThreadRegistry {
       Boolean(this.deps.ephemeral) &&
       (meta.policy ?? this.deps.settings.policy) === 'read-only';
 
+    const history = [...(await this.ensureHistory(threadId, t))];
+    const initialContextTokens = lastMeasuredContextTokens(t.events, history);
+
     t.session = new Session({
       ...harness,
       ...(this.deps.ephemeral && {ephemeral: true}),
@@ -817,7 +848,8 @@ export class ThreadRegistry {
           );
         },
       },
-      history: [...(await this.ensureHistory(threadId, t))],
+      history,
+      ...(initialContextTokens !== undefined && {initialContextTokens}),
       loadThreadHistory: this.threadHistoryReader(),
       firstSeq: Math.max(t.events.at(-1)?.seq ?? -1, t.minNextSeq ?? -1) + 1,
       // Read at each turn: the policy and other app-wide settings change without the session being rebuilt.

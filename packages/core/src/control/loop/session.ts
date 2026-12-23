@@ -198,7 +198,13 @@ export class Session {
   /** The running step's tool results before they join `messages`, so context-window notes include them live. */
   private pendingResults: readonly ToolResultPart[] = [];
 
-  constructor({id, history, firstSeq, ...opts}: SessionOptions) {
+  constructor({
+    id,
+    history,
+    initialContextTokens,
+    firstSeq,
+    ...opts
+  }: SessionOptions) {
     this.id = id ?? randomUUID();
     this.learnedLimits = opts.learnedLimits ?? new Map();
 
@@ -220,6 +226,14 @@ export class Session {
       acceptsImages: () =>
         (this.opts.modelInputs ?? DEFAULT_MODEL_INPUTS).image,
     });
+
+    if (
+      this.messages.length > 0 &&
+      initialContextTokens &&
+      initialContextTokens > 0
+    ) {
+      this.budget.measure(initialContextTokens, this.messages.length);
+    }
 
     this.memory = new MemoryScheduler({
       opts: this.opts,
