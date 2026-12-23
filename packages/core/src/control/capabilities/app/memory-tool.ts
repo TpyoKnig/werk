@@ -81,7 +81,7 @@ const Input = z.object({
     .enum(['user', 'project', 'named-project', 'system'])
     .optional()
     .describe(
-      "remember: 'user' for the user's own preferences, in every project; 'project' (default) for facts about this codebase; 'named-project' for facts that hold only for the named project this thread belongs to (a group of threads and worktrees in this codebase), when it is in one, e.g. a decision or constraint the user states for it. Adding one is saved at once in a turn the user's own message started; in any other turn (another thread's report or message, a schedule), and every update or forget, it waits for the user's approval on a card, and the result says which; 'system' for how an outside system the user works with behaves (a data tool, service or product used across projects), named in system. search: limits the search to one. update/forget: must match the entry's scope if given.",
+      "remember: 'user' for the user's own preferences, in every project; 'project' (default) for facts about this codebase; 'named-project' for facts that hold only for the named project this thread belongs to (a group of threads and worktrees in this codebase), when it is in one, e.g. a decision or constraint the user states for it. Adding one is saved at once in a turn the user's own message started; in any other turn (another thread's message, a bot's, a schedule), and every update or forget, it waits for the user's approval on a card, and the result says which; 'system' for how an outside system the user works with behaves (a data tool, service or product used across projects), named in system. search: limits the search to one. update/forget: must match the entry's scope if given.",
     ),
   system: z
     .string()
@@ -172,7 +172,7 @@ export interface MemoryToolsOptions {
   group?: () => MemoryScope | undefined;
   /**
    * The number of the turn in progress when a message the user typed in the app started it: never another thread's
-   * report or message, a bot's, a schedule, or one from an outside channel. Whether the text follows from that
+   * message, a bot's, a schedule, or one from an outside channel. Whether the text follows from that
    * message isn't checked. Absent (a bot, a reviewer) or undefined, nothing is saved to the named project's memory
    * without a card.
    */

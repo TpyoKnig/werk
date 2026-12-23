@@ -104,11 +104,6 @@ import type {WorkspaceStore} from './stores/workspace-store';
 import {HostTerminals} from './terminals/host-terminals';
 import {smallThreadModel} from './thread-model';
 import {AgentReviews} from './threads/agent-review';
-import {
-  reportChildOutcome,
-  reportRoundNote,
-  reportRoundOpen,
-} from './threads/child-reports';
 import {MessageQueue, type OutgoingMessage} from './threads/message-queue';
 import {PromptSuggestions} from './threads/prompt-suggestions';
 import {ThreadAttention} from './threads/thread-attention';
@@ -773,7 +768,6 @@ export class AppContext {
           setImmediate(() => {
             this.follows?.idle(event.sessionId);
             this.botEvents?.idle(event.sessionId);
-            this.childSettled(event.sessionId);
           });
       },
       onThreadEvent: (threadId, event) => {
@@ -790,12 +784,6 @@ export class AppContext {
             this.threads.cachedEvents(threadId),
           );
 
-        if (
-          event.type === 'turn.finished' &&
-          !event.withdrawn &&
-          store.thread(threadId)?.startedBy
-        )
-          reportChildOutcome(this, threadId);
         this.skillWatch.onEvent(threadId, event);
         this.bots.onThreadEvent(threadId, event);
         if (this.settings.featureFlag('mods'))
@@ -1068,8 +1056,6 @@ export class AppContext {
           this.reportAgentsWorking();
           // A thread going quiet may be the last one a git change waits for.
           this.gitQueue.check();
-          // Or the last child a round of reports waits for, when it now waits on the user.
-          this.recheckReports();
           this.broadcastWorkspace();
         });
       },
@@ -1139,8 +1125,6 @@ export class AppContext {
       held: threadId => this.gitQueue.holds(threadId),
       botHeld: threadId =>
         this.store.thread(threadId)?.board?.botReview?.phase === 'waiting',
-      roundOpen: threadId => reportRoundOpen(this, threadId),
-      roundNote: threadId => reportRoundNote(this, threadId),
       contextFull: threadId =>
         this.threads.lastTurnStatus(threadId) === 'context-full',
       archived: threadId => {
@@ -1149,11 +1133,9 @@ export class AppContext {
         return !meta || Boolean(meta.archivedAt);
       },
       start: (threadId, message) => {
-        void this.startTurn(threadId, message).catch(err => {
-          console.error('Session error:', err);
-          // No turn will end to say so.
-          this.childSettled(threadId);
-        });
+        void this.startTurn(threadId, message).catch(err =>
+          console.error('Session error:', err),
+        );
       },
       steer: (threadId, {text, attachments, intent}) =>
         this.threads.liveSession(threadId)?.steer(text, attachments, intent) ??
@@ -1163,7 +1145,6 @@ export class AppContext {
       cancel: threadId => void this.threads.liveSession(threadId)?.cancel(),
       onChanged: (threadId, queued, botQueue) => {
         if (!queued.length) setImmediate(() => this.botEvents?.idle(threadId));
-        this.childSettled(threadId);
         push('queueChanged', {
           threadId,
           queued,
@@ -1301,27 +1282,6 @@ export class AppContext {
       return this.cloud.repos(meta.projectId, threadId).catch(() => []);
 
     return localThreadRepos(this.store, threadId);
-  }
-
-  /** Looks again at every round of held reports: a child's status or its place in a project changed. */
-  recheckReports(): void {
-    for (const q of this.queue.allBotQueues())
-      this.queue.recheckReports(q.threadId);
-  }
-
-  /**
-   * A child's turn or queue changed: reports held for the round by the thread that started it may now go, and by
-   * the one that started that, whose round waits for this one's.
-   */
-  private childSettled(threadId: string): void {
-    const seen = new Set([threadId]);
-    let parent = this.store.thread(threadId)?.startedBy;
-
-    while (parent && !seen.has(parent)) {
-      seen.add(parent);
-      this.queue.recheckReports(parent);
-      parent = this.store.thread(parent)?.startedBy;
-    }
   }
 
   /** Whether `startTurn` is currently in async pre-flight for `threadId`. */

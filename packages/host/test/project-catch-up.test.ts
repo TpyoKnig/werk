@@ -302,7 +302,7 @@ it('puts the previous outcome back when the turn that replaced it is withdrawn',
   await store.flush();
 });
 
-it("records outcomes for a thread started in a place of its own, not for one in its parent's place", async () => {
+it('records outcomes for the threads the user started, not for the ones a thread started', async () => {
   const ran: string[] = [];
   const base = {projectId: 'p', placement: 'local', worktreeId: null};
   const threads = [
@@ -359,5 +359,5 @@ it("records outcomes for a thread started in a place of its own, not for one in 
   recordOutcome('sub-child');
   await setImmediate();
   await setImmediate();
-  assert.deepEqual(ran, ['parent', 'child']);
+  assert.deepEqual(ran, ['parent']);
 });

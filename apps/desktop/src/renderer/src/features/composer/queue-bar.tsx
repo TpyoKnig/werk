@@ -85,16 +85,10 @@ export function QueueBar({
           )}
         >
           <BotQueueHeader
-            // The reports of threads this one started wait here too, and no bot sent those.
-            label={
-              botQueued.some(m => m.intent?.kind !== 'thread')
-                ? 'Bot queue'
-                : 'Queued messages'
-            }
+            label="Bot queue"
             count={botQueued.length}
             paused={botQueuePaused}
             reason={botQueuePauseReason}
-            waitingFor={busyChildren(botQueued, threads)}
             onToggle={
               onSetBotQueuePaused
                 ? () => onSetBotQueuePaused(!botQueuePaused)
@@ -138,40 +132,11 @@ export function QueueBar({
   );
 }
 
-/**
- * How many threads the held reports still wait for: the thread's children at work (not waiting on the user), or
- * with a message from it queued. The host decides when they go; this only says it to the user.
- */
-function busyChildren(
-  botQueued: readonly QueuedMessage[],
-  threads: readonly ThreadSummary[],
-): number {
-  const report = botQueued.find(m => m.report);
-  const child =
-    report?.intent?.kind === 'thread' ? report.intent.threadId : undefined;
+function pauseNote(reason?: BotQueuePauseReason): string {
+  if (reason === 'manual') return 'Click Resume to send';
+  if (reason === 'typing') return 'Resumes when input is empty & idle';
 
-  const parent = threads.find(t => t.id === child)?.startedBy;
-  if (!parent) return 0;
-
-  return threads.filter(
-    t =>
-      t.startedBy === parent &&
-      !t.archivedAt &&
-      (t.status === 'running' || t.waitingFrom?.includes(parent)),
-  ).length;
-}
-
-function pauseNote(
-  reason: BotQueuePauseReason | undefined,
-  waitingFor: number,
-): string {
-  if (reason === 'manual') return 'Paused by you. Click Resume to send.';
-  if (reason === 'typing')
-    return 'Sends automatically when the input box is empty';
-  if (reason === 'children')
-    return `Waiting for ${waitingFor === 1 ? '1 thread' : waitingFor > 1 ? `${waitingFor} threads` : 'the other threads'} to finish, then summarised together`;
-
-  return 'Sends automatically when this thread finishes its turn';
+  return 'Resumes when thread stalls & input is empty';
 }
 
 function BotQueueHeader({
@@ -179,21 +144,14 @@ function BotQueueHeader({
   count,
   paused,
   reason,
-  waitingFor,
   onToggle,
 }: {
   label: string;
   count: number;
   paused: boolean;
   reason?: BotQueuePauseReason;
-  /** The threads held reports wait for, when that is why it is paused. */
-  waitingFor: number;
   onToggle?: () => void;
 }) {
-  // A pause that ends by itself offers nothing to click, except reports waiting for other threads: those can go now.
-  const resume =
-    reason === 'manual' ? 'Resume' : reason === 'children' ? 'Send now' : null;
-
   return (
     <div className="flex min-h-8 items-center gap-1.5 py-1 pr-2 pl-4">
       <BotIcon
@@ -210,15 +168,13 @@ function BotQueueHeader({
       {paused && (
         <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-warning-soft px-1.5 py-0.5 text-[10px] font-medium text-warning-ink">
           <PauseIcon size={9} className="fill-current" />
-          {reason === 'manual' ? 'Paused' : 'Waiting'}
+          Paused
         </span>
       )}
       <span className="min-w-0 flex-1 truncate text-muted-soft">
-        {paused
-          ? pauseNote(reason, waitingFor)
-          : 'Sends automatically when idle'}
+        {paused ? pauseNote(reason) : 'Sends automatically when idle'}
       </span>
-      {onToggle && (!paused || resume) && (
+      {onToggle && (
         <button
           type="button"
           onClick={onToggle}
@@ -232,7 +188,7 @@ function BotQueueHeader({
           {paused ? (
             <>
               <PlayIcon size={11} className="fill-current" />
-              {resume}
+              Resume
             </>
           ) : (
             <>
@@ -322,16 +278,11 @@ function QueueRow({
         )
     : undefined;
 
-  const sent = from
+  const text = from
     ? stripHandoff(m.text)
     : boardStage
       ? boardStage.userPrompt || boardStage.reason || boardStage.prompt
       : m.text;
-
-  // A report ends in a markdown link to its child, which this plain row would show raw: just its title.
-  const text = m.report
-    ? sent.replace(/\[([^\]\n]+)\]\([^)\s]+\)/g, '$1')
-    : sent;
 
   const [open, setOpen] = useState(false);
   const {ref, clipped} = useClipped(text);
@@ -439,19 +390,14 @@ function QueueRow({
         {from && (
           <span className="text-muted-ink">
             From{' '}
-            {from.threadId ? (
-              <button
-                type="button"
-                title="Open the thread at the card where it sent this"
-                onClick={e => revealIn(from.threadId, sent, e.currentTarget)}
-                className="cursor-pointer text-ink underline-offset-2 hover:underline"
-              >
-                {from.title}
-              </button>
-            ) : (
-              // Several threads' reports as one: there's no one thread to open.
-              <span className="text-ink">{from.title}</span>
-            )}
+            <button
+              type="button"
+              title="Open the thread at the card where it sent this"
+              onClick={e => revealIn(from.threadId, text, e.currentTarget)}
+              className="cursor-pointer text-ink underline-offset-2 hover:underline"
+            >
+              {from.title}
+            </button>
             {' · '}
           </span>
         )}

@@ -26,8 +26,7 @@ function evidence(events: readonly CoreEvent[], secrets: string[]) {
   if (
     start?.type !== 'turn.started' ||
     (start.intent &&
-      // A thread's message is a request like the user's: the brief of the thread that started this one.
-      !['resume', 'commit', 'resolve', 'thread'].includes(start.intent.kind))
+      !['resume', 'commit', 'resolve'].includes(start.intent.kind))
   )
     return;
 
@@ -108,19 +107,6 @@ export function createThreadOutcomes(
 ): (id: string, live?: readonly CoreEvent[]) => void {
   const pending = new Set<string>();
 
-  /** A thread started in its parent's own place is part of the parent's work; one given another place stands alone. */
-  function subThread(t: ThreadMeta) {
-    const parent = t.startedBy ? ctx.store.thread(t.startedBy) : undefined;
-
-    return Boolean(
-      t.startedBy &&
-      (!parent ||
-        (parent.projectId === t.projectId &&
-          parent.worktreeId === t.worktreeId &&
-          parent.placement === t.placement)),
-    );
-  }
-
   function eligible(t: ThreadMeta) {
     return (
       projectsEnabled(ctx) &&
@@ -129,7 +115,7 @@ export function createThreadOutcomes(
       !t.reviewOf &&
       !t.automationId &&
       !t.archivedAt &&
-      !subThread(t) &&
+      !t.startedBy &&
       !t.unattended &&
       !t.imported &&
       !ctx.cloudHidden(t) &&

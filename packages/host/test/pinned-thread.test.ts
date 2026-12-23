@@ -189,7 +189,7 @@ test('only a message the user typed in the app makes a typed turn', () => {
   assert.equal(typedTurn(ctx, 'bot'), undefined);
 
   for (const extra of [
-    // A child's report, another thread's message, a schedule.
+    // Another thread's queued message, a schedule.
     {intent: {kind: 'thread', threadId: 'child', title: 'Child'}},
     {intent: {kind: 'routine'}},
     // Typed, but in an outside channel.

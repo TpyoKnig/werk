@@ -34,8 +34,8 @@ const LIST_LIMIT = 30;
 
 /**
  * Lets the agent in one thread start others: a thread in a place the user picks on the card (this thread's own by
- * default), on this thread's model, whose first turn starts without opening it. Each remembers which thread started
- * it, wherever it runs, and its outcome is reported back there (child-reports.ts; a bot's on its own path). The agent
+ * default), on this thread's model, whose first turn starts without opening it. Threads started in the same place
+ * (or by a bot) remember which one started them; threads started in another worktree or place run detached. The agent
  * may also ask for a new worktree for it, on this computer, which is made only once the user approves, right before
  * the thread starts there.
  */
@@ -496,6 +496,13 @@ export function threadStarterHost(
       };
 
       const childWorktreeId = made?.id ?? p.worktreeId ?? null;
+      const samePlace =
+        p.projectId === parent.projectId &&
+        childWorktreeId === (parent.worktreeId ?? null) &&
+        place.placement === (parent.placement ?? 'local');
+
+      const linked = Boolean(bot) || samePlace;
+
       // The project a child with a new worktree or none joins: the one the card named. Read now, after Git, so one
       // deleted meanwhile leaves the child in No project. One in an existing worktree stays in that worktree's project.
       const workspace = store.project(p.projectId);
@@ -542,8 +549,7 @@ export function threadStarterHost(
             }),
             id: p.threadId,
             source: isBotWork(ctx, parentId) ? 'bot' : 'agent',
-            // Wherever it runs: its outcome is reported back to this thread.
-            startedBy: parentId,
+            ...(linked && {startedBy: parentId}),
             ...(joins && !made && {workspaceGroupId: joins.id}),
             ...(isBotWork(ctx, parentId) && {fromBot: true}),
             // A bot's thread for its own use stays out of the user's lists; one they asked for shows like theirs.
@@ -558,19 +564,16 @@ export function threadStarterHost(
 
         threadId = thread.id;
         const message = {
-          text: bot
-            ? p.prompt
-            : p.prompt +
-              `\n\nThe thread "${parent.title.replace(/["\n]/g, ' ')}" (id ${parentId}) started this one. What you write last when you finish is reported to it by itself: don't message it to say you are done or to acknowledge a message.`,
+          text: p.prompt,
           attachments: [],
-          // So its answer goes back to whoever asked, and the thread shows who that was.
-          intent: bot
-            ? {kind: 'task' as const, fromId: bot.id, fromName: bot.name}
-            : {
-                kind: 'thread' as const,
-                threadId: parentId,
-                title: parent.title.slice(0, 200),
-              },
+          // So its answer goes back to the bot, and the thread shows who asked.
+          ...(bot && {
+            intent: {
+              kind: 'task' as const,
+              fromId: bot.id,
+              fromName: bot.name,
+            },
+          }),
         };
 
         // A git change waiting to run in its place goes first; the message waits for it.
@@ -611,7 +614,9 @@ export function threadStarterHost(
       if (bot)
         return `Started the thread "${p.title}" (id ${threadId}) in ${where}, on ${on}. Its answer arrives as a new message in this conversation, starting "[Message from ${p.title}]", when it's done; end your turn now.`;
 
-      return `Started the thread "${p.title}" (id ${threadId}) in ${where}, on ${on}. It works on its own. When it finishes, its outcome arrives here as a new message, together with those of the other threads you started that are still working: end your turn and wait for it rather than checking on it.`;
+      return linked
+        ? `Started the thread "${p.title}" (id ${threadId}) in ${where}, on ${on}. It works on its own and doesn't report back; check on it with action check.`
+        : `Started the thread "${p.title}" (id ${threadId}) in ${where}, on ${on}. It runs detached on its own and doesn't report back.`;
     },
 
     list(project?: string) {
@@ -779,15 +784,9 @@ export function threadStarterHost(
           ? `Queued it for "${t.title}" (id ${threadId}, message_id ${queuedId}).${why} You can update or remove it with werk_threads (queue_update / queue_remove) before it sends. Its answer arrives as a new message in this conversation, starting "[Message from ${t.title}]", when it's done; end your turn now.`
           : `Sent it to "${t.title}" (id ${threadId}). Its answer arrives as a new message in this conversation, starting "[Message from ${t.title}]", when it's done; end your turn now.`;
 
-      // A thread this one started reports the turn back; any other doesn't.
-      const after =
-        t.startedBy === parentId
-          ? 'It sees the message came from this thread, and its outcome arrives here as a new message when it finishes.'
-          : "It sees the message came from this thread, but works on its own and doesn't report back.";
-
       return queuedId
-        ? `Queued it for "${t.title}" (id ${threadId}): that thread is busy, so it reads the message once its current turn ends, unless the user sends it in sooner. ${after}`
-        : `Sent it to "${t.title}" (id ${threadId}). ${after}`;
+        ? `Queued it for "${t.title}" (id ${threadId}): that thread is busy, so it reads the message once its current turn ends, unless the user sends it in sooner. It will see the message came from this thread, but works on its own and doesn't report back.`
+        : `Sent it to "${t.title}" (id ${threadId}). It sees the message came from this thread, but works on its own and doesn't report back.`;
     },
 
     queueList(threadId?: string) {

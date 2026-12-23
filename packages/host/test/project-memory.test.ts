@@ -229,7 +229,7 @@ test("an addition to the named project's memory is saved at once in a turn the u
   assert.equal(second?.origin, 'agent');
   assert.deepEqual(second?.evidence, {kind: 'transcript', turn: 3});
 
-  // A turn another thread's report, a schedule or an outside message started: a card, and nothing saved.
+  // A turn another thread's queued message, a schedule or an outside message started: a card, and nothing saved.
   turn = undefined;
   const waits = await remember('Rollbacks need a second approver', 'user');
   assert.match(waits.output, /^Not saved yet/);
