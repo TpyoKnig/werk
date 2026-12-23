@@ -63,6 +63,8 @@ export type ServerPush =
 export type ServerCall =
   | 'placeFolders'
   | 'runningJobs'
+  | 'runningWork'
+  | 'keepForRestart'
   | 'projectCount'
   | 'dispose';
 

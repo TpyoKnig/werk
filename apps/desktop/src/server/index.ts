@@ -19,10 +19,12 @@ import {
   hostTelemetry,
   type HostSocket,
   type ImageCodec,
+  keepForRestart,
   type PageInspector,
   type Place,
   plainCipher,
   type PortClient,
+  runningWork,
   serveHostSocket,
   servePort,
 } from '@n8n-werk/host/desktop';
@@ -196,6 +198,7 @@ async function start(config: ServerStart): Promise<void> {
     },
     // Connect MCP servers ahead of the first message, once the window has had its first calls answered.
     startMcpAfterMs: 1_000,
+    resumeAfterRestart: true,
   });
 
   // Terminal tabs live in main with their shells; the host only ever tells it to close some.
@@ -283,6 +286,12 @@ async function answer(name: ServerCall, args: unknown[]): Promise<unknown> {
       return host.context.placeFolders(args[0] as Place);
     case 'runningJobs':
       return host.context.threads.runningJobs();
+    case 'runningWork':
+      return runningWork(host.context);
+    case 'keepForRestart':
+      keepForRestart(host.context);
+
+      return null;
     case 'projectCount':
       return host.context.projectCount();
     case 'dispose':

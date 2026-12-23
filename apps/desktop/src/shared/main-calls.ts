@@ -41,6 +41,8 @@ export const MAIN_CALLS = [
   'updateState',
   'updateCheck',
   'updateInstall',
+  'updateCancelRestart',
+  'updateRunningWork',
   'fullDiskAccessStatus',
   'openFullDiskAccessSettings',
   'cliInstallStatus',

@@ -318,6 +318,7 @@ import {BotPanelTabs, PanelAside, RightPanel} from './right-panel';
 import {shareStructure} from './share-structure';
 import {type TabSlot, ThreadTabDeck} from './thread-tab-deck';
 import {Titlebar} from './titlebar';
+import {UpdateRestartDialog} from './update-restart-dialog';
 import {useAppShortcuts} from './use-app-shortcuts';
 import {useAppState} from './use-app-state';
 import {useCheckoutGit} from './use-checkout-git';
@@ -6843,6 +6844,7 @@ export function App() {
               settings={settings}
             />
             <UnexpectedSignOutDialog />
+            <UpdateRestartDialog />
           </MentionDirectoryContext.Provider>
         </OpenMcpSettingsContext.Provider>
       </BotPeersContext.Provider>

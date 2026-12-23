@@ -87,6 +87,8 @@ const ALLOWED: Record<string, string> = {
   'boot.ts':
     'host: reads local telemetry-disabled marker and settings.json before storage opens',
   'data-lock.ts': 'host: one app per data folder',
+  'threads/restart-resume.ts':
+    "host: which turns this computer's restart cut off, read once at the next launch",
   'host-socket.ts': "host: the data folder's socket a local loop attaches to",
   'env.ts': 'host: data directory setup',
   'runtime.ts': 'host: local runtime environment and data folder',

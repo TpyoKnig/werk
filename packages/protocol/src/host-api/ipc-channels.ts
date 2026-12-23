@@ -279,6 +279,8 @@ export const invokeChannels = {
   updateState: 'update:state',
   updateCheck: 'update:check',
   updateInstall: 'update:install',
+  updateCancelRestart: 'update:cancel-restart',
+  updateRunningWork: 'update:running-work',
   fullDiskAccessStatus: 'system:full-disk-access-status',
   openFullDiskAccessSettings: 'system:open-full-disk-access-settings',
   cliInstallStatus: 'system:cli-install-status',

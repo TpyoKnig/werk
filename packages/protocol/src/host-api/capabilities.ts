@@ -56,6 +56,8 @@ const LOCAL_ONLY_INVOKES = [
   'updateState',
   'updateCheck',
   'updateInstall',
+  'updateCancelRestart',
+  'updateRunningWork',
   'fullDiskAccessStatus',
   'openFullDiskAccessSettings',
   'cliInstallStatus',

@@ -259,6 +259,7 @@ const updater = new Updater(
     quitReady = true;
 
     try {
+      await runtime.keepForRestart().catch(() => {});
       await shutdown();
     } finally {
       // Release host.lock as soon as the host is stopped so the newly installed app can take the data folder
@@ -266,6 +267,7 @@ const updater = new Updater(
       dataLock?.release();
     }
   },
+  () => runtime.runningWork(),
 );
 
 // Optional cloud account manager; inert when signed out (the default for all existing users).

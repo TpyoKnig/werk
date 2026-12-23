@@ -14,7 +14,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {after, beforeEach, mock, test, type TestContext} from 'node:test';
 
-import type {UpdateState} from '@n8n-werk/protocol/host-api/ipc';
+import type {RunningWork, UpdateState} from '@n8n-werk/protocol/host-api/ipc';
 
 class FakeAutoUpdater extends EventEmitter {
   autoDownload = true;
@@ -79,6 +79,9 @@ mock.module('electron-updater', {
 // Loaded after the mocks, so Updater gets the faked electron and electron-updater modules.
 const load = () => import('../src/main/updater.ts');
 
+const NO_WORK: RunningWork = {agents: [], commands: 0, queued: 0};
+const noWork = async () => NO_WORK;
+
 beforeEach(() => {
   inApplicationsFolder = true;
   process.env.LOOP_UPDATE_FEED = 'http://127.0.0.1:0';
@@ -116,6 +119,7 @@ test('Settings reads only stable native release notes and omits the build receip
   const updater = new Updater(
     () => {},
     async () => {},
+    noWork,
   );
 
   updater.start();
@@ -136,6 +140,7 @@ test('checks again while ready and replaces a staged update when a newer release
   const updater = new Updater(
     s => states.push(s),
     async () => {},
+    noWork,
   );
 
   updater.start();
@@ -202,6 +207,7 @@ test('keeps the previously staged update installable if a newer download fails',
   const updater = new Updater(
     () => {},
     async () => {},
+    noWork,
   );
 
   updater.start();
@@ -246,6 +252,7 @@ test('installs the staged update even if beforeInstall rejects', async () => {
     async () => {
       throw new Error('dispose failed');
     },
+    noWork,
   );
 
   updater.start();
@@ -276,6 +283,7 @@ test('exits promptly if nativeAutoUpdater errors after updateInstall hides windo
   const updater = new Updater(
     () => {},
     async () => {},
+    noWork,
   );
 
   updater.start();
@@ -312,6 +320,7 @@ test('disables updates when launched outside Applications on macOS without a cus
   const updater = new Updater(
     () => {},
     async () => {},
+    noWork,
   );
 
   updater.start();
@@ -331,6 +340,7 @@ test('allows updates outside Applications when LOOP_UPDATE_FEED is set for E2E t
   const updater = new Updater(
     () => {},
     async () => {},
+    noWork,
   );
 
   updater.start();
@@ -361,7 +371,7 @@ async function appImageFixture(t: TestContext) {
   await writeFile(image, 'original', {mode: 0o755});
   await writeFile(downloadedFile, 'update');
   const shutdown = mock.fn(async () => {});
-  const handlers = new Updater(() => {}, shutdown).handlers();
+  const handlers = new Updater(() => {}, shutdown, noWork).handlers();
   await handlers.updateCheck();
   fakeUpdater.emit('update-downloaded', {
     version: '0.1.40',
@@ -447,4 +457,100 @@ for (const failure of [
 after(() => {
   if (originalFeed === undefined) delete process.env.LOOP_UPDATE_FEED;
   else process.env.LOOP_UPDATE_FEED = originalFeed;
+});
+
+/** An updater with 0.1.50 downloaded, whose host reports `work()`. */
+async function readyUpdater(work: () => RunningWork | null) {
+  const {Updater} = await load();
+  const states: UpdateState[] = [];
+  const updater = new Updater(
+    s => states.push(s),
+    async () => {},
+    async () => work(),
+  );
+
+  fakeUpdater.onCheck = () => {
+    fakeUpdater.emit('update-available', {version: '0.1.50'});
+  };
+
+  fakeUpdater.onDownload = () => {
+    fakeUpdater.emit('update-downloaded', {version: '0.1.50'});
+  };
+
+  const handlers = updater.handlers();
+  await handlers.updateCheck();
+
+  return {handlers, states};
+}
+
+/** Lets the updater's awaits run between ticks of the mocked clock. */
+async function pass(t: TestContext, ms: number): Promise<void> {
+  for (let left = ms; left > 0; left -= 1000) {
+    t.mock.timers.tick(Math.min(1000, left));
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+  }
+}
+
+const busy: RunningWork = {
+  agents: [{threadId: 't1', title: 'Fix login', waiting: false}],
+  commands: 1,
+  queued: 0,
+};
+
+test('a restart that waits goes ahead once agents have been done for a while', async t => {
+  t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: 1_000_000});
+  let work: RunningWork = busy;
+  const {handlers} = await readyUpdater(() => work);
+  await handlers.updateInstall('idle');
+  await pass(t, 60_000);
+  assert.equal(fakeUpdater.quitCalls, 0);
+  assert.deepEqual((await handlers.updateState()).restart, {work: busy});
+
+  // A dev server left running doesn't hold it, but a turn that starts in the last seconds does.
+  work = {...NO_WORK, commands: 1};
+  await pass(t, 4000);
+  assert.ok((await handlers.updateState()).restart?.at);
+  work = busy;
+  await pass(t, 20_000);
+  assert.equal(fakeUpdater.quitCalls, 0);
+  assert.equal((await handlers.updateState()).restart?.at, undefined);
+
+  work = NO_WORK;
+  await pass(t, 14_000);
+  assert.equal(fakeUpdater.quitCalls, 1);
+  const state = await handlers.updateState();
+  assert.equal(state.status, 'installing');
+  assert.equal(state.restart, undefined);
+});
+
+test('a waiting restart can be called off, and holds while the host or a queued message says so', async t => {
+  t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: 1_000_000});
+  let work: RunningWork | null = null;
+  const {handlers} = await readyUpdater(() => work);
+  await handlers.updateInstall('idle');
+  await pass(t, 30_000);
+  work = {...NO_WORK, queued: 1};
+  await pass(t, 30_000);
+  assert.equal(fakeUpdater.quitCalls, 0);
+
+  work = NO_WORK;
+  await pass(t, 4000);
+  await handlers.updateCancelRestart();
+  await pass(t, 60_000);
+  assert.equal(fakeUpdater.quitCalls, 0);
+  const state = await handlers.updateState();
+  assert.equal(state.status, 'ready');
+  assert.equal(state.restart, undefined);
+});
+
+test('a waiting restart can be hurried', async t => {
+  t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: 1_000_000});
+  const {handlers} = await readyUpdater(() => busy);
+  await handlers.updateInstall('idle');
+  await pass(t, 4000);
+  const installed = handlers.updateInstall('now');
+  await pass(t, 1000);
+  await installed;
+  await pass(t, 5000);
+  assert.equal(fakeUpdater.quitCalls, 1);
 });

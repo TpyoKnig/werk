@@ -2,6 +2,7 @@ import type {ReleaseInfo, UpdateState} from '@n8n-werk/protocol/host-api/ipc';
 import {ChevronRightIcon} from 'lucide-react';
 import {useEffect, useState} from 'react';
 
+import {restartToUpdate} from '@/app/update-restart';
 import {Markdown} from '@/components/markdown';
 import {
   SettingsCard,
@@ -12,6 +13,7 @@ import {
 import {Badge} from '@/components/ui/badge';
 import {Button} from '@/components/ui/button';
 import {local as localApi} from '@/lib/host';
+import {restartProgress} from '@/lib/restart-copy';
 import {cn} from '@/lib/utils';
 
 /** The app's update state, kept current by main's pushes; null where the host can't update (the web client). */
@@ -30,6 +32,12 @@ function useUpdateState(): UpdateState | null {
 }
 
 function describe(s: UpdateState): string {
+  if (s.restart && s.status === 'ready') {
+    const {title, detail} = restartProgress(s.restart);
+
+    return `Version ${s.next} is ready. ${title}.${detail ? ` ${detail}` : ''}`;
+  }
+
   switch (s.status) {
     case 'disabled':
       return s.disabledReason === 'not-in-applications'
@@ -169,18 +177,34 @@ export function UpdatesTab({blurb}: {blurb: string}) {
               state ? describe(state) : 'Only the desktop app updates itself.'
             }
           >
-            <Button
-              variant="outline"
-              disabled={checkDisabled}
-              onClick={checkForUpdates}
-            >
-              {checking || state?.status === 'checking'
-                ? 'Checking…'
-                : 'Check for updates'}
-            </Button>
+            {!state?.restart && (
+              <Button
+                variant="outline"
+                disabled={checkDisabled}
+                onClick={checkForUpdates}
+              >
+                {checking || state?.status === 'checking'
+                  ? 'Checking…'
+                  : 'Check for updates'}
+              </Button>
+            )}
+            {state?.restart && (
+              <Button
+                variant="outline"
+                onClick={() => void local?.updateCancelRestart()}
+              >
+                Cancel restart
+              </Button>
+            )}
             {state?.status === 'ready' && (
-              <Button onClick={() => void local?.updateInstall()}>
-                Restart to update
+              <Button
+                onClick={() =>
+                  void (state.restart
+                    ? local?.updateInstall('now')
+                    : restartToUpdate())
+                }
+              >
+                {state.restart ? 'Restart now' : 'Restart to update'}
               </Button>
             )}
           </SettingsRow>
