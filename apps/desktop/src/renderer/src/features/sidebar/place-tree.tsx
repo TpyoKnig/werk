@@ -470,9 +470,6 @@ export function PlaceTree({
     />
   );
 
-  // Pinned ones are listed at the project's top instead.
-  const listedMain = mainThreads.filter(t => !t.pinned).length;
-
   // A named project's threads without a worktree: a group of their own, above its worktrees.
   const threadsGroup = (
     <PlaceGroup
@@ -496,11 +493,13 @@ export function PlaceTree({
           base={null}
           merged={false}
           trailing={
-            fold.folded && (
+            // Folded, it counts the threads out of sight: its pinned ones stay listed under it.
+            fold.folded &&
+            fold.offscreen.length > 0 && (
               <SidebarMeta
-                title={`${listedMain} ${listedMain === 1 ? 'thread' : 'threads'}`}
+                title={`${fold.offscreen.length} more ${fold.offscreen.length === 1 ? 'thread' : 'threads'}`}
               >
-                {listedMain}
+                {fold.offscreen.length}
               </SidebarMeta>
             )
           }
@@ -1144,7 +1143,7 @@ export function PlaceTree({
   return (
     <>
       {/* Threads assigned before git was initialized stay in their folder. Only Default owns the checkout. */}
-      {((isDefault ? mainThreads.length : listedMain) > 0 ||
+      {(mainThreads.length > 0 ||
         mainDrafting ||
         (!inStatus && (isDefault || hasMainDraft))) &&
         (isDefault ? localGroup : threadsGroup)}

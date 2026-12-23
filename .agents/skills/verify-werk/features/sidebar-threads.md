@@ -59,9 +59,11 @@ It offers two paths:
 - `menuitem "New worktree…"`: opens the New worktree dialog (see `worktrees.md`); the worktree it makes is added to
   `git worktree list` and lands in that project.
 
-Pinned threads: right-click a thread row, `menuitem "Pin thread"` (or `"Unpin thread"`). The row moves to the top of its
-project, led by a pin, and is listed only there; `getWorkspace` shows `pinned: true`. A project made with the inline
-`button "New project"` row (type the name, Enter) starts with one pinned, empty "New thread", which opens.
+Pinned threads: right-click a thread row, `menuitem "Pin thread"` (or `"Unpin thread"`). The row becomes the first of its own
+list (its project's Threads group, its worktree, or the plain list), with a pin before its age (`img "Pinned"`);
+`getWorkspace` shows `pinned: true`. A folded place keeps its pinned threads and the open thread listed under its row and
+counts the rest, so open another thread before checking a fold. A project made with the inline `button "New project"`
+row (type the name, Enter) starts with one pinned, empty "New thread" under Threads, which opens.
 
 Projects are made with `call saveWorkspaceGroup '[<projectId>, {…}, "create"]'`; a worktree joins one with
 `call moveWorktreesToGroup`.

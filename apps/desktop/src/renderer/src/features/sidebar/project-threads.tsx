@@ -721,8 +721,6 @@ export function ProjectThreads({
               project={project}
               sections={sections}
               folders={folders}
-              activeThreadId={activeThreadId}
-              onOpenThread={onOpenThread}
               onNewThread={onNewThread}
               worktrees
               canWorktree={canWorktree}

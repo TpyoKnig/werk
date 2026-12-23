@@ -43,7 +43,6 @@ import {showNotice} from '@/lib/notify';
 import {cn} from '@/lib/utils';
 
 import {requestNewWorktree} from './new-worktree-request';
-import {PinnedThreads} from './pinned-threads';
 import {ProjectDropTarget} from './project-drag';
 import {ProjectDropZone} from './project-drop-zone';
 import type {groupPlaces} from './project-places';
@@ -66,8 +65,6 @@ export function ProjectFolders({
   project,
   sections,
   folders,
-  activeThreadId,
-  onOpenThread,
   worktrees = false,
   canWorktree = false,
   onNewThread,
@@ -76,9 +73,6 @@ export function ProjectFolders({
   project: Project;
   sections: FolderSection[];
   folders: FolderState;
-  /** The open thread, lit among a project's pinned ones. */
-  activeThreadId: string | null;
-  onOpenThread?: () => void;
   /** A Git workspace: its projects hold worktrees, so + offers one beside a thread. */
   worktrees?: boolean;
   canWorktree?: boolean;
@@ -105,8 +99,6 @@ export function ProjectFolders({
             key={id}
             project={project}
             section={section}
-            activeThreadId={activeThreadId}
-            onOpenThread={onOpenThread}
             open={open}
             onNewProject={folders.newProject}
             onToggle={() => folders.setFolded(key, open)}
@@ -128,8 +120,6 @@ function ProjectFolder({
   onNewThread,
   project,
   section,
-  activeThreadId,
-  onOpenThread,
   open,
   onToggle,
   onReveal,
@@ -141,8 +131,6 @@ function ProjectFolder({
   onNewThread?: (group: WorkspaceGroup) => void;
   section: FolderSection;
   onNewProject: () => void;
-  activeThreadId: string | null;
-  onOpenThread?: () => void;
   open: boolean;
   onToggle: () => void;
   onReveal: () => void;
@@ -161,15 +149,6 @@ function ProjectFolder({
   };
 
   const {group, visibleThreads} = section;
-
-  const pinned = open && (
-    <PinnedThreads
-      project={project}
-      threads={visibleThreads}
-      activeThreadId={activeThreadId}
-      onOpenThread={onOpenThread}
-    />
-  );
 
   const details = () => {
     onReveal();
@@ -383,8 +362,6 @@ function ProjectFolder({
         </ContextMenu>
       )}
       <div hidden={!open} className="project-tree">
-        {/* In a Git project they line up with its worktrees' icons; elsewhere with the thread list. */}
-        {worktrees ? <div>{pinned}</div> : pinned}
         {children}
       </div>
       {deleting && (

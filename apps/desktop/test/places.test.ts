@@ -16,7 +16,6 @@ import {
   groupThreadWorktree,
   isPlainProject,
   showMainPlaceHeader,
-  splitPinned,
 } from '../src/renderer/src/features/sidebar/project-places.ts';
 import {
   usesLocalCheckout,
@@ -87,29 +86,6 @@ test('a cloud thread has no checkout on this computer', () => {
   assert.equal(usesLocalCheckout(t('main', 1)), true);
   assert.equal(usesLocalCheckout(t('cloud', 3, {placement: 'cloud'})), false);
   assert.equal(usesLocalCheckout(undefined), false);
-});
-
-test('pinned threads are listed apart from the rest, newest first', () => {
-  const threads = [
-    t('old-pin', 1, {pinned: true}),
-    t('loose', 5),
-    t('new-pin', 9, {pinned: true, worktreeId: 'w'}),
-    t('in-worktree', 3, {worktreeId: 'w'}),
-  ];
-
-  const {pinned, rest} = splitPinned(threads);
-  assert.deepEqual(
-    pinned.map(x => x.id),
-    ['new-pin', 'old-pin'],
-  );
-
-  // The rest keep their order, and no thread is in both.
-  assert.deepEqual(
-    rest.map(x => x.id),
-    ['loose', 'in-worktree'],
-  );
-
-  assert.deepEqual(splitPinned([]), {pinned: [], rest: []});
 });
 
 test('the latest thread is the newest one the sidebar lists there', () => {

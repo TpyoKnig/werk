@@ -225,6 +225,16 @@ export const ThreadListRow = memo(function ThreadListRow({
         className="max-w-[45%] shrink"
       />
       {trailing}
+      {thread.pinned && (
+        <span
+          title="Pinned"
+          role="img"
+          aria-label="Pinned"
+          className="flex shrink-0 items-center text-muted-soft"
+        >
+          <PinIcon size={11} />
+        </span>
+      )}
       <SidebarRowActions inline>
         <SidebarAction
           onClick={() => void archiveThreads([thread.id])}

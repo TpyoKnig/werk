@@ -6,6 +6,7 @@ import type {ThreadSummary} from '@n8n-werk/protocol/host-api/types';
 import {
   groupContains,
   groupPlaceThreads,
+  pinnedThenRecent,
 } from '../src/renderer/src/features/sidebar/thread-groups';
 
 const thread = (
@@ -23,6 +24,34 @@ const thread = (
   interrupted: false,
   failed: false,
   ...overrides,
+});
+
+describe('pinned threads', () => {
+  it('lead their place, each part newest first, with their sub-threads', () => {
+    const old = thread({id: 'old-pin', updatedAt: 1, pinned: true});
+    const recent = thread({id: 'new-pin', updatedAt: 9, pinned: true});
+    const loose = thread({id: 'loose', updatedAt: 50});
+    const child = thread({id: 'child', updatedAt: 99, startedBy: 'loose'});
+
+    assert.deepEqual(
+      [loose, old, child, recent].sort(pinnedThenRecent).map(t => t.id),
+      ['new-pin', 'old-pin', 'child', 'loose'],
+    );
+
+    // A sub-thread's activity moves its parent up among the unpinned, never above a pinned thread.
+    const groups = groupPlaceThreads([loose, old, child, recent]);
+    assert.deepEqual(
+      groups.map(g => g.root.id),
+      ['new-pin', 'old-pin', 'loose'],
+    );
+
+    // Pinned itself, a sub-thread still stays under its parent.
+    const pinnedChild = {...child, pinned: true};
+    assert.deepEqual(
+      groupPlaceThreads([loose, pinnedChild, old]).map(g => g.root.id),
+      ['old-pin', 'loose'],
+    );
+  });
 });
 
 describe('groupPlaceThreads', () => {
