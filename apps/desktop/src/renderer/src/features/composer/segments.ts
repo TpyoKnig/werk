@@ -87,10 +87,17 @@ function imageTokens(text: string, keys: readonly string[]): Segment[] {
   return out;
 }
 
-/** `segments` with `text` after anything already typed; the same list when it's there already. */
-export function appendText(segments: Segment[], text: string): Segment[] {
-  const typed = segmentsToText(segments);
-  if (typed.includes(text)) return segments;
+/** True when segments hold non-whitespace text or any chip. */
+export const hasDraftContent = (segments: readonly Segment[]): boolean =>
+  segments.some(s => (typeof s === 'string' ? s.trim() !== '' : true));
 
-  return typed.trim() ? [...segments, '\n\n', text] : [text];
+/**
+ * `segments` with `text` after anything already there; the same list when `text` already stands on its own, between
+ * blank lines or the ends of the draft.
+ */
+export function appendText(segments: Segment[], text: string): Segment[] {
+  const typed = segmentsToText(segments).trim();
+  if (`\n\n${typed}\n\n`.includes(`\n\n${text}\n\n`)) return segments;
+
+  return hasDraftContent(segments) ? [...segments, '\n\n', text] : [text];
 }

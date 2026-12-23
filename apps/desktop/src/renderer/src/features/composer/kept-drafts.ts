@@ -3,7 +3,9 @@ import {useSyncExternalStore} from 'react';
 import {markFreshlyOpened} from '@/lib/archive';
 import {viewState} from '@/lib/view-state';
 
-import {appendText, type Segment} from './segments';
+import {appendText, hasDraftContent, type Segment} from './segments';
+
+export {hasDraftContent};
 
 /** Where unsent text is kept between runs of the app, in the host's view state. */
 const KEY = 'drafts';
@@ -28,10 +30,6 @@ const isKept = (s: unknown): s is Segment =>
 
 /** A new thread's page, keyed per place, listed only while it has text or attachments. */
 const isNewThread = (key: string) => key.startsWith('new:');
-
-/** True when segments hold non-whitespace text or any chip. */
-export const hasDraftContent = (segments: readonly Segment[]): boolean =>
-  segments.some(s => (typeof s === 'string' ? s.trim() !== '' : true));
 
 function read(): Map<string, Segment[]> {
   const parsed = viewState.get(KEY);
