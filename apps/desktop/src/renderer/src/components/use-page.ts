@@ -5,6 +5,7 @@ export function usePage<T>(items: readonly T[], size: number) {
   const [page, setPage] = useState(0);
   const count = Math.max(1, Math.ceil(items.length / size));
   const current = Math.min(page, count - 1);
+  if (page !== current) setPage(current);
   const start = current * size;
   const visible = items.slice(start, start + size);
 

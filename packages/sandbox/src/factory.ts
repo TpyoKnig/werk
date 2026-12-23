@@ -12,6 +12,7 @@ export interface SandboxRequest {
   allowNetwork: LocalSandboxOptions['allowNetwork'];
   isolation?: IsolationMode;
   readOnly?: readonly string[];
+  readOnlyMounts?: boolean;
   toolOutputFiles?: Set<string>;
 }
 
@@ -24,7 +25,14 @@ export type SandboxFactory = (req: SandboxRequest) => Sandbox;
 export function localSandboxes(
   defaultIsolation: IsolationMode = 'auto',
 ): SandboxFactory {
-  return ({mounts, allowNetwork, isolation, readOnly, toolOutputFiles}) =>
+  return ({
+    mounts,
+    allowNetwork,
+    isolation,
+    readOnly,
+    readOnlyMounts,
+    toolOutputFiles,
+  }) =>
     new LocalSandbox({
       mounts: mounts.map(m => ({name: m.name, path: m.path})),
       allowNetwork,
@@ -35,6 +43,7 @@ export function localSandboxes(
             ? defaultIsolation
             : isolation,
       readOnly,
+      readOnlyMounts,
       toolOutputFiles,
     });
 }

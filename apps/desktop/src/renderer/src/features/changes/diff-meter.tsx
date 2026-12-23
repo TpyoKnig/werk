@@ -92,9 +92,19 @@ export function LineStat({
   additions,
   deletions,
   className = 'text-[12px]',
-}: LineCount & {className?: string}): ReactNode {
+  'aria-hidden': ariaHidden,
+}: LineCount & {
+  className?: string;
+  'aria-hidden'?: boolean;
+}): ReactNode {
   return (
-    <span className={cn('shrink-0 font-mono tabular-nums', className)}>
+    <span
+      className={cn(
+        'shrink-0 font-mono whitespace-nowrap tabular-nums',
+        className,
+      )}
+      aria-hidden={ariaHidden}
+    >
       {additions > 0 && (
         <span className="text-diff-insert-ink">+{additions}</span>
       )}
@@ -115,6 +125,8 @@ export function DiffMeter({
   align = 'start',
   onClick,
   nativeTooltip = false,
+  showCounts = false,
+  countsClassName,
 }: {
   additions: number;
   deletions: number;
@@ -124,17 +136,34 @@ export function DiffMeter({
   onClick?: () => void;
   /** Use a native `title` attribute instead of a floating Tooltip, for virtualized rows. */
   nativeTooltip?: boolean;
+  /** Also print the exact "+N −M" counts next to the blocks. */
+  showCounts?: boolean;
+  /** Extra classes for the counts, e.g. to hide them below a container width. */
+  countsClassName?: string;
 }): ReactNode {
   if (additions === 0 && deletions === 0) return null;
 
   const label = formatLineStat(additions, deletions);
+  const counts = showCounts ? (
+    <LineStat
+      additions={additions}
+      deletions={deletions}
+      className={cn('text-[11px]', countsClassName)}
+      // The meter's own label already reads these out.
+      aria-hidden
+    />
+  ) : null;
 
   if (nativeTooltip) {
     return (
       <span
-        className="inline-flex shrink-0 items-center py-0.5"
+        className={cn(
+          'inline-flex shrink-0 items-center py-0.5',
+          showCounts && 'gap-1.5',
+        )}
         title={detail ? `${label} - ${detail}` : label}
       >
+        {counts}
         <DiffBar
           additions={additions}
           deletions={deletions}
@@ -153,14 +182,23 @@ export function DiffMeter({
             <button
               type="button"
               onClick={onClick}
-              className="inline-flex shrink-0 cursor-pointer items-center py-1"
+              className={cn(
+                'inline-flex shrink-0 cursor-pointer items-center py-1',
+                showCounts && 'gap-1.5',
+              )}
               aria-label={label}
             />
           ) : (
-            <span className="inline-flex shrink-0 items-center py-0.5" />
+            <span
+              className={cn(
+                'inline-flex shrink-0 items-center py-0.5',
+                showCounts && 'gap-1.5',
+              )}
+            />
           )
         }
       >
+        {counts}
         <DiffBar
           additions={additions}
           deletions={deletions}

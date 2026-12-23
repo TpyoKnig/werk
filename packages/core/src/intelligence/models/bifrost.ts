@@ -117,6 +117,20 @@ function findInProvider(
   return undefined;
 }
 
+function inferLab(parts: string[], leaf: string): string | undefined {
+  for (const seg of parts) {
+    const mapped = KNOWN_LAB_PREFIXES[seg.replace(/^~/, '').toLowerCase()];
+    if (mapped) return mapped;
+  }
+
+  const lower = leaf.toLowerCase();
+  if (lower.startsWith('claude')) return 'anthropic';
+  if (/^(?:gpt-|o[134](?:$|[-.])|codex)/.test(lower)) return 'openai';
+  if (lower.startsWith('gemini')) return 'google';
+
+  return undefined;
+}
+
 /**
  * Looks up a Bifrost model ID (e.g. `anthropic/claude-sonnet-4-5`, `openrouter/google/gemini-2.5-pro`)
  * in the models.dev catalog to enrich it with display name, context window, reasoning, pricing, inputs, and lab.
@@ -125,7 +139,26 @@ export function bifrostModelLookup(
   catalog: Catalog,
   modelId: string,
 ): {model?: CatalogModel; lab?: string} {
+  const found = lookupModel(catalog, modelId);
+  // Route variants models.dev doesn't list (e.g. `…/claude-opus-5.6:batch`) take the base model's metadata.
+  const variant = /^(.+):([\w-]+)$/.exec(modelId);
+  if (found.model || !variant) return found;
+  const base = lookupModel(catalog, variant[1]!);
+  if (!base.model) return found;
+  const model = {...base.model, name: `${base.model.name} (${variant[2]})`};
+  // A variant has its own prices and modes, which the base model's don't describe.
+  delete model.cost;
+  delete model.fastMode;
+
+  return {model, lab: base.lab};
+}
+
+function lookupModel(
+  catalog: Catalog,
+  modelId: string,
+): {model?: CatalogModel; lab?: string} {
   const parts = modelId.split('/').filter(Boolean);
+  const leaf = parts[parts.length - 1] ?? modelId;
 
   // 1. Direct provider/model match (e.g. `anthropic/claude-sonnet-4-5`, `openai/gpt-5.1-codex`)
   if (parts.length >= 2) {
@@ -135,7 +168,7 @@ export function bifrostModelLookup(
     if (direct)
       return {
         model: direct,
-        lab: direct.lab ?? KNOWN_LAB_PREFIXES[prefix!.toLowerCase()],
+        lab: direct.lab ?? inferLab(parts, leaf),
       };
 
     // 2. Three-segment IDs like `openrouter/google/gemini-2.5-pro` -> try `google` / `gemini-2.5-pro`
@@ -150,36 +183,54 @@ export function bifrostModelLookup(
       if (nested) {
         return {
           model: nested,
-          lab: nested.lab ?? KNOWN_LAB_PREFIXES[innerProvider!.toLowerCase()],
+          lab: nested.lab ?? inferLab(parts, leaf),
         };
       }
     }
   }
 
   // 3. Fallback search across pinned labs by trailing model segment
-  const leaf = parts[parts.length - 1] ?? modelId;
-
   for (const lab of ['anthropic', 'openai', 'google', 'openrouter']) {
-    const found = findInProvider(catalog, lab, leaf);
-    if (found) return {model: found, lab: found.lab ?? lab};
+    const match = findInProvider(catalog, lab, leaf);
+
+    if (match) {
+      // models.dev lists Vertex's fast mode under `google-vertex`, where Claude IDs end in `@default`.
+      const vertexFast =
+        !match.fastMode && parts[0]?.toLowerCase() === 'vertex'
+          ? (
+              findInProvider(catalog, 'google-vertex', leaf) ??
+              findInProvider(catalog, 'google-vertex', `${leaf}@default`)
+            )?.fastMode
+          : undefined;
+
+      const found = vertexFast ? {...match, fastMode: vertexFast} : match;
+
+      return {
+        model: found,
+        lab:
+          found.lab ??
+          inferLab(parts, leaf) ??
+          (lab === 'openrouter' ? undefined : lab),
+      };
+    }
   }
 
   // 4. Infer lab from prefix or model name even if not in catalog yet
-  for (const seg of parts) {
-    const mapped = KNOWN_LAB_PREFIXES[seg.toLowerCase()];
-    if (mapped) return {lab: mapped};
-  }
+  const inferred = inferLab(parts, leaf);
 
-  const lower = leaf.toLowerCase();
-  if (lower.startsWith('claude')) return {lab: 'anthropic'};
-  if (/^(?:gpt-|o[134](?:$|[-.])|codex)/.test(lower)) return {lab: 'openai'};
-  if (lower.startsWith('gemini')) return {lab: 'google'};
-
-  return {};
+  return inferred ? {lab: inferred} : {};
 }
 
 const NON_CHAT_MODEL =
   /(?:^|[/-])(?:embedding|text-embedding|whisper|tts|dall-e|moderation|omni-moderation|rerank|babbage|davinci|audio-preview|realtime|transcribe|image-gen|imagen)(?:$|[/-])/i;
+
+/**
+ * Whether a gateway model can run a thread: not an embedding, audio or image model, and not a `:batch` route,
+ * which answers asynchronously.
+ */
+export function isBifrostChatModel(modelId: string): boolean {
+  return !NON_CHAT_MODEL.test(modelId) && !/:batch$/i.test(modelId);
+}
 
 function friendlyBifrostName(modelId: string): string {
   const leaf = modelId.includes('/')
@@ -264,7 +315,7 @@ export async function discoverBifrostModels(
         ? (item as {id: string}).id.trim()
         : '';
 
-    if (!id || seen.has(id) || NON_CHAT_MODEL.test(id)) continue;
+    if (!id || seen.has(id) || !isBifrostChatModel(id)) continue;
     seen.add(id);
 
     const {model: match, lab} = bifrostModelLookup(catalog, id);

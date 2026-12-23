@@ -34,7 +34,9 @@ export function JobBar({
   const live = jobs.length > 0;
   useEffect(() => {
     if (!live) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
+    const timer = setInterval(() => {
+      if (!document.hidden) setNow(Date.now());
+    }, 1000);
 
     return () => clearInterval(timer);
   }, [live]);

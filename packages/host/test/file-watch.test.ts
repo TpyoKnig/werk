@@ -312,3 +312,27 @@ test('CheckoutWatch watches a folder outside git for its files alone', async () 
     rmSync(root, {recursive: true});
   }
 });
+
+test('CheckoutWatch skips missing folders without throwing ENOENT', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'checkoutwatch-missing-'));
+  let seen = 0;
+  const watch = new CheckoutWatch(() => seen++);
+
+  try {
+    await watch.start([{name: 'gone', abs: join(root, 'does-not-exist')}]);
+    await watch.start([
+      {name: 'gone', abs: join(root, 'does-not-exist')},
+      {name: 'present', abs: root},
+    ]);
+
+    assert.ok(
+      await seenAfter(
+        () => seen,
+        i => writeFileSync(join(root, 'a.txt'), String(i)),
+      ),
+    );
+  } finally {
+    watch.stop();
+    rmSync(root, {recursive: true});
+  }
+});

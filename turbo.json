@@ -1,14 +1,17 @@
 {
   "$schema": "https://turbo.build/schema.json",
   "tasks": {
+    "transit": {
+      "dependsOn": ["^transit"]
+    },
     "typecheck": {
-      "dependsOn": ["^typecheck"]
+      "dependsOn": ["transit"]
     },
     "test": {
-      "dependsOn": ["^typecheck"]
+      "dependsOn": ["transit"]
     },
     "build": {
-      "dependsOn": ["^typecheck"],
+      "dependsOn": ["transit"],
       "outputs": ["out/**", "dist/**"]
     },
     "dev": {

@@ -37,6 +37,9 @@ function fakeStore(entries: MemoryEntry[]): MemoryStore {
     async proposals() {
       return [];
     },
+    async proposal() {
+      return undefined;
+    },
     async approve() {
       return null;
     },

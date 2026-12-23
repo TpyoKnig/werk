@@ -1,16 +1,19 @@
-import type {
-  TelemetryErrorContext,
-  TelemetryEventMap,
-  TelemetryEventName,
-  TelemetrySuperProperties,
+import {
+  isUnlinkedEvent,
+  type TelemetryErrorContext,
+  type TelemetryEventMap,
+  type TelemetryEventName,
+  type TelemetrySuperProperties,
 } from './events.ts';
-import {scrubError, scrubProperties} from './scrub.ts';
+import {scrubError, scrubProperties, unlinkProperties} from './scrub.ts';
 import {
   NoopTelemetryAdapter,
   type TelemetryAdapter,
   type TelemetryCaptureOptions,
   type TelemetryClient,
 } from './types.ts';
+
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 export interface TelemetryClientOptions {
   adapter: TelemetryAdapter;
@@ -55,6 +58,15 @@ export function createTelemetryClient(
           ...superProperties,
           ...(properties as Record<string, unknown>),
         });
+
+        if (isUnlinkedEvent(event)) {
+          // Without an ID of its own it would go out under the install's or account's.
+          const flowId = captureOptions?.distinctId;
+          if (!flowId || !UUID.test(flowId)) return;
+          adapter.capture(event, unlinkProperties(merged), flowId);
+
+          return;
+        }
 
         adapter.capture(
           event,

@@ -20,12 +20,14 @@ export function ComposerControls({
   onSettings,
   onAddModel,
   openModelSignal,
+  hideNetwork,
 }: {
   settings: AppSettings;
   session: SessionInfo;
   onSettings: (settings: AppSettings) => void;
   onAddModel: () => void;
   openModelSignal?: number;
+  hideNetwork?: boolean;
 }) {
   // In a thread the choice is that thread's alone; before the first message there's no thread yet, so it sets the
   // defaults the next thread starts with.
@@ -81,8 +83,8 @@ export function ComposerControls({
               modelId: m.id,
               effort: currentEffort ?? null,
               contextLimit:
-                currentContext != null && currentContext < m.contextWindow
-                  ? currentContext
+                currentContext != null
+                  ? Math.min(currentContext, m.contextWindow)
                   : null,
               ...(m.supportsFast ? {fast: isFast(m)} : {}),
             },
@@ -173,7 +175,10 @@ export function ComposerControls({
     onSettings(next);
 
     if (favoriteOf(m.id)) {
-      await updateFavoriteDefaults(m.id, {contextLimit: savedLimit});
+      // A favorite keeps the full window as a number, or it would fall back to the model's lower default cap.
+      await updateFavoriteDefaults(m.id, {
+        contextLimit: Math.min(n, m.contextWindow),
+      });
     }
   };
 
@@ -368,22 +373,24 @@ export function ComposerControls({
           );
         }}
       />
-      <NetworkPicker
-        iconOnly
-        value={network}
-        onChange={async value => {
-          if (!value) return;
-          onSettings(
-            threadId
-              ? await host.settings({
-                  type: 'settings.setThreadAccess',
-                  threadId,
-                  network: value,
-                })
-              : await host.updateSettings({network: value}),
-          );
-        }}
-      />
+      {!hideNetwork && (
+        <NetworkPicker
+          iconOnly
+          value={network}
+          onChange={async value => {
+            if (!value) return;
+            onSettings(
+              threadId
+                ? await host.settings({
+                    type: 'settings.setThreadAccess',
+                    threadId,
+                    network: value,
+                  })
+                : await host.updateSettings({network: value}),
+            );
+          }}
+        />
+      )}
       <ModStatusPills slot="composer" className="ml-1" />
     </>
   );

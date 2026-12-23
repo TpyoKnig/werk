@@ -222,11 +222,11 @@ export function fileHandlers(
       return fs ? fs.findFile(path) : null;
     },
 
-    async readFile(path): Promise<FileArtifact> {
+    async readFile(path, mode): Promise<FileArtifact> {
       const fs = activeWorkspaceFS();
       if (!fs) throw new Error(`${path} isn't in this project.`);
 
-      return fs.readFile(path);
+      return fs.readFile(path, mode);
     },
 
     async saveFile(path, text, expected) {

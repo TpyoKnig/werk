@@ -4,10 +4,15 @@ import type {
   FeedbackCategory,
   FeedbackDiagnosticReport,
   FeedbackReceipt,
+  InterviewRequestInput,
 } from '@n8n-werk/protocol/host-api/feedback';
 
 export const DEFAULT_FEEDBACK_URL =
   'https://internal.users.n8n.cloud/webhook/werk/feedback';
+
+/** Apart from feedback, whose workflow files Linear issues and has a model read them. */
+export const DEFAULT_INTERVIEW_URL =
+  'https://internal.users.n8n.cloud/webhook/werk/user-interview';
 
 const MAX_RECEIPT_BYTES = 8192;
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -40,9 +45,16 @@ export interface FeedbackEnvelope {
   payloadHash: string;
 }
 
-export interface FeedbackDelivery {
+/** Only what's needed to contact someone: no app version, platform or install ID. */
+export interface InterviewEnvelope extends InterviewRequestInput {
+  schemaVersion: 1;
+}
+
+export interface FeedbackDelivery<
+  T extends {submissionId: string} = FeedbackEnvelope,
+> {
   configured: boolean;
-  submit(envelope: FeedbackEnvelope): Promise<FeedbackReceipt>;
+  submit(envelope: T): Promise<FeedbackReceipt>;
 }
 
 function hasControlOrSpace(value: string): boolean {
@@ -244,9 +256,9 @@ export interface FeedbackDeliveryOptions {
  * Posts bug reports and feature ideas to an n8n feedback webhook (matching Nod's intake pattern).
  * Accepts either a structured receipt (`{submissionId, status, issueUrl, message}`) or a plain 2xx response.
  */
-export function createN8nFeedback(
-  options: FeedbackDeliveryOptions,
-): FeedbackDelivery {
+export function createN8nFeedback<
+  T extends {submissionId: string} = FeedbackEnvelope,
+>(options: FeedbackDeliveryOptions): FeedbackDelivery<T> {
   const request = options.request ?? fetch;
   const endpoint =
     options.enabled !== false && options.url
@@ -270,7 +282,7 @@ export function createN8nFeedback(
     );
   }
 
-  async function submit(envelope: FeedbackEnvelope): Promise<FeedbackReceipt> {
+  async function submit(envelope: T): Promise<FeedbackReceipt> {
     const unknown: FeedbackReceipt = {
       submissionId: envelope.submissionId,
       status: 'unknown',
@@ -424,6 +436,22 @@ export function createFeedbackDelivery(
       feedbackUrl === DEFAULT_FEEDBACK_URL
         ? undefined
         : env.WERK_FEEDBACK_RECEIPT_URL_PREFIX,
+    request,
+  });
+}
+
+/**
+ * Creates delivery for user interview sign-ups; `WERK_INTERVIEW_URL` points it at another webhook. It has a token of its
+ * own, so a private feedback webhook's token is never sent to it.
+ */
+export function createInterviewDelivery(
+  env: Record<string, string | undefined> = process.env,
+  request?: typeof fetch,
+): FeedbackDelivery<InterviewEnvelope> {
+  return createN8nFeedback<InterviewEnvelope>({
+    enabled: env.WERK_FEEDBACK_ENABLED !== 'false',
+    url: env.WERK_INTERVIEW_URL ?? DEFAULT_INTERVIEW_URL,
+    token: env.WERK_INTERVIEW_TOKEN,
     request,
   });
 }

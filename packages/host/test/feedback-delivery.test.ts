@@ -2,12 +2,16 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {describe, it} from 'node:test';
 
+import {InterviewRequestInput} from '@n8n-werk/protocol/host-api/feedback';
+
 import type {AppContext} from '../src/app-context';
 import {
   buildFeedbackEnvelope,
   createFeedbackDelivery,
+  createInterviewDelivery,
   createN8nFeedback,
   DEFAULT_FEEDBACK_URL,
+  DEFAULT_INTERVIEW_URL,
   parseFeedbackUrl,
 } from '../src/feedback/feedback-delivery';
 import {feedbackHandlers} from '../src/handlers/feedback-handlers';
@@ -220,6 +224,83 @@ describe('createN8nFeedback', () => {
     assert.equal(delivery.configured, false);
     const receipt = await delivery.submit(makeEnvelope());
     assert.equal(receipt.status, 'rejected');
+  });
+});
+
+describe('user interview sign-ups', () => {
+  const details = {
+    submissionId: SAMPLE_ID,
+    name: 'Sam Doe',
+    email: 'sam@example.com',
+  };
+
+  it('posts only the name and email, to their own webhook', async t => {
+    const calls: {url: string; body: unknown}[] = [];
+
+    t.mock.method(
+      globalThis,
+      'fetch',
+      async (url: unknown, init: RequestInit) => {
+        calls.push({url: String(url), body: JSON.parse(String(init.body))});
+
+        return Response.json({submissionId: SAMPLE_ID, status: 'submitted'});
+      },
+    );
+
+    const ctx = {
+      env: {desktop: true, app: {version: '0.12.0'}},
+    } as unknown as AppContext;
+
+    const receipt = await feedbackHandlers(ctx, {}).requestInterview(details);
+    assert.equal(receipt.status, 'submitted');
+    assert.notEqual(DEFAULT_INTERVIEW_URL, DEFAULT_FEEDBACK_URL);
+    assert.deepEqual(calls, [
+      {url: DEFAULT_INTERVIEW_URL, body: {schemaVersion: 1, ...details}},
+    ]);
+  });
+
+  it('sends nothing when feedback is disabled', async () => {
+    const delivery = createInterviewDelivery(
+      {WERK_FEEDBACK_ENABLED: 'false'},
+      () => assert.fail('should not send'),
+    );
+
+    const receipt = await delivery.submit({schemaVersion: 1, ...details});
+    assert.equal(receipt.status, 'rejected');
+  });
+
+  it('sends its own token, never the feedback one', async () => {
+    const tokens: (string | null)[] = [];
+
+    const request = (async (_url: unknown, init: RequestInit) => {
+      tokens.push(new Headers(init.headers).get('x-werk-feedback-token'));
+
+      return Response.json({submissionId: SAMPLE_ID, status: 'submitted'});
+    }) as typeof fetch;
+
+    const feedbackOnly = {WERK_FEEDBACK_TOKEN: 'feedback-token'};
+    const both = {...feedbackOnly, WERK_INTERVIEW_TOKEN: 'interview-token'};
+
+    for (const env of [feedbackOnly, both])
+      await createInterviewDelivery(env, request).submit({
+        schemaVersion: 1,
+        ...details,
+      });
+
+    assert.deepEqual(tokens, [null, 'interview-token']);
+  });
+
+  it('trims details and rejects an invalid email', () => {
+    const parsed = InterviewRequestInput.parse({
+      ...details,
+      email: ' sam@example.com ',
+    });
+
+    assert.equal(parsed.email, 'sam@example.com');
+    assert.equal(
+      InterviewRequestInput.safeParse({...details, email: 'sam@'}).success,
+      false,
+    );
   });
 });
 

@@ -38,6 +38,8 @@ function ThreadCard({thread, act}: {thread: PrThread; act: ActFn}) {
   const first: PrComment | undefined = thread.comments[0];
   const replyCount = Math.max(0, thread.comments.length - 1);
   const path = thread.path;
+  const line = thread.line ?? undefined;
+  const suffix = line ? `:${line}` : '';
   const parts = path ? shortPath(path) : null;
   const linkUrl = first?.url;
 
@@ -49,16 +51,20 @@ function ThreadCard({thread, act}: {thread: PrThread; act: ActFn}) {
           {path && parts ? (
             openFile ? (
               <WithSplitMenu
-                onOpen={() => openFile(path)}
-                onSplit={canSplit ? edge => openFile(path, edge) : undefined}
+                onOpen={() => openFile(path, undefined, line)}
+                onSplit={
+                  canSplit ? edge => openFile(path, edge, line) : undefined
+                }
               >
                 <button
                   type="button"
-                  onClick={() => openFile(path)}
-                  title={path}
+                  onClick={() => openFile(path, undefined, line)}
+                  title={path + suffix}
                   className="flex max-w-full cursor-pointer items-baseline gap-1 truncate font-mono text-[11px] hover:underline"
                 >
-                  <span className="font-medium text-ink">{parts.file}</span>
+                  <span className="font-medium text-ink">
+                    {parts.file + suffix}
+                  </span>
                   {parts.dir && (
                     <span className="truncate text-muted-soft">
                       {parts.dir}
@@ -68,10 +74,12 @@ function ThreadCard({thread, act}: {thread: PrThread; act: ActFn}) {
               </WithSplitMenu>
             ) : (
               <span
-                title={path}
+                title={path + suffix}
                 className="flex max-w-full items-baseline gap-1 truncate font-mono text-[11px]"
               >
-                <span className="font-medium text-ink">{parts.file}</span>
+                <span className="font-medium text-ink">
+                  {parts.file + suffix}
+                </span>
                 {parts.dir && (
                   <span className="truncate text-muted-soft">{parts.dir}</span>
                 )}

@@ -52,6 +52,11 @@ test('the note names the project and the call to offer the move', async () => {
   assert.ok(note);
   assert.match(note.text, /user's rokura workspace/);
   assert.match(note.text, /werk_workspace/);
+  assert.match(
+    note.text,
+    /Full access no card is shown, so ask the user first/,
+  );
+
   assert.match(note.text, /don't offer again/);
 });
 
@@ -72,6 +77,7 @@ test('a worktree points at werk_worktree switch', async () => {
   });
 
   assert.match(note!.text, /werk_worktree.*"switch".*"fix-login"/);
+  assert.match(note!.text, /Ask the user first/);
 });
 
 test('told once in a thread, whichever place comes up next', async () => {

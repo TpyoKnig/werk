@@ -7,6 +7,8 @@ import type {
   PullRequestChoice,
 } from '@n8n-werk/protocol/host-api/types';
 
+import {git} from './git';
+
 /** `gh` asks GitHub, so a slow network mustn't hold the panel. */
 const GH_TIMEOUT_MS = 10_000;
 
@@ -21,15 +23,30 @@ const cache = new Map<string, {at: number; pr: Lookup}>();
 const orNull = (lookup: Lookup): Promise<BranchPr | null> =>
   lookup.then(pr => pr ?? null);
 
+/** The last answer GitHub gave per branch, kept through failed lookups so a dropped connection doesn't lose the PR. */
+const told = new Map<string, BranchPr | null>();
+
+const orLastTold = async (
+  key: string,
+  lookup: Lookup,
+): Promise<BranchPr | null> => {
+  const pr = await lookup;
+  if (pr === undefined) return told.get(key) ?? null;
+  told.set(key, pr);
+
+  return pr;
+};
+
 /**
  * The pull request opened from `branch` in the repository at `root`, the newest when there were several, as the GitHub
- * CLI finds it. Null when there is none, and whenever it can't be told: no `gh`, not signed in, not a GitHub remote.
+ * CLI finds it. Null when there is none. When it can't be told (offline, no `gh`, not signed in, not a GitHub remote),
+ * the last answer GitHub did give, else null.
  */
 export function branchPr(
   root: string,
   branch: string,
 ): Promise<BranchPr | null> {
-  return orNull(lookUpBranchPr(root, branch));
+  return orLastTold(localKey(root, branch), lookUpBranchPr(root, branch));
 }
 
 /**
@@ -75,7 +92,7 @@ export function cachedBranchPrFromGitHub(
 }
 
 const BASE_GH_FIELDS =
-  'number,title,body,url,state,isDraft,author,baseRefName,headRefOid,mergedAt,closedAt';
+  'number,title,body,url,state,isDraft,author,baseRefName,headRefOid,createdAt,mergedAt,closedAt';
 
 const FULL_GH_FIELDS = `${BASE_GH_FIELDS},reviewDecision,statusCheckRollup`;
 
@@ -129,7 +146,10 @@ export function branchPrFromGitHub(
   branch: string,
   token: string,
 ): Promise<BranchPr | null> {
-  return orNull(lookUpBranchPrFromGitHub(slug, branch, token));
+  return orLastTold(
+    gitHubKey(slug, branch),
+    lookUpBranchPrFromGitHub(slug, branch, token),
+  );
 }
 
 /** Like `branchPrFromGitHub`, but undefined when GitHub couldn't be asked, as `lookUpBranchPr` is. */
@@ -182,6 +202,7 @@ async function fetchGitHubPr(
       html_url?: unknown;
       state?: unknown;
       draft?: unknown;
+      created_at?: unknown;
       merged_at?: unknown;
       closed_at?: unknown;
       head?: {sha?: unknown};
@@ -226,6 +247,7 @@ async function fetchGitHubPr(
         state,
         ...(headSha && {headSha}),
         ...(closedAt != null && {closedAt}),
+        ...prCreatedAt(first.created_at),
         ...prBody(first.body),
       },
       failed: false,
@@ -430,6 +452,7 @@ export function parsePr(json: string): BranchPr | null {
       author?: {login?: unknown};
       baseRefName?: unknown;
       headRefOid?: unknown;
+      createdAt?: unknown;
       mergedAt?: unknown;
       closedAt?: unknown;
     };
@@ -481,11 +504,18 @@ export function parsePr(json: string): BranchPr | null {
       ...(baseRefName && {baseRefName}),
       ...(headSha && {headSha}),
       ...(closedAt != null && {closedAt}),
+      ...prCreatedAt(raw.createdAt),
       ...prBody(raw.body),
     };
   } catch {
     return null;
   }
+}
+
+function prCreatedAt(value: unknown): {createdAt?: number} {
+  const createdAt = parseTimestamp(value);
+
+  return createdAt === undefined ? {} : {createdAt};
 }
 
 /** The PR's description as a field to spread in; nothing when it has none, as GitHub gives empty or null then. */
@@ -734,8 +764,111 @@ export async function inspectPullRequest(
   }
 }
 
+const COMMIT_SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+
+const shortSha = (sha: string) => sha.slice(0, 7);
+
+const gitSays = (root: string, args: string[]) =>
+  git(root, args).then(
+    () => true,
+    () => false,
+  );
+
+const hasCommit = (root: string, sha: string) =>
+  gitSays(root, ['cat-file', '-e', `${sha}^{commit}`]);
+
+/** The remote that holds `slug` on GitHub, `origin` when none names it outright. */
+async function remoteFor(root: string, slug: string): Promise<string> {
+  const remotes = await git(root, ['remote', '-v']).catch(() => '');
+  const wanted = slug.toLowerCase();
+  const named = remotes
+    .split('\n')
+    .map(line => line.split(/\s+/))
+    .find(([, url = '']) => {
+      const path = url
+        .toLowerCase()
+        .replace(/\/$/, '')
+        .replace(/\.git$/, '');
+
+      return (
+        path.endsWith(`github.com/${wanted}`) ||
+        path.endsWith(`github.com:${wanted}`)
+      );
+    });
+
+  return named?.[0] ?? 'origin';
+}
+
 /**
- * Posts a GitHub pull request review (summary + inline comments) using `gh api`.
+ * Why a review written for `reviewed` can't go on a PR whose head is now `live`: the checkout has commits that weren't
+ * pushed, the PR has commits that weren't reviewed, or both. GitHub's head is fetched when this checkout doesn't have it.
+ */
+async function headsApart(
+  root: string,
+  slug: string,
+  prNumber: number,
+  reviewed: string,
+  live: string,
+): Promise<string> {
+  const was = shortSha(reviewed);
+  const now = shortSha(live);
+
+  if (!(await hasCommit(root, live))) {
+    const remote = await remoteFor(root, slug);
+    await git(root, [
+      'fetch',
+      '--no-tags',
+      '--no-write-fetch-head',
+      '--quiet',
+      remote,
+      `refs/pull/${prNumber}/head`,
+    ]).catch(() => '');
+  }
+
+  const comparable =
+    (await hasCommit(root, live)) && (await hasCommit(root, reviewed));
+
+  if (!comparable) {
+    return (
+      `The PR is at ${now}, not the reviewed ${was}, and the two couldn't be compared here. ` +
+      'Nothing was posted; make sure your checkout matches the PR, then post.'
+    );
+  }
+
+  const isAncestor = (a: string, b: string) =>
+    gitSays(root, ['merge-base', '--is-ancestor', a, b]);
+
+  if (await isAncestor(live, reviewed)) {
+    const count = await git(root, [
+      'rev-list',
+      '--count',
+      `${live}..${reviewed}`,
+    ])
+      .then(out => Number(out.trim()))
+      .catch(() => 0);
+
+    return count === 1
+      ? "Your checkout has 1 commit that isn't on the PR yet. Push it, then post."
+      : `Your checkout has ${count || 'some'} commits that aren't on the PR yet. Push them, then post.`;
+  }
+
+  if (await isAncestor(reviewed, live)) {
+    return (
+      `This PR moved since the review: reviewed ${was}, now ${now}. ` +
+      'Nothing was posted; update the checkout and review the new commits first.'
+    );
+  }
+
+  return (
+    `Your checkout and the PR have both changed: reviewed ${was}, the PR is at ${now}, and neither has the other's ` +
+    'commits. Nothing was posted; pull and push so they match before posting.'
+  );
+}
+
+/**
+ * Posts a GitHub pull request review (summary + inline comments) using `gh api`, against the commit it was written
+ * for: when the PR's head is anywhere else, nothing is posted, and the error says which side has commits the other
+ * lacks.
  */
 export async function postPullRequestReview(
   root: string,
@@ -757,12 +890,51 @@ export async function postPullRequestReview(
   }
 
   const slug = slugRes.stdout.trim();
+  // Asked now rather than taken from the lookup cache: a push since the diff was read would otherwise be approved too.
+  const headRes = await runGh(root, [
+    'api',
+    '-H',
+    'Accept: application/vnd.github+json',
+    `repos/${slug}/pulls/${input.prNumber}`,
+    '--jq',
+    '.head.sha',
+  ]);
+
+  const liveHead = headRes.stdout.trim().toLowerCase();
+
+  if (!headRes.ok || !COMMIT_SHA.test(liveHead)) {
+    const detail = headRes.stderr.trim() || 'gh api failed.';
+    throw new Error(
+      `Could not read PR #${input.prNumber}'s current head from GitHub, so nothing was posted: ${detail}`,
+    );
+  }
+
+  // GitHub anchors the review to commit_id, so anything but the PR's own head would put it on code it didn't see.
+  if (liveHead !== input.headSha) {
+    throw new Error(
+      await headsApart(root, slug, input.prNumber, input.headSha, liveHead),
+    );
+  }
+
+  // The PR is at the reviewed head now, so its files are the diff the comments were written on.
+  const outside =
+    input.comments.length > 0
+      ? await commentsOutsideDiff(root, slug, input)
+      : null;
+
+  if (outside) throw new Error(outside);
+
   const payload = {
+    commit_id: input.headSha,
     event: input.event,
     ...(input.body.trim() && {body: input.body}),
     ...(input.comments.length > 0 && {
       comments: input.comments.map(c => ({
         path: c.path,
+        ...(c.startLine !== undefined && {
+          start_line: c.startLine,
+          start_side: c.side,
+        }),
         line: c.line,
         side: c.side,
         body: c.body,
@@ -799,6 +971,101 @@ export async function postPullRequestReview(
   } catch {
     return {};
   }
+}
+
+/** The lines of a file's PR patch on each side: the only lines GitHub takes a review comment on. */
+function patchLines(patch: string): Record<'LEFT' | 'RIGHT', Set<number>> {
+  const lines = {LEFT: new Set<number>(), RIGHT: new Set<number>()};
+  let left = 0;
+  let right = 0;
+
+  for (const row of patch.split('\n')) {
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(row);
+
+    if (hunk) {
+      left = Number(hunk[1]);
+      right = Number(hunk[2]);
+    } else if (row.startsWith('+')) lines.RIGHT.add(right++);
+    else if (row.startsWith('-')) lines.LEFT.add(left++);
+    else if (row.startsWith(' ')) {
+      lines.LEFT.add(left++);
+      lines.RIGHT.add(right++);
+    }
+  }
+
+  return lines;
+}
+
+/**
+ * Why some of the review's comments can't go on the PR, naming each by file and line: they're on lines outside its
+ * diff, e.g. written on uncommitted changes. Null when every comment is on a line of the diff.
+ */
+async function commentsOutsideDiff(
+  root: string,
+  slug: string,
+  input: PostPrReviewInput,
+): Promise<string | null> {
+  const res = await runGh(root, [
+    'api',
+    '--paginate',
+    '-H',
+    'Accept: application/vnd.github+json',
+    `repos/${slug}/pulls/${input.prNumber}/files?per_page=100`,
+    '--jq',
+    '.[] | [.filename, .patch, .changes // 0] | @json',
+  ]);
+
+  if (!res.ok) {
+    const detail = res.stderr.trim() || 'gh api failed.';
+    throw new Error(
+      `Could not read PR #${input.prNumber}'s changed files from GitHub, so nothing was posted: ${detail}`,
+    );
+  }
+
+  // Only index patches for files that actually have comments; null means GitHub omitted a large file's patch.
+  const wanted = new Set(input.comments.map(c => c.path));
+  const files = new Map<string, Record<'LEFT' | 'RIGHT', Set<number>> | null>();
+
+  for (const row of res.stdout.split('\n')) {
+    if (!row) continue;
+    const [name, patch, changes] = JSON.parse(row) as [
+      string,
+      string | null,
+      number | undefined,
+    ];
+
+    if (!wanted.has(name)) continue;
+    files.set(
+      name,
+      patch === null && (changes ?? 0) > 0 ? null : patchLines(patch ?? ''),
+    );
+  }
+
+  const outside = input.comments.flatMap(c => {
+    const file = files.get(c.path);
+    // GitHub truncated this file's patch because it was too large; let GitHub validate its lines on POST.
+    if (file === null) return [];
+    const lines = file?.[c.side] ?? new Set<number>();
+    const first = c.startLine ?? c.line;
+    // Every line from first to last must be in the diff; a span longer than all of them can't be.
+    let inDiff = c.line - first < lines.size;
+    for (let n = first; inDiff && n <= c.line; n++) inDiff = lines.has(n);
+
+    return inDiff
+      ? []
+      : [`${c.path}:${c.startLine ? `${c.startLine}-` : ''}${c.line}`];
+  });
+
+  if (outside.length === 0) return null;
+  const named =
+    outside.length > 3
+      ? `${outside.slice(0, 3).join(', ')} and ${outside.length - 3} more`
+      : outside.join(', ');
+
+  return (
+    `${named} ${outside.length === 1 ? "isn't" : "aren't"} in PR #${input.prNumber}'s diff, so GitHub can't take ` +
+    `${outside.length === 1 ? 'that comment' : 'those comments'}. Nothing was posted.`
+  );
 }
 
 function parseTimestamp(value: unknown): number | undefined {

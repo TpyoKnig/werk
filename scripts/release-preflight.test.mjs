@@ -13,7 +13,6 @@ const mac = {
   HAS_APPLE_ID: 'true',
   HAS_APPLE_APP_SPECIFIC_PASSWORD: 'true',
   HAS_APPLE_TEAM_ID: 'true',
-  HAS_RELEASES_REPO_TOKEN: 'true',
 };
 
 const cloud = {
@@ -36,6 +35,20 @@ test('each target requires only its own configuration', () => {
   assert.equal(check('other', {...cloud, ...mac}).status, 1);
 });
 
+test('re-running failed jobs cannot reuse stale signing or deployment approval', () => {
+  for (const target of ['cloud', 'desktop']) {
+    const result = check(target, {
+      ...mac,
+      ...cloud,
+      GITHUB_ACTIONS: 'true',
+      GITHUB_RUN_ATTEMPT: '2',
+    });
+
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /new release dispatch/);
+  }
+});
+
 test('a combined release stops if any selected prerequisite is missing', () => {
   const flags = {...cloud, ...mac};
 
@@ -50,6 +63,6 @@ test('reports all missing names together and omits unselected targets', () => {
   const {status, stderr} = check('desktop', {});
   assert.equal(status, 1);
   assert.match(stderr, /APPLE_APP_SPECIFIC_PASSWORD/);
-  assert.match(stderr, /RELEASES_REPO_TOKEN/);
+  assert.doesNotMatch(stderr, /RELEASES_REPO_TOKEN/);
   assert.doesNotMatch(stderr, /GCP/);
 });

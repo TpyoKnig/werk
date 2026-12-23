@@ -86,6 +86,8 @@ export interface Gate {
   revise?: (revised: PendingAction) => PendingAction;
   /** A one-time approval: do not use or save an "Always allow" rule. Deny rules still apply. */
   noRemember?: boolean;
+  /** The card needs something only the user can give, like an API key or a sign-in, so Full access still shows it. */
+  needsUser?: boolean;
 }
 
 /** Context available when deciding whether a tool call may run in parallel with other calls from the same reply. */

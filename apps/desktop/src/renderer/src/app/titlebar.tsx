@@ -11,6 +11,7 @@ import {
 import type {ComponentProps, ReactNode} from 'react';
 
 import {BrainIcon, SettingsIcon} from '@/components/icons';
+import {useFeatureFlag} from '@/features/feature-flags';
 import {modIcon} from '@/features/mods';
 import {
   PROJECT_TABS,
@@ -19,6 +20,7 @@ import {
   sourceDetail,
 } from '@/features/projects';
 import {SETTINGS_TABS, type SettingsTabId} from '@/features/settings';
+import {useGroupPage} from '@/features/workspace-groups/state';
 import {cn} from '@/lib/utils';
 
 import {DevDataMenu} from './dev-data-menu';
@@ -101,6 +103,10 @@ export function Titlebar({
   /** The breadcrumb's project name opens a new thread in it. */
   onNewThread: () => void;
 }) {
+  const projectsOn = useFeatureFlag('projects');
+  const rawGroupPage = useGroupPage(project?.id);
+  const groupPage = projectsOn ? rawGroupPage : null;
+
   return (
     <div className="flex min-w-0 flex-1 items-center gap-0.5">
       {todos ? (
@@ -260,7 +266,9 @@ export function Titlebar({
             <BreadcrumbText>{project.name}</BreadcrumbText>
           </span>
           <BreadcrumbSeparator />
-          <BreadcrumbCurrent>Overview</BreadcrumbCurrent>
+          <BreadcrumbCurrent>
+            {groupPage ? 'Projects' : 'Overview'}
+          </BreadcrumbCurrent>
         </Breadcrumb>
       ) : board && project ? (
         <Breadcrumb>

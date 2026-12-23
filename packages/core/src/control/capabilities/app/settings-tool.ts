@@ -841,6 +841,9 @@ export function settingsAppTool(opts: SettingsAppToolOptions) {
     description: DESCRIPTION,
     schema: Input,
     needs: NEEDS,
+    needsUser: p =>
+      p.request.type === 'settings.addCredential' ||
+      p.request.type === 'settings.updateCredential',
     propose(input) {
       const p = proposeFor(input);
 

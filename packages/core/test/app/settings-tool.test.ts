@@ -189,6 +189,7 @@ function memoryHost() {
       todos: false,
       voiceControl: false,
       mods: false,
+      projects: false,
     },
     archiveRetentionDays: 3,
     turnHistoryMB: 50,

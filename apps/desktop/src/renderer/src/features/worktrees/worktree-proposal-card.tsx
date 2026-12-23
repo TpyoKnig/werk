@@ -47,10 +47,12 @@ export function WorktreeProposalCard({
     if (pending) focusArrived(card.current);
   }, [pending]);
 
+  const grouping = proposal.action === 'move_to_project';
   if (status === 'rejected')
     return (
       <ProposalNote icon={<XIcon size={12} />}>
-        Stayed in {proposal.from}
+        {grouping ? proposal.worktreeName + ' stayed' : 'Stayed'} in{' '}
+        {proposal.from}
       </ProposalNote>
     );
 
@@ -62,13 +64,25 @@ export function WorktreeProposalCard({
         </ProposalNote>
       );
 
+    if (grouping)
+      return (
+        <ProposalNote icon={<GitForkIcon size={12} />}>
+          {result?.status === 'running' ? 'Moving' : 'Moved'} worktree{' '}
+          {proposal.worktreeName} from {proposal.from} to {proposal.to}
+        </ProposalNote>
+      );
+
     return (
       <MovedCard proposal={proposal} moving={result?.status === 'running'} />
     );
   }
 
   const creating = proposal.action === 'create';
-  const {changes} = proposal;
+  const checkoutQuestion = creating
+    ? 'Move this thread to a new worktree?'
+    : `Move this thread to ${proposal.to}?`;
+
+  const changes = grouping ? [] : proposal.changes;
   const files = `${changes.length} uncommitted ${changes.length === 1 ? 'file' : 'files'}`;
   const fileList =
     changes.slice(0, SHOWN_FILES).join('\n') +
@@ -104,7 +118,9 @@ export function WorktreeProposalCard({
     setBusy(true);
     await onAnswer(
       c.approved,
-      c.approved && c.carry ? {...proposal, carry: true} : undefined,
+      c.approved && c.carry && !grouping
+        ? {...proposal, carry: true}
+        : undefined,
     ).catch(() => setBusy(false));
   };
 
@@ -127,17 +143,25 @@ export function WorktreeProposalCard({
     >
       <div className="flex flex-col gap-0.5 px-4 pt-3.5 pb-1">
         <h3 className="type-body text-pretty text-ink">
-          {creating
-            ? 'Move this thread to a new worktree?'
-            : `Move this thread to ${proposal.to}?`}
+          {grouping
+            ? `Move worktree ${proposal.worktreeName} from ${proposal.from} to ${proposal.to}?`
+            : checkoutQuestion}
         </h3>
-        <p className="min-w-0 truncate type-small text-muted-soft">
-          On <span className="font-mono text-muted-ink">{proposal.branch}</span>
-          {creating &&
-            !proposal.existing &&
-            proposal.base &&
-            `, new from ${proposal.base}`}
-        </p>
+        {grouping ? (
+          <p className="type-small text-muted-soft">
+            Only the project changes. Files, branches and threads stay where
+            they are.
+          </p>
+        ) : (
+          <p className="min-w-0 truncate type-small text-muted-soft">
+            On{' '}
+            <span className="font-mono text-muted-ink">{proposal.branch}</span>
+            {creating &&
+              !proposal.existing &&
+              proposal.base &&
+              `, new from ${proposal.base}`}
+          </p>
+        )}
         {proposal.reason && (
           <p className="type-small text-pretty text-muted-soft">
             {proposal.reason}
@@ -193,7 +217,7 @@ function MovedCard({
   proposal,
   moving,
 }: {
-  proposal: WorktreeProposal;
+  proposal: Exclude<WorktreeProposal, {action: 'move_to_project'}>;
   moving: boolean;
 }) {
   const {changes, carry} = proposal;

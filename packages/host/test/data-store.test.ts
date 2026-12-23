@@ -95,6 +95,33 @@ test('order is saved when it changes, and deletions are logged', async () => {
   );
 });
 
+test('two writers adding to an ordered collection preserve each other without write.order deleting concurrent rows', async () => {
+  const backend = new MemoryBackend();
+  const writerA = await DataStore.open(backend, specs);
+  writerA.records<Item>('items').push({id: 'a', name: 'A'});
+  writerA.commit();
+  await writerA.flush();
+
+  const writerB = await DataStore.open(backend, specs);
+  writerB.records<Item>('items').push({id: 'b', name: 'B'});
+  writerB.commit();
+  await writerB.flush();
+
+  // Writer A hasn't reloaded 'b' yet; adding 'c' emits write.order: ['a', 'c'].
+  writerA.records<Item>('items').push({id: 'c', name: 'C'});
+  writerA.commit();
+  await writerA.flush();
+
+  const reloaded = await DataStore.open(backend, specs);
+  assert.deepEqual(
+    reloaded
+      .records<Item>('items')
+      .map(i => i.id)
+      .sort(),
+    ['a', 'b', 'c'],
+  );
+});
+
 test('a write that names an old revision is refused', async () => {
   const store = await DataStore.open(new MemoryBackend(), specs);
   store.records<Item>('items').push({id: 'a', name: 'A'});

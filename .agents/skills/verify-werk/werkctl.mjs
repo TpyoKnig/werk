@@ -48,7 +48,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 const HELP = {
   launch:
-    '[--fresh]  start the fake model and the dev build, seed the fake profile, run doctor',
+    '[--fresh] [--show]  start the fake model and the dev build (window hidden unless --show), seed the fake profile, run doctor',
   doctor: 'check the instance is ours, healthy and on its own data folder',
   status: 'whether the instance is running',
   logs: '[--tail n] [--grep re] [--file app|fake]  app or fake-model output',
@@ -202,7 +202,11 @@ const QUIET_PROBE = `(() => {
 
 const commands = {
   async launch({flags}) {
-    const result = await launch({fresh: Boolean(flags.fresh)});
+    const result = await launch({
+      fresh: Boolean(flags.fresh),
+      show: Boolean(flags.show),
+    });
+
     if (result.already) return ok({already: true, doctor: result.doctor});
 
     const seeded = await withPage(cdp => seedFake(cdp, result.state.fake.port));

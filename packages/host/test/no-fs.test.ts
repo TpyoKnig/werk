@@ -101,6 +101,8 @@ const ALLOWED: Record<string, string> = {
   'handlers/import-handlers.ts': "host: other apps' data, read once on import",
   'handlers/theme-handlers.ts':
     "host: the user's themes folder, which they edit by hand",
+  'handlers/keymap-handlers.ts':
+    "host: the user's keymap.json, which they edit by hand",
   'memory/memory-import.ts':
     "host: an earlier copy of the app's data, read once",
   'memory/memory-source.ts': "host: other apps' memory files, read once",

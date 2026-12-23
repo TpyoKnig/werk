@@ -21,6 +21,11 @@ import {local} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 
 import {CatalogAuth} from './catalog-auth';
+import {
+  clearPendingMcpInstall,
+  resolveMcpServerDialog,
+  usePendingMcpInstall,
+} from './mcp-install-store';
 import {N8nOnlyBadge, N8nOnlyNotice} from './n8n-only';
 import {saveSecrets} from './secrets';
 import {ServerDialog, type ServerEntry} from './server-dialog';
@@ -42,6 +47,8 @@ export function McpPanel() {
     server?: McpServerStatus;
     custom?: boolean;
   } | null>(null);
+
+  const pendingInstall = usePendingMcpInstall();
 
   const [query, setQuery] = useState('');
   const [showAll, setShowAll] = useState(false);
@@ -407,18 +414,31 @@ export function McpPanel() {
         </Alert>
       ))}
 
-      {dialog && (
-        <ServerDialog
-          server={dialog.server}
-          initialStep={dialog.custom ? 'form' : undefined}
-          where="in every workspace"
-          onClose={() => setDialog(null)}
-          onSave={entries => save(entries, dialog.server?.name)}
-          secrets={{saved: view.secrets, canSave: view.canSaveSecrets}}
-          signInFile={signInFile}
-          taken={servers.map(s => s.name)}
-        />
-      )}
+      {(() => {
+        const activeDialog = resolveMcpServerDialog(pendingInstall, dialog);
+        if (!activeDialog) return null;
+
+        return (
+          <ServerDialog
+            key={activeDialog.key}
+            server={activeDialog.server}
+            prefill={activeDialog.prefill}
+            initialStep={activeDialog.initialStep}
+            where="in every workspace"
+            onClose={() => {
+              if (activeDialog.closePendingInstallId !== undefined) {
+                clearPendingMcpInstall(activeDialog.closePendingInstallId);
+              } else {
+                setDialog(null);
+              }
+            }}
+            onSave={entries => save(entries, activeDialog.previousName)}
+            secrets={{saved: view.secrets, canSave: view.canSaveSecrets}}
+            signInFile={signInFile}
+            taken={servers.map(s => s.name)}
+          />
+        );
+      })()}
     </>
   );
 }

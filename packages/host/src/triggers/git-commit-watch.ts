@@ -129,6 +129,7 @@ class RepoCommitWatch {
   private dirty = false;
   private closed = false;
   private initialized = false;
+  private startPromise: Promise<void> | undefined;
   private branches = new Map<string, string>();
   private readonly seen = new Set<string>();
 
@@ -154,7 +155,11 @@ class RepoCommitWatch {
     if (this.initialized) this.attachWatchers();
   }
 
-  async start(): Promise<void> {
+  start(): Promise<void> {
+    return (this.startPromise ??= this.init());
+  }
+
+  private async init(): Promise<void> {
     try {
       this.branches = await listBranchTips(this.repo.folderPath);
     } catch {
@@ -392,6 +397,7 @@ export class GitCommitWatcher {
   private started = false;
   private lastKey: string | null = null;
   private generation = 0;
+  private inflight: Promise<void> | undefined;
   private pollTimer: NodeJS.Timeout | undefined;
   private polling = false;
 
@@ -408,6 +414,7 @@ export class GitCommitWatcher {
     this.started = false;
     this.generation++;
     this.lastKey = null;
+    this.inflight = undefined;
     this.stopPollTimer();
     for (const w of this.repos.values()) w.stop();
     this.repos.clear();
@@ -422,6 +429,7 @@ export class GitCommitWatcher {
       if (this.lastKey === '') return;
       this.lastKey = '';
       this.generation++;
+      this.inflight = undefined;
       this.stopPollTimer();
       for (const w of this.repos.values()) w.stop();
       this.repos.clear();
@@ -431,10 +439,27 @@ export class GitCommitWatcher {
 
     const list = this.deps.listRepos();
     const key = list.map(r => `${r.projectId}\t${r.folderPath}`).join('\n');
-    if (key === this.lastKey) return;
-    this.lastKey = key;
 
+    if (key === this.lastKey) {
+      await this.inflight;
+
+      return;
+    }
+
+    this.lastKey = key;
     const gen = ++this.generation;
+    const run = this.reconcile(list, gen).finally(() => {
+      if (this.inflight === run) this.inflight = undefined;
+    });
+
+    this.inflight = run;
+    await run;
+  }
+
+  private async reconcile(
+    list: readonly WatchedProjectFolder[],
+    gen: number,
+  ): Promise<void> {
     const resolved = await mapLimit(list, 4, async repo => ({
       repo,
       commonDir: await gitCommonDir(repo.folderPath),
@@ -484,7 +509,13 @@ export class GitCommitWatcher {
     const toStart: RepoCommitWatch[] = [];
 
     for (const [commonDir, repo] of wanted) {
-      if (this.repos.has(commonDir)) continue;
+      const existing = this.repos.get(commonDir);
+
+      if (existing) {
+        toStart.push(existing);
+        continue;
+      }
+
       const useNative = nativeCount < maxNative;
       if (useNative) nativeCount++;
       const w = new RepoCommitWatch(

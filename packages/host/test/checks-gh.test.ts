@@ -179,6 +179,9 @@ test('parseReviewThreads reads the reviewThreads GraphQL response into PrThread[
                   id: 'RT_1',
                   isResolved: false,
                   path: 'src/app.ts',
+                  line: 81,
+                  diffSide: 'RIGHT',
+                  startLine: null,
                   comments: {
                     nodes: [
                       {
@@ -205,11 +208,35 @@ test('parseReviewThreads reads the reviewThreads GraphQL response into PrThread[
 
   assert.equal(threads.length, 1);
   assert.equal(threads[0]?.resolved, false);
+  assert.equal(threads[0]?.line, 81);
   assert.equal(threads[0]?.comments[0]?.id, 100);
   assert.equal(threads[0]?.comments[0]?.author, 'octocat');
   assert.equal(
     threads[0]?.comments[0]?.authorAvatarUrl,
     'https://avatars.githubusercontent.com/u/1',
+  );
+});
+
+test('parseReviewThreads uses the first current-side line, never a deleted line', () => {
+  const thread = {isResolved: false, path: 'app.ts'};
+  const range = {...thread, startLine: 42, line: 48};
+  const nodes = [
+    {...range, id: 'range', startDiffSide: 'RIGHT', diffSide: 'RIGHT'},
+    {...range, id: 'mixed', startDiffSide: 'LEFT', diffSide: 'RIGHT'},
+    {...range, id: 'deleted-range', startDiffSide: 'LEFT', diffSide: 'LEFT'},
+    {...thread, id: 'deleted', line: 20, diffSide: 'LEFT'},
+    {...thread, id: 'file', startLine: null, line: null},
+  ];
+
+  const threads = parseReviewThreads(
+    JSON.stringify({
+      data: {repository: {pullRequest: {reviewThreads: {nodes}}}},
+    }),
+  );
+
+  assert.deepEqual(
+    threads.map(t => t.line),
+    [42, 48, null, null, null],
   );
 });
 
@@ -233,6 +260,14 @@ test('classifyGhError sorts gh failures by their own wording', () => {
   assert.deepEqual(
     classifyGhError(undefined, 'no pull requests found for branch "feature"'),
     {kind: 'no-pr'},
+  );
+
+  assert.deepEqual(
+    classifyGhError(
+      undefined,
+      'could not determine current branch: failed to run git: not on any branch',
+    ),
+    {kind: 'detached-head'},
   );
 
   assert.deepEqual(
@@ -379,9 +414,21 @@ test("deleteCommentArgs builds `gh api -X DELETE` on the comment's REST id", () 
   ]);
 });
 
-test('appendPrFooter avoids duplicating either n8n Werk or legacy n8n Loop footers', () => {
+test('appendPrFooter links to the repo and avoids duplicating current, unlinked, or legacy footers', () => {
+  assert.ok(
+    PR_FOOTER.includes(
+      '<a href="https://github.com/n8n-io/werk"><img src="https://guidelines.n8n.design/downloads/logo/symbol/n8n-symbol-accent.svg"',
+    ),
+  );
+
+  assert.ok(
+    PR_FOOTER.includes('[**n8n Werk**](https://github.com/n8n-io/werk)'),
+  );
+
   const legacy = 'PR body\n\n---\n<sub>Made with **n8n Loop**</sub>';
   assert.equal(appendPrFooter(legacy), legacy);
+  const unlinked = 'PR body\n\n---\n<sub>Made with **n8n Werk**</sub>';
+  assert.equal(appendPrFooter(unlinked), unlinked);
   const current = appendPrFooter('PR body');
   assert.equal(appendPrFooter(current), current);
 });

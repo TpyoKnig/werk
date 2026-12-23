@@ -211,7 +211,11 @@ test('resolveModel maps effort to provider options and explains missing keys', (
     anthropic: {
       cacheControl: {type: 'ephemeral'},
       effort: 'high',
-      thinking: {type: 'adaptive'},
+      thinking: {
+        type: 'adaptive',
+        blockBinding: {prefixMismatchBehavior: 'drop_block'},
+      },
+      anthropicBeta: ['thinking-binding-controls-2026-08-01'],
     },
   });
 
@@ -241,6 +245,61 @@ test('resolveModel maps effort to provider options and explains missing keys', (
         forceReasoning: true,
       },
     },
+  );
+});
+
+test('Anthropic is asked to drop stale thinking only on its own API, and only with adaptive thinking', () => {
+  const claude = configFromCatalog(
+    snapshotCatalog(),
+    'anthropic',
+    'claude-sonnet-5-5',
+  )!;
+
+  const binding = (
+    config: Parameters<typeof resolveModel>[0],
+    keys: Parameters<typeof resolveModel>[1] = {model: 'k'},
+  ) => {
+    const options = resolveModel(config, keys, {}).providerOptions?.anthropic;
+    const thinking = options?.thinking as {blockBinding?: unknown} | undefined;
+    // Without the beta, Anthropic refuses the option itself.
+    assert.equal(Boolean(thinking?.blockBinding), 'anthropicBeta' in options!);
+
+    return thinking?.blockBinding;
+  };
+
+  const drop = {prefixMismatchBehavior: 'drop_block'};
+  assert.deepEqual(binding(claude), drop);
+  // The SDK strips the option from budget thinking.
+  assert.equal(
+    binding({
+      ...claude,
+      reasoning: {via: 'budget', levels: ['low'], budgets: [2000]},
+      effort: 'low',
+    }),
+    undefined,
+  );
+
+  assert.equal(
+    binding({
+      ...claude,
+      reasoning: {via: 'toggle', levels: ['off', 'on']},
+      effort: 'off',
+    }),
+    undefined,
+  );
+
+  assert.equal(binding({...claude, reasoning: null, effort: null}), undefined);
+  // A gateway might not know the option, and Claude Code sends no earlier thinking for a subscription to refuse.
+  assert.equal(
+    binding({...claude, baseURL: 'https://gateway.test/v1'}),
+    undefined,
+  );
+
+  assert.equal(
+    binding(claude, {
+      subscription: {kind: 'claude-cli', configDir: '/tmp/claude'},
+    }),
+    undefined,
   );
 });
 

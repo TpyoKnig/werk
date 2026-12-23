@@ -12,6 +12,11 @@ import {viewState} from '@/lib/view-state';
 /** Each project's folded places, in the host's view state. */
 const KEY = 'placeFolds';
 
+/** Default keeps the keys saved before workspaces had multiple project folders. */
+export function folderFoldScope(placement: string, groupId: string): string {
+  return groupId === 'default' ? placement : `${placement}:group:${groupId}`;
+}
+
 /** How many threads an open place shows, and how many more each "Show more" adds. */
 export const PAGE = 5;
 

@@ -52,7 +52,7 @@ function repo() {
 const commit = (cwd: string, file: string, text: string, msg = file) => {
   writeFileSync(path.join(cwd, file), text);
   sh(cwd, 'add', '.');
-  sh(cwd, 'commit', '-qm', msg);
+  sh(cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', msg);
 };
 
 test('a created worktree is a new branch checked out elsewhere, leaving the main checkout alone', async () => {

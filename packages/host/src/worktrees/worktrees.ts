@@ -63,6 +63,27 @@ export async function fetchDefaultBranches(
   );
 }
 
+/**
+ * Quietly fetches specific remote branches (`origin/<branch>`) from `origin` so worktree syncs pick up new commits
+ * on non-default base branches too. Never prompts and never throws when offline or when no `origin` exists.
+ */
+export async function fetchRemoteBranches(
+  targets: readonly {root: string; branch: string}[],
+  g: Git = localRepos,
+): Promise<void> {
+  await Promise.all(
+    targets.map(({root, branch}) => {
+      const remoteBranch = branch.startsWith('origin/')
+        ? branch.slice('origin/'.length)
+        : branch;
+
+      if (!remoteBranch) return Promise.resolve();
+
+      return sharedFetch(g, root, remoteBranch);
+    }),
+  );
+}
+
 /** Fetches under way, per machine, by repository (its shared git folder) and branch. */
 const fetching = new WeakMap<Git, Map<string, Promise<void>>>();
 

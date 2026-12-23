@@ -54,7 +54,7 @@ export function BoardOnboarding({
       const presetLower = preset.name.toLowerCase();
       const hasMatch = existing.some(bot =>
         (bot.triggers ?? []).some(t => {
-          if (!t.enabled) return false;
+          if (!t.enabled || t.when.source !== 'loop') return false;
 
           if (
             (t.when.event === 'board.stage.finished' ||

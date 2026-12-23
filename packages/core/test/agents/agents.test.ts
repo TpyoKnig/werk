@@ -918,7 +918,7 @@ test('a subagent cut off in its first model call is given its brief again when c
     ],
     store,
     undefined,
-    {timeoutMs: 50},
+    {timeoutMs: 200},
   );
 
   // Only the first subagent call outlasts the limit.

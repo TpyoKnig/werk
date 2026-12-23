@@ -123,8 +123,13 @@ function TrayRow({
 
   const save = () => {
     // A diff comment is nothing without its text.
-    if (!cancelled.current && (text.trim() || item.type === 'quote'))
-      onEdit(text.trim());
+    const next = text.trim();
+    if (
+      !cancelled.current &&
+      next !== comment &&
+      (next || item.type === 'quote')
+    )
+      onEdit(next);
     cancelled.current = false;
     setEditing(false);
   };

@@ -311,7 +311,7 @@ async function createBoardWorktree(
       ...(placement === 'cloud' && {placement: 'cloud' as const}),
     };
 
-    ctx.store.addWorktree(project.id, stored);
+    ctx.store.addWorktree(project.id, stored, 'board');
 
     return stored;
   });
@@ -378,6 +378,7 @@ function findReusablePresetBot(
     (bot.triggers ?? []).some(
       t =>
         t.enabled &&
+        t.when.source === 'loop' &&
         t.when.event === 'board.stage.finished' &&
         Boolean(t.when.match?.stage?.includes(preset.stageId)),
     );
@@ -462,6 +463,8 @@ export function boardService(ctx: AppContext) {
   function requireThread(threadId: string): ThreadMeta {
     const t = store.thread(threadId);
     if (!t) throw new Error('Thread not found.');
+    if (t.orchestratorGroupId)
+      throw new Error('A project orchestrator cannot move to a checkout.');
 
     return t;
   }
@@ -669,6 +672,7 @@ export function boardService(ctx: AppContext) {
         ...own,
         ...(boardEffort && {effort: boardEffort}),
         board: boardState,
+        source: 'board',
       },
     );
 
@@ -997,6 +1001,7 @@ export function boardService(ctx: AppContext) {
       for (const bot of ctx.bots.all()) {
         const isProjectBoardBot = (bot.triggers ?? []).some(
           t =>
+            t.when.source === 'loop' &&
             t.when.event.startsWith('board.') &&
             Boolean(t.when.match?.project?.includes(input.projectId)),
         );
@@ -1120,6 +1125,7 @@ export function boardService(ctx: AppContext) {
           const nextTriggers = (reusable.triggers ?? []).map(t => {
             if (
               !t.enabled ||
+              t.when.source !== 'loop' ||
               t.when.event !== 'board.stage.finished' ||
               !t.when.match?.stage?.includes(preset.stageId) ||
               !t.when.match.project?.length
@@ -1242,6 +1248,7 @@ export function boardService(ctx: AppContext) {
           triggers.length > 0 &&
           triggers.every(
             t =>
+              t.when.source === 'loop' &&
               t.when.event.startsWith('board.') &&
               t.when.match?.project?.length === 1 &&
               t.when.match.project[0] === project.id,
@@ -1254,6 +1261,7 @@ export function boardService(ctx: AppContext) {
 
         const hasSharedProjectTrigger = triggers.some(
           t =>
+            t.when.source === 'loop' &&
             t.when.event.startsWith('board.') &&
             (t.when.match?.project?.length ?? 0) > 1 &&
             Boolean(t.when.match?.project?.includes(project.id)),
@@ -1263,6 +1271,7 @@ export function boardService(ctx: AppContext) {
 
         const nextTriggers = triggers.map(t => {
           if (
+            t.when.source !== 'loop' ||
             !t.when.event.startsWith('board.') ||
             (t.when.match?.project?.length ?? 0) <= 1 ||
             !t.when.match?.project?.includes(project.id)
@@ -1294,6 +1303,8 @@ export function boardService(ctx: AppContext) {
         const remainingFolders = new Set<string>();
 
         for (const t of nextTriggers) {
+          if (t.when.source !== 'loop') continue;
+
           for (const pid of t.when.match?.project ?? []) {
             const p = store.project(pid);
             if (!p) continue;

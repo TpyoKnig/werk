@@ -35,18 +35,21 @@ const nameKey = (name: string) => `status:${name.trim().toLowerCase()}`;
  * with worktrees that have no issue or whose issue isn't read yet), then the statuses of the issues' teams by type,
  * keeping each team's order within a type, with Done and Canceled last and folded. Statuses named alike across teams
  * share a group, placed where the first team lists it. A main-checkout thread linked to an issue shows under No issue
- * and under its issue's status too. Groups with nothing in them are left out, except No issue.
+ * and under its issue's status too. Groups with nothing in them are left out, except No issue, unless
+ * `emptyFallback` is false: a project without the main checkout has nothing to show there.
  */
 export function groupByStatus({
   worktrees,
   mainThreads,
   issues,
+  emptyFallback = true,
 }: {
   /** The worktrees, in list order, with the issue each shows. */
   worktrees: readonly {id: string; issueId: string | null}[];
   /** The main checkout's threads, in list order, with their issue. */
   mainThreads: readonly {id: string; issueId: string | null}[];
   issues: ProjectIssues | null;
+  emptyFallback?: boolean;
 }): StatusGroup[] {
   /** Each status by its name, in the order teams list them. */
   const known = new Map<string, {status: LinearStatus; seq: number}>();
@@ -114,5 +117,10 @@ export function groupByStatus({
     )
     .map(({seq: _, ...group}) => group);
 
-  return [none, ...sorted];
+  const listNone =
+    emptyFallback ||
+    none.worktreeIds.length > 0 ||
+    none.mainThreadIds.length > 0;
+
+  return listNone ? [none, ...sorted] : sorted;
 }

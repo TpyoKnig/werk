@@ -24,6 +24,7 @@ import {
 import {Button} from '@/components/ui/button';
 import {Dialog, DialogContent} from '@/components/ui/dialog';
 import type {MentionScope} from '@/features/mentions';
+import {COMPOSER_INPUT} from '@/lib/focus';
 import {host, previewSrc} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 import {notify} from '@/lib/notify';
@@ -580,7 +581,7 @@ export function Composer({
         showCloseButton={false}
         initialFocus={() =>
           document.querySelector<HTMLElement>(
-            '[role="dialog"] [data-composer-input]',
+            `[role="dialog"] ${COMPOSER_INPUT}`,
           )
         }
         overlayClassName="bg-canvas/80 backdrop-blur-md"

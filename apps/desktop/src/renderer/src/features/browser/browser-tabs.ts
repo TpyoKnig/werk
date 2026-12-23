@@ -107,15 +107,18 @@ export function useBrowserTabs(
   );
 
   /** Opens an empty browser tab in the thread; resolves to its id. */
-  const open = useCallback(async (): Promise<string | null> => {
-    const local = localApi();
-    if (!local || !threadId) return null;
-    const tab = await local.browserOpen(threadId);
-    telemetry.track('browser_opened', {source: 'user'});
-    setAll(prev => (prev.some(t => t.id === tab.id) ? prev : [...prev, tab]));
+  const open = useCallback(
+    async (source: 'user' | 'mod' = 'user'): Promise<string | null> => {
+      const local = localApi();
+      if (!local || !threadId) return null;
+      const tab = await local.browserOpen(threadId);
+      telemetry.track('browser_opened', {source});
+      setAll(prev => (prev.some(t => t.id === tab.id) ? prev : [...prev, tab]));
 
-    return tab.id;
-  }, [threadId]);
+      return tab.id;
+    },
+    [threadId],
+  );
 
   const close = useCallback((id: string) => {
     setAll(prev => prev.filter(t => t.id !== id));

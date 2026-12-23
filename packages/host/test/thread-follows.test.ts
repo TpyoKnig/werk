@@ -566,6 +566,21 @@ test('fresh state, gap without an occurrence, replay, and unfollow', async t => 
   assert.deepEqual(s.controls().list(), []);
 });
 
+test('an oversized follow snapshot saves the notices that fit and its cursor', async t => {
+  const s = await setup(t);
+  t.mock.method(s.host.context.threads, 'running', () => true);
+  for (let i = 1; i <= 501; i++) s.fx.questions.push({...ask, askId: i});
+  await s.start();
+  const saved = s.saved();
+  assert.ok(saved.cursor);
+  assert.equal(saved.pending.length, 500);
+  assert.equal(saved.pending[0].value, 1);
+  assert.equal(saved.pending.at(-1).value, 500);
+  s.fx.gap();
+  await until(() => s.saved().cursor !== saved.cursor);
+  assert.deepEqual(s.saved().pending, saved.pending);
+});
+
 test('reconnect reconciles a paged personal inbox without duplicating the approval push', async t => {
   const s = await setup(t);
   const {fx, updates, saved} = s;

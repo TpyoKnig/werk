@@ -1976,6 +1976,40 @@ const MIGRATIONS: readonly Migration[] = [
     name: 'scrub_nul_in_thread_bodies',
     before: tx => scrubNulBodies(tx, REMAINING_NUL_TARGETS),
   },
+  {
+    id: 18,
+    name: 'exclude_named_project_memory_from_sql_view',
+    sql: `
+      -- A named project's memory (scope_key 'group:<workspace>:<group>') is only for the threads in it, and a view
+      -- can't tell which thread asks: the SQL memory tool never sees it. The memory tool reads it per thread.
+      create or replace view memory_api.memories
+      with (security_barrier = true) as
+      select
+        id,
+        scope_key,
+        topic,
+        coalesce(data->>'text', search_text) as text,
+        visibility,
+        author_id,
+        source_url,
+        coalesce(occurred_at, updated_at) as occurred_at,
+        to_char(
+          to_timestamp(coalesce(occurred_at, updated_at) / 1000.0) at time zone 'UTC',
+          'YYYY-MM-DD'
+        ) as occurred_iso,
+        superseded_by,
+        updated_at,
+        search_tsv
+      from memories
+      where status = 'active'
+        and scope_key not like 'group:%'
+        and account_id = current_setting('app.account_id', true)
+        and (
+          coalesce(current_setting('app.visibilities', true), '') = ''
+          or visibility = any(string_to_array(current_setting('app.visibilities', true), ','))
+        );
+    `,
+  },
 ];
 
 /** Brings the schema up to date; gives the ids it ran. */

@@ -117,31 +117,28 @@ export class PgRecords implements DataBackend {
           );
         }
 
-        // An order names every row the collection keeps, in order; rows it leaves out are gone.
+        // Reorder rows named in `write.order` without deleting rows created concurrently by another writer.
         if (write.order) {
-          const removed = await tx.query<{id: string}>(
-            `delete from records where account_id = $1 and kind = $2
-             and id not in (select json_array_elements_text($3::json))
-             returning id`,
-            [acct, kind, write.order],
-          );
-
-          if (removed.length > 0) {
-            const now = Date.now();
-            await insertRows(
-              tx,
-              'sync_tombstones',
-              ['account_id', 'kind', 'id', 'deleted_at'],
-              removed.map(r => [acct, kind, r.id, now]),
-              'on conflict (account_id, kind, id) do update set deleted_at = excluded.deleted_at',
-            );
-          }
-
           await tx.query(
             `update records set pos = o.ord from json_array_elements_text($3::json) with ordinality as o(id, ord)
              where records.account_id = $1 and records.kind = $2 and records.id = o.id
                and records.pos is distinct from o.ord`,
             [acct, kind, write.order],
+          );
+
+          await tx.query(
+            `with extra as (
+               select id, row_number() over (order by pos, id) as rn
+               from records
+               where account_id = $1 and kind = $2
+                 and id not in (select json_array_elements_text($3::json))
+             )
+             update records
+             set pos = $4 + extra.rn
+             from extra
+             where records.account_id = $1 and records.kind = $2 and records.id = extra.id
+               and records.pos is distinct from ($4 + extra.rn)`,
+            [acct, kind, write.order, write.order.length],
           );
         }
 

@@ -64,6 +64,10 @@ const THREADS_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
           id
           isResolved
           path
+          line
+          diffSide
+          startLine
+          startDiffSide
           comments(first: 50) {
             nodes { databaseId body createdAt url author { login avatarUrl } }
           }
@@ -235,13 +239,17 @@ export function checksHandlers(ctx: AppContext): ChecksHandlers {
     if (!pr.ok) {
       const fail = classifyGhError(pr.code, pr.stderr);
 
+      if (fail.kind === 'detached-head')
+        return {kind: 'unavailable', reason: 'detached-head'};
+
       if (fail.kind === 'no-pr') {
         const [current, base] = await Promise.all([
           currentBranch(dir),
           defaultBranch(dir),
         ]);
 
-        if (current && current === base)
+        if (!current) return {kind: 'unavailable', reason: 'detached-head'};
+        if (current === base)
           return {kind: 'unavailable', reason: 'default-branch'};
         const stack = await stackOf(dir, repo);
 

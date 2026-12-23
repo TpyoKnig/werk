@@ -6,6 +6,8 @@ export const SavedReviewComment = z.object({
   path: z.string().min(1).max(4096),
   stage: z.enum(['staged', 'unstaged', 'branch']).optional(),
   base: z.string().max(4096).optional(),
+  /** The commit the branch was at when it was made, for a comment on the branch; older saves have none. */
+  head: z.string().max(64).optional(),
   side: z.enum(['new', 'old']),
   startLine: z.number().int().min(1),
   endLine: z.number().int().min(1),
@@ -147,6 +149,13 @@ export const ReviewAsk = z.object({
   question: z.string().min(1).max(10_000),
   /** The step it was asked from, when asked about a step. */
   stepId: z.string().max(100).optional(),
+  /**
+   * The comparison it was asked in: the branch against `base`, at `head`, or uncommitted changes. A comment made from
+   * its answer stays on that comparison, whichever is open by then. Unset on questions saved before it was recorded.
+   */
+  stage: z.enum(['branch', 'uncommitted']).optional(),
+  base: z.string().max(4096).optional(),
+  head: z.string().max(64).optional(),
   /** The lines it was asked on, when asked on lines. */
   path: z.string().max(4096).optional(),
   side: z.enum(['new', 'old']).optional(),

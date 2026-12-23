@@ -16,6 +16,7 @@ import {
   ok,
   toolFromDef,
 } from '../../src/control/capabilities/tools/define-tool.ts';
+import {staleThinking} from '../../src/control/loop/errors.ts';
 import {dropSignedThinking} from '../../src/control/loop/history.ts';
 import {latestObservation, Session, type Tool} from '../../src/index.ts';
 import {
@@ -348,4 +349,182 @@ test('stale thinking with none left to take out fails the turn rather than askin
 
   assert.equal(result.status, 'failed');
   assert.equal(model.doStreamCalls.length, 2);
+});
+
+test('dropSignedThinking strips Google, Vertex, and OpenRouter thought signatures while keeping tool calls and text', () => {
+  const messages: ModelMessage[] = [
+    {role: 'user', content: 'check file'},
+    {
+      role: 'assistant',
+      providerOptions: {
+        openrouter: {
+          reasoning_details: [{type: 'reasoning.encrypted', data: 'enc0'}],
+        },
+      },
+      content: [
+        {
+          type: 'reasoning',
+          text: 'gemini thought',
+          providerOptions: {google: {thoughtSignature: 'sig-r'}},
+        },
+        {
+          type: 'reasoning',
+          text: 'vertex thought',
+          providerOptions: {vertex: {thoughtSignature: 'sig-v'}},
+        },
+        {
+          type: 'reasoning',
+          text: 'openrouter thought',
+          providerOptions: {
+            openrouter: {
+              reasoning_details: [{type: 'reasoning.encrypted', data: 'enc1'}],
+            },
+          },
+        },
+        {
+          type: 'text',
+          text: 'Checking now.',
+          providerOptions: {google: {thoughtSignature: 'sig-t'}},
+        },
+        {
+          type: 'tool-call',
+          toolCallId: 'c1',
+          toolName: 'read_file',
+          input: {path: 'a.txt'},
+          providerOptions: {
+            google: {thoughtSignature: 'sig-call', keepMe: true},
+            openrouter: {
+              reasoning_details: [{type: 'reasoning.encrypted', data: 'enc2'}],
+            },
+          },
+        },
+      ],
+    },
+  ];
+
+  // Default ('anthropic') compaction scope preserves Gemini and OpenRouter signatures.
+  assert.equal(dropSignedThinking(messages, 0), -1);
+
+  const untouched = messages[1];
+  assert.equal(dropSignedThinking(messages, 0, 'all'), 1);
+
+  const cleaned = messages[1]!;
+  assert.equal(cleaned.providerOptions, undefined);
+  assert.deepEqual(cleaned.content, [
+    {type: 'text', text: 'Checking now.'},
+    {
+      type: 'tool-call',
+      toolCallId: 'c1',
+      toolName: 'read_file',
+      input: {path: 'a.txt'},
+      providerOptions: {google: {keepMe: true}},
+    },
+  ]);
+
+  // Original message object was not mutated; calling again is a no-op.
+  assert.equal((untouched!.content as unknown[]).length, 5);
+  assert.equal(dropSignedThinking(messages, 0, 'all'), -1);
+});
+
+test('staleThinking recognizes Gemini and OpenRouter thought-signature errors (HTTP 400 and streamed)', () => {
+  assert.equal(
+    staleThinking(
+      new APICallError({
+        message: 'Corrupted thought signature.',
+        url: 'https://provider.test',
+        requestBodyValues: {},
+        statusCode: 400,
+        isRetryable: false,
+      }),
+    ),
+    true,
+  );
+
+  // Streamed non-APICallError errors from gateways / OpenRouter.
+  assert.equal(staleThinking(new Error('Invalid thought signature.')), true);
+  assert.equal(
+    staleThinking(
+      new Error(
+        'Gemini models require OpenRouter reasoning details to be preserved in each request. Upstream error: {"error":{"message":"Corrupted thought signature.","code":"invalid_request"}}',
+      ),
+    ),
+    true,
+  );
+
+  // 5xx server errors are not treated as stale thinking.
+  assert.equal(
+    staleThinking(
+      new APICallError({
+        message: 'Corrupted thought signature.',
+        url: 'https://provider.test',
+        requestBodyValues: {},
+        statusCode: 500,
+        isRetryable: true,
+      }),
+    ),
+    false,
+  );
+});
+
+test('a switched Gemini model that rejects a prior thought signature retries once after stripping signatures', async () => {
+  const {sandbox} = tempSandbox();
+  let calls = 0;
+
+  const model = new MockLanguageModelV4({
+    doStream: async () => {
+      calls++;
+
+      if (calls === 1) {
+        return {
+          stream: simulateReadableStream<LanguageModelV4StreamPart>({
+            chunks: [
+              {type: 'reasoning-start', id: 'r1'},
+              {type: 'reasoning-delta', id: 'r1', delta: 'thinking'},
+              {
+                type: 'reasoning-end',
+                id: 'r1',
+                providerMetadata: {google: {thoughtSignature: 'sig-old-model'}},
+              },
+              {type: 'text-start', id: 't1'},
+              {type: 'text-delta', id: 't1', delta: 'First answer.'},
+              {
+                type: 'text-end',
+                id: 't1',
+                providerMetadata: {google: {thoughtSignature: 'sig-old-text'}},
+              },
+              {
+                type: 'finish',
+                finishReason: {unified: 'stop', raw: 'stop'},
+                usage,
+              },
+            ],
+          }),
+        };
+      }
+
+      if (calls === 2) {
+        throw new Error('Invalid thought signature.');
+      }
+
+      return textStep('Recovered after switch.');
+    },
+  });
+
+  const session = new Session({
+    model,
+    memory: false,
+    sandbox,
+    onEvent: () => {},
+  });
+
+  await session.run('turn 1');
+  const result = await session.run('turn 2 after switch');
+
+  assert.equal(result.status, 'completed');
+  assert.equal(result.text, 'Recovered after switch.');
+  assert.equal(calls, 3);
+
+  // The retry prompt no longer carries the stale Google thoughtSignature.
+  const retryPrompt = JSON.stringify(model.doStreamCalls[2]!.prompt);
+  assert.doesNotMatch(retryPrompt, /sig-old-model|sig-old-text/);
 });

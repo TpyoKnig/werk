@@ -45,7 +45,8 @@ const Draft = z.object({
   routines: z.array(
     z.object({
       prompt: z.string(),
-      schedule: z.discriminatedUnion('kind', [
+      // A plain union becomes anyOf; a discriminated one becomes oneOf, which OpenAI's strict mode rejects.
+      schedule: z.union([
         z.object({kind: z.literal('daily'), time: Time}),
         z.object({kind: z.literal('weekdays'), time: Time}),
         z.object({

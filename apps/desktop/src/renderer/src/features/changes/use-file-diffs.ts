@@ -1,3 +1,4 @@
+import type {Checkout} from '@n8n-werk/protocol/host-api/inputs';
 import type {DiffScope, FileDiff} from '@n8n-werk/protocol/host-api/types';
 import {useEffect, useRef, useState} from 'react';
 
@@ -87,17 +88,28 @@ const EMPTY_DIFFS = new Map<string, LoadedDiff>();
 
 /** Each changed file's before and after text, loaded once for the review page and the sidebar's tree. */
 export function useFileDiffs(
-  threadId: string | null,
+  at: Checkout | null,
   changes: FileChange[],
   /** Changes when HEAD moves, e.g. after a commit, so the diffs load again. */
   version = 0,
   /** When false (neither ChangesPage nor SourceControl is visible), defer loading until opened. */
   enabled = true,
-  /** Absent for uncommitted changes; {stage: 'branch', base} for branch-vs-base diffs. */
+  /** Absent for uncommitted changes; {stage: 'branch', base, head} for branch-vs-base diffs at that head. */
   scope?: DiffScope,
 ): Map<string, LoadedDiff> {
-  const scopeKey = scope ? `branch:${scope.base}` : 'uncommitted';
-  const cacheKey = threadId ? `${threadId}\0${scopeKey}` : null;
+  const atKey =
+    typeof at === 'string'
+      ? at
+      : at && scope
+        ? `place:${at.projectId}:${at.worktreeId ?? ''}:${at.placement ?? ''}`
+        : null;
+
+  // A new head (an amend or rebase can keep every count) is another diff, loaded afresh rather than kept.
+  const scopeKey = scope
+    ? `branch:${scope.base}@${scope.head ?? 'HEAD'}`
+    : 'uncommitted';
+
+  const cacheKey = atKey ? `${atKey}\0${scopeKey}` : null;
 
   const [entry, setEntry] = useState<{
     cacheKey: string | null;
@@ -129,7 +141,7 @@ export function useFileDiffs(
   }>({cacheKey: null, version, edits: new Map()});
 
   useEffect(() => {
-    if (!threadId || !cacheKey || !signature) {
+    if (!at || !cacheKey || !signature) {
       loaded.current = {cacheKey, version, edits: new Map()};
 
       return;
@@ -158,7 +170,7 @@ export function useFileDiffs(
     const timer = setTimeout(
       () => {
         host
-          .getFileDiffs(threadId, stale, scope)
+          .getFileDiffs(at, stale, scope)
           .then(
             (ds): LoadedDiff[] => ds,
             (err): LoadedDiff[] =>
@@ -183,7 +195,7 @@ export function useFileDiffs(
       live = false;
       clearTimeout(timer);
     };
-  }, [threadId, cacheKey, scope, signature, version, enabled]);
+  }, [at, cacheKey, scope, signature, version, enabled]);
 
   return diffs;
 }

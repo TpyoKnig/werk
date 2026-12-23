@@ -41,6 +41,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import {BotFace} from '@/features/bots/bot-face';
 import {useBots} from '@/features/bots/use-bots';
+import {ModThreadBadges} from '@/features/mods';
 import {useSettings} from '@/features/settings/use-settings';
 import {host} from '@/lib/host';
 import {relativeTime} from '@/lib/relative-time';
@@ -65,7 +66,12 @@ function botsForStage(
 ): Bot[] {
   return bots.filter(bot =>
     (bot.triggers ?? []).some(t => {
-      if (!t.enabled || !BOARD_EVENTS.has(t.when.event)) return false;
+      if (
+        !t.enabled ||
+        t.when.source !== 'loop' ||
+        !BOARD_EVENTS.has(t.when.event)
+      )
+        return false;
       const projects = t.when.match?.project;
       if (projects?.length && !projects.includes(projectId)) return false;
       const stages = t.when.match?.stage;
@@ -203,6 +209,7 @@ export function BoardPage({
           triggers.length > 0 &&
           triggers.every(
             t =>
+              t.when.source === 'loop' &&
               t.when.event.startsWith('board.') &&
               t.when.match?.project?.length === 1 &&
               t.when.match.project[0] === project.id,
@@ -617,6 +624,11 @@ export function BoardPage({
                               {relativeTime(b.updatedAt)}
                             </span>
                           </div>
+
+                          <ModThreadBadges
+                            threadId={card.id}
+                            className="flex-wrap"
+                          />
 
                           {b.status === 'sent-back' && b.sentBackReason && (
                             <p className="rounded-[8px] bg-danger/8 px-2 py-1.5 text-[11.5px] leading-snug text-danger">

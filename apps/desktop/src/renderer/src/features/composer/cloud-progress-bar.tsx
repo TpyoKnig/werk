@@ -58,7 +58,9 @@ export function CloudProgressBar({
   useEffect(() => {
     if (startedAt === null) return undefined;
 
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    const timer = window.setInterval(() => {
+      if (!document.hidden) setNow(Date.now());
+    }, 1000);
 
     return () => window.clearInterval(timer);
   }, [startedAt]);

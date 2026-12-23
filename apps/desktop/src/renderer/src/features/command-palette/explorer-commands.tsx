@@ -123,7 +123,7 @@ function filesIn(dir: string, open: ProjectFiles['open']) {
 /** One folder of the project, read with listDir: folders drill in, files open. */
 function folder(dir: string, files: ProjectFiles) {
   return async (): Promise<PaletteCommand[]> => {
-    const entries = await host.listDir(dir);
+    const entries = await host.listDir(dir).catch(() => []);
 
     return [
       ...(dir

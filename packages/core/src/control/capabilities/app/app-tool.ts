@@ -27,6 +27,10 @@ export interface AppToolDef<D extends AppDomain, S extends z.ZodType> {
   revise?(proposed: ProposalOf<D>, revised: ProposalOf<D>): ProposalOf<D>;
   /** Whether the change runs without a card; asks when absent. */
   autoApprove?(proposal: ProposalOf<D>): boolean;
+  /** Ignore standing allow rules for changes governed by a narrower permission. */
+  noRemember?(proposal: ProposalOf<D>): boolean;
+  /** Whether the card needs something only the user can give, so it shows even with Full access. */
+  needsUser?(proposal: ProposalOf<D>): boolean;
   /** Answers a read (`approved` null), or applies the proposal the user approved. */
   run(
     input: z.infer<S>,
@@ -67,6 +71,8 @@ export function appTool<D extends AppDomain, S extends z.ZodType>(
       return {
         decision: def.autoApprove?.(proposal) ? 'allow' : decideApp(),
         action: {kind: 'app', proposal},
+        ...(def.noRemember?.(proposal) && {noRemember: true}),
+        ...(def.needsUser?.(proposal) && {needsUser: true}),
         revise(revised) {
           if (
             revised.kind !== 'app' ||

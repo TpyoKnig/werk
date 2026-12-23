@@ -60,6 +60,7 @@ export interface TelemetryEventMap {
   app_opened: {
     is_signed_in: boolean;
     host_mode: 'local-server' | 'in-process' | 'remote-account' | 'web';
+    /** Workspaces the user has, without bots' own. Absent on web, and when the host didn't start in time. */
     project_count?: number;
     startup_ms?: number;
   };
@@ -127,6 +128,10 @@ export interface TelemetryEventMap {
     provider: string;
     model: string;
     effort?: string;
+    /** Effective context cap in tokens for this turn (model's window lowered by model/thread cap). */
+    context_limit?: number;
+    /** Model's full native context window in tokens. */
+    context_window?: number;
     has_attachments: boolean;
     is_bot: boolean;
     source: 'user' | 'bot' | 'agent' | 'schedule' | 'event';
@@ -170,7 +175,7 @@ export interface TelemetryEventMap {
   // Git, worktrees & code review
   worktree_created: {
     kind: 'local' | 'cloud';
-    source: 'user' | 'agent' | 'board';
+    source: 'user' | 'agent' | 'bot' | 'board' | 'import';
   };
   worktree_merged: {
     source: 'user';
@@ -215,7 +220,7 @@ export interface TelemetryEventMap {
     source: 'user';
   };
   browser_opened: {
-    source: 'user' | 'agent';
+    source: 'user' | 'agent' | 'mod';
   };
   skill_used: {
     kind: 'built-in' | 'project' | 'learned' | 'mcp' | 'runner';
@@ -229,12 +234,19 @@ export interface TelemetryEventMap {
   memory_updated: {
     action: 'remember' | 'update' | 'forget' | 'dream' | 'cleanup';
     source: 'user' | 'agent' | 'dream' | 'observer' | 'watch';
-    scope_kind?: 'user' | 'project' | 'repo' | 'system' | 'team' | 'org';
+    scope_kind?:
+      | 'user'
+      | 'project'
+      | 'group'
+      | 'repo'
+      | 'system'
+      | 'team'
+      | 'org';
     auto_saved?: boolean;
   };
   memory_searched: {
     action: 'search' | 'open' | 'sql';
-    scope_kind?: 'all' | 'user' | 'project' | 'system';
+    scope_kind?: 'all' | 'user' | 'project' | 'named-project' | 'system';
     result_count: number;
     thread_hit_count?: number;
   };
@@ -242,7 +254,15 @@ export interface TelemetryEventMap {
     decision: 'approve' | 'reject' | 'undo' | 'revert' | 'not_relevant';
   };
   memory_page_viewed: {
-    view: 'pending' | 'user' | 'project' | 'repo' | 'system' | 'team' | 'org';
+    view:
+      | 'pending'
+      | 'user'
+      | 'project'
+      | 'group'
+      | 'repo'
+      | 'system'
+      | 'team'
+      | 'org';
   };
   /** Periodic/startup metadata-only count of memory entries and creators (no entry text, topics, or names). */
   memory_snapshot: {
@@ -391,6 +411,33 @@ export interface TelemetryEventMap {
   update_failed: {
     stage: 'check' | 'download' | 'install';
   };
+  // User interview sign-up. Sent unlinked, see `isUnlinkedEvent`.
+  user_interview_prompt_shown: Record<string, never>;
+  user_interview_prompt_dismissed: {
+    /** `closed` is the notice's X, or clearing all notices. */
+    how: 'no_thanks' | 'closed';
+  };
+  /** The sign-up form was opened; from `prompt`, by clicking Sign up on the notice. */
+  user_interview_form_opened: {
+    source: 'prompt' | 'feedback';
+  };
+  user_interview_form_completed: {
+    source: 'prompt' | 'feedback';
+  };
+  /** The form was closed or left without signing up. Quitting the app with it open sends nothing. */
+  user_interview_form_abandoned: {
+    source: 'prompt' | 'feedback';
+    submit_failed: boolean;
+  };
+}
+
+/**
+ * Events that must not be traceable to an install, account or session: a sign-up's time would otherwise match a
+ * person's name and email to their usage. They need a random UUID of their own as `distinctId`, and keep only what
+ * `unlinkProperties` allows.
+ */
+export function isUnlinkedEvent(event: string): boolean {
+  return event.startsWith('user_interview_');
 }
 
 export type TelemetryEventName = keyof TelemetryEventMap;

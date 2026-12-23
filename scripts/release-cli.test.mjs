@@ -22,6 +22,7 @@ function fixture(t) {
       join(dir, cmd),
       `#!/bin/sh
 echo "${cmd} $*" >> "$LOG"
+if [ "${cmd} $1" = 'gcloud container' ]; then echo gke.example.invalid; fi
 `,
       {mode: 0o755},
     );
@@ -85,52 +86,99 @@ test('invalid arguments never dispatch, check credentials or deploy', t => {
   }
 });
 
-test('forwards bumps and desktop aliases to main, without dispatching dry runs', t => {
+test('a desktop preparation requires reviewed notes and cannot dispatch to GitHub', t => {
   const run = fixture(t);
 
-  for (const [args, expected] of [
-    [[], 'target=all'],
-    [['minor'], 'target=all -f version=minor'],
-    [['--desktop-only', 'major'], 'target=desktop -f version=major'],
-    [['--mac-only', '100.0.0'], 'target=desktop -f version=100.0.0'],
+  for (const args of [
+    [],
+    ['minor'],
+    ['--desktop-only', 'major'],
+    ['--mac-only', '1.0.0'],
   ]) {
-    const result = run('release', args);
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(
-      result.commands,
-      `gh workflow run release.yml --ref main -f ${expected}\n`,
-    );
+    const missing = run('release', args);
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /--notes/);
+    assert.equal(missing.commands, '');
   }
 
-  const dry = run('release', ['minor', '--dry-run']);
-  assert.equal(dry.status, 0, dry.stderr);
-  assert.match(dry.stdout, /version=minor/);
-  assert.equal(dry.commands, '');
-});
-
-test('local notes are not silently discarded by workflow dispatch', t => {
-  const run = fixture(t);
-
   for (const key of ['WERK_RELEASE_NOTES', 'LOOP_RELEASE_NOTES']) {
-    const result = run('release', ['--desktop-only'], {[key]: 'notes.md'});
+    const result = run('release', ['--desktop-only'], {
+      [key]: 'nonexistent-notes.md',
+    });
+
     assert.equal(result.status, 1);
-    assert.match(result.stderr, new RegExp(key));
+    assert.match(result.stderr, /nonexistent-notes.md/);
     assert.equal(result.commands, '');
   }
 });
 
-test('a valid cloud dry run only checks prerequisites', t => {
+test('the on-demand command targets main, previews safely and cannot include cloud changes', t => {
   const run = fixture(t);
-  const result = run('release', [
+  const command =
+    'gh workflow run release.yml --repo n8n-io/werk --ref main -f operation=release';
+
+  const preview = run('release', ['--now', '--dry-run']);
+  assert.equal(preview.status, 0, preview.stderr);
+  assert(preview.stdout.includes(command));
+  assert.equal(preview.commands, '');
+  const dispatch = run('release', ['--now']);
+  assert.equal(dispatch.status, 0, dispatch.stderr);
+  assert.equal(dispatch.commands.trim(), command);
+
+  for (const arg of [
+    '--cloud-only',
+    '--target=gke',
+    '--notes=somewhere',
+    'patch',
+  ]) {
+    const invalid = run('release', ['--now', arg]);
+    assert.equal(invalid.status, 1);
+    assert.equal(invalid.commands, '');
+  }
+});
+
+test('cloud-only dispatches the Werk main workflow without a version', t => {
+  const run = fixture(t);
+  const command =
+    'gh workflow run release.yml --repo n8n-io/werk --ref main -f operation=cloud';
+
+  const dry = run('release', [
     '--cloud-only',
     '--target',
     'cloud-run',
     '--dry-run',
   ]);
 
+  assert.equal(dry.status, 0, dry.stderr);
+  assert(dry.stdout.includes(command));
+  assert.equal(dry.commands, '');
+  const dispatch = run('release', ['--cloud-only']);
+  assert.equal(dispatch.status, 0, dispatch.stderr);
+  assert.equal(dispatch.commands.trim(), command);
+
+  for (const bad of [
+    '--desktop-only',
+    '--mac-only',
+    '--no-infra-pr',
+    'minor',
+  ]) {
+    const rejected = run('release', ['--cloud-only', bad]);
+    assert.equal(rejected.status, 1);
+    assert.equal(rejected.commands, '');
+  }
+});
+
+test('a local GKE dry run only checks prerequisites', t => {
+  const result = fixture(t)('release', [
+    '--cloud-only',
+    '--target=gke',
+    '--dry-run',
+    '--no-infra-pr',
+  ]);
+
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(
+  assert.match(
     result.commands,
-    'docker buildx version\ngcloud auth print-access-token\n',
+    /^docker buildx version\ngcloud auth print-access-token\ngcloud container clusters describe [^\n]+\n$/,
   );
 });

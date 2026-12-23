@@ -24,6 +24,14 @@ export interface OpenTabChoice {
   kind: ArtifactKind | 'terminal';
 }
 
+/** A mod's side panel. */
+export interface ModPanelChoice {
+  id: string;
+  title: string;
+  modName: string;
+  icon: ReactNode;
+}
+
 /** Kinds that are coming: listed so the palette shows where it's going, but not selectable yet. */
 const SOON: {key: string; icon: ReactNode; title: string}[] = [];
 
@@ -48,6 +56,8 @@ export function NewArtifactPage({
   onNewBrowser,
   onOpenArtifact,
   onOpenExplorer,
+  modPanels = [],
+  onOpenModPanel,
 }: {
   openTabs: OpenTabChoice[];
   onOpenTab: (id: string) => void;
@@ -62,6 +72,9 @@ export function NewArtifactPage({
   onOpenArtifact: (group: string) => void;
   /** Absent where the project's files aren't at hand, as in the cloud. */
   onOpenExplorer?: () => void;
+  /** Mods can't open tabs, so theirs open in the side panel. */
+  modPanels?: ModPanelChoice[];
+  onOpenModPanel?: (id: string) => void;
 }) {
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
@@ -133,13 +146,24 @@ export function NewArtifactPage({
     run: () => onOpenArtifact(a.group),
   }));
 
+  const mods: Item[] = onOpenModPanel
+    ? modPanels.map(p => ({
+        key: `mod:${p.id}`,
+        icon: p.icon,
+        title: p.title,
+        note: `${p.modName} · side panel`,
+        run: () => onOpenModPanel(p.id),
+      }))
+    : [];
+
   const found = (i: Item) => matches(i.title) || matches(i.note);
 
   const shownCreate = create.filter(i => matches(i.title));
   const shownExisting = [...tabs, ...existing].filter(found);
 
   const shownSoon = SOON.filter(s => matches(s.title));
-  const all = [...shownCreate, ...shownExisting];
+  const shownMods = mods.filter(found);
+  const all = [...shownCreate, ...shownExisting, ...shownMods];
   const current = Math.min(active, all.length - 1);
 
   const onKeyDown = (e: KeyboardEvent) => {
@@ -206,6 +230,11 @@ export function NewArtifactPage({
               Nothing open in this thread yet.
             </p>
           )}
+        </Section>
+      )}
+      {shownMods.length > 0 && (
+        <Section title="From mods">
+          {render(shownMods, shownCreate.length + shownExisting.length)}
         </Section>
       )}
       {q && all.length + shownSoon.length === 0 && (

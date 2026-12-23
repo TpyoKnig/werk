@@ -18,10 +18,15 @@ export const MEMORY_CONTEXT_CHARS = 2000;
  */
 const TOPIC_PREVIEW = 2;
 
+/** How many entries a section without topics lists; the rest are a search away. */
+const FLAT_PREVIEW = 10;
+
 export interface MemorySection {
   /** Heading for the entries, e.g. "Yours" or "github.com/acme/api". */
   title: string;
   entries: readonly MemoryEntry[];
+  /** One list without topic headings, as a named project's memory is kept. */
+  flat?: boolean;
 }
 
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
@@ -91,7 +96,8 @@ const isGoal = (e: MemoryEntry, now: number) =>
  * Memory as every session starts with it, shortest first: current goals, then the core entries (pinned, or picked by
  * dreaming) in full, then an index of the rest grouped by topic: the first `TOPIC_PREVIEW` of each topic, one short
  * line each, and how many more the topic holds, opened with the memory tool. Whatever doesn't fit in `maxChars` is
- * left for the memory tool's search, and the text says so. Entries come in the store's order.
+ * left for the memory tool's search, and the text says so. Entries come in the store's order. A `flat` section has
+ * no topics: its entries follow the core ones as one list, up to `FLAT_PREVIEW`.
  */
 export function renderMemory(
   sections: readonly MemorySection[],
@@ -127,9 +133,16 @@ export function renderMemory(
       .filter(fits);
 
     const topics = new Map<string, MemoryEntry[]>();
+    const others = rest.filter(e => !e.pinned && !e.core);
 
-    for (const e of rest)
-      if (!e.pinned && !e.core)
+    if (s.flat) {
+      core.push(
+        ...others.slice(0, FLAT_PREVIEW).map(memoryIndexLine).filter(fits),
+      );
+
+      left += Math.max(0, others.length - FLAT_PREVIEW);
+    } else
+      for (const e of others)
         topics.set(e.topic, [...(topics.get(e.topic) ?? []), e]);
 
     const byTopic: [string, string[]][] = [];

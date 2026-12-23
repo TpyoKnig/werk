@@ -1,159 +1,172 @@
 name: Release
+run-name: Release · ${{ github.event_name == 'schedule' && 'nightly' || inputs.operation }}
 
-# Manually trigger a release of the cloud server (GCP Cloud Run) and signed/notarized
-# macOS desktop app, Linux AppImage and CLI tarball (published to n8n-io/werk and mirrored to
-# n8n-io/werk-releases during the updater migration), then commit the version bump back to main.
+# Both entry points use the same CI, signing and delivery checks. Enable
+# WERK_NIGHTLY_RELEASES after the first migration release. See docs/releases.md.
 on:
+  schedule:
+    - cron: '17 3 * * *'
+      timezone: Europe/Berlin
   workflow_dispatch:
     inputs:
-      target:
-        description: What to release (mac is an alias for desktop, including Linux)
+      operation:
+        description: Choose release to ship the current main commit, or prepared to stage reviewed release files
+        required: true
         type: choice
-        default: all
-        options:
-          - all
-          - cloud
-          - desktop
-          - mac
-      version:
-        description: patch (default), minor, major or an explicit x.y.z version
+        default: rehearse
+        options: [rehearse, release, prepared, recover, publish, cloud]
+      build_run:
+        description: Original Release build run ID (recover and publish only)
         type: string
-        required: false
-        default: patch
 
 permissions:
   contents: read
 
-# Serialize releases so concurrent triggers never race on the same version.
 concurrency:
   group: release
   cancel-in-progress: false
 
 jobs:
-  prepare:
+  # GitHub hides draft releases from readers. Give only this checkout-free
+  # lookup push access and pass the reserved versions to the read-only planner.
+  drafts:
+    if: >-
+      github.repository == 'n8n-io/werk' && github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'schedule' && vars.WERK_NIGHTLY_RELEASES == 'true') ||
+       inputs.operation == 'release' || inputs.operation == 'prepared')
+    environment: release-draft
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
-      previous_version: ${{ steps.version.outputs.previous_version }}
-      version: ${{ steps.version.outputs.version }}
+      tags: ${{ steps.list.outputs.tags }}
     steps:
-      - name: Require a release from main
+      - name: List reserved draft versions
+        id: list
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
-            echo "::error::Dispatch Release from the main branch."
-            exit 1
-          fi
+          set -euo pipefail
+          # GITHUB_TOKEN omits .permissions on GET /repos/{owner}/{repo};
+          # contents: write above is what grants draft release visibility.
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -cs '[.[][] | select(.draft) | .tag_name | select(test("^v[0-9]+[.][0-9]+[.][0-9]+$"))]')
+          printf 'tags=%s\n' "$tags" >> "$GITHUB_OUTPUT"
+
+  plan:
+    needs: drafts
+    if: >-
+      !cancelled() && github.repository == 'n8n-io/werk' && github.ref == 'refs/heads/main' &&
+      (needs.drafts.result == 'success' || needs.drafts.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      operation: ${{ steps.plan.outputs.operation }}
+      source: ${{ steps.plan.outputs.source }}
+      build: ${{ steps.plan.outputs.build }}
+      target: ${{ steps.plan.outputs.target }}
+      version: ${{ steps.plan.outputs.version }}
+      ci: ${{ steps.plan.outputs.ci }}
+      hash: ${{ steps.plan.outputs.hash }}
+      autopublish: ${{ steps.plan.outputs.autopublish }}
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
-      - name: Reject stale dispatches before resolving the release version
-        run: |
-          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
-            echo "::error::main has changed. Dispatch a new release from main."
-            exit 1
-          fi
-      - name: Check configuration for all selected targets
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.23.0
+          package-manager-cache: false
+      - name: Load the original plan for recovery or promotion
+        if: inputs.operation == 'recover' || inputs.operation == 'publish'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-plan
+          path: ${{ runner.temp }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.build_run }}
+      - name: Select a version and require successful CI on the exact main commit
+        id: plan
         env:
-          TARGET: ${{ inputs.target || 'all' }}
+          GH_TOKEN: ${{ github.token }}
+          OPERATION: ${{ inputs.operation }}
+          BUILD_RUN: ${{ inputs.build_run }}
+          DRAFT_TAGS: ${{ needs.drafts.outputs.tags }}
+          NIGHTLY_ENABLED: ${{ vars.WERK_NIGHTLY_RELEASES }}
+          COMBINED_ENABLED: ${{ vars.WERK_COMBINED_RELEASES }}
+        run: node scripts/release-plan.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: steps.plan.outputs.operation == 'build'
+        with:
+          name: release-plan
+          path: ${{ runner.temp }}/release-plan.json
+          if-no-files-found: error
+          retention-days: 7
+
+  # Rehearsals skip drafts. Without a status check, GitHub also skips every later job.
+  mac:
+    needs: plan
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.plan.outputs.operation == 'build' || needs.plan.outputs.operation == 'rehearse')
+    runs-on: blacksmith-6vcpu-macos-26
+    environment: release-signing
+    timeout-minutes: 60
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.source }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check signing credentials and selected deployment configuration
+        env:
+          OPERATION: ${{ needs.plan.outputs.operation }}
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ needs.plan.outputs.target }}
           HAS_MAC_CERTIFICATE_P12_BASE64: ${{ secrets.MAC_CERTIFICATE_P12_BASE64 != '' }}
           HAS_MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD != '' }}
           HAS_APPLE_ID: ${{ secrets.APPLE_ID != '' }}
           HAS_APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD != '' }}
           HAS_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID != '' }}
-          HAS_RELEASES_REPO_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN != '' }}
           HAS_GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
           HAS_GCP_RELEASE_SERVICE_ACCOUNT: ${{ vars.GCP_RELEASE_SERVICE_ACCOUNT != '' }}
         run: node scripts/release-preflight.mjs
-      - name: Resolve release version
-        id: version
-        env:
-          TARGET: ${{ inputs.target || 'all' }}
-          RELEASE_VERSION: ${{ inputs.version }}
-          GITHUB_TOKEN: ${{ github.token }}
-          RELEASES_REPO_TOKEN: ${{ inputs.target != 'cloud' && secrets.RELEASES_REPO_TOKEN || '' }}
-        run: node scripts/prepare-release.mjs
-
-  cloud:
-    needs: prepare
-    if: ${{ inputs.target != 'desktop' && inputs.target != 'mac' }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+      - name: Cache Electron and electron-builder downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          persist-credentials: false
+          path: |
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+          key: electron-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            electron-${{ runner.os }}-
       - &set-version
-        name: Set release version in apps/desktop/package.json
+        name: Set the version in this build checkout
         env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          node -e "
-            const fs = require('node:fs');
-            const p = 'apps/desktop/package.json';
-            const pkg = JSON.parse(fs.readFileSync(p, 'utf8'));
-            pkg.version = process.env.VERSION;
-            fs.writeFileSync(p, JSON.stringify(pkg, null, 2) + '\n');
-          "
-      # Re-running only failed jobs can reuse prepare's obsolete version and commit.
-      - &fresh-dispatch
-        name: Require a new dispatch for deployment or publication
-        if: github.run_attempt != '1'
-        run: |
-          echo "::error::Dispatch a new release from main instead of re-running an old deployment."
-          exit 1
-      - name: Authenticate to Google Cloud
-        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
-        with:
-          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ vars.GCP_RELEASE_SERVICE_ACCOUNT }}
-      - name: Set up Cloud SDK
-        uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
-      - name: Build and deploy cloud server
+          SOURCE: ${{ needs.plan.outputs.source }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: node scripts/prepare-release.mjs --set-build-version
+      - name: Sign, notarize and stage macOS and CLI
         env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-        run: node scripts/release-cloud.mjs "$VERSION"
-
-  linux:
-    needs: prepare
-    if: ${{ (inputs.target || 'all') != 'cloud' }}
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup
-      - *set-version
-      - uses: ./.github/actions/appimage
-
-  mac:
-    needs: prepare
-    if: ${{ (inputs.target || 'all') != 'cloud' }}
-    runs-on: blacksmith-6vcpu-macos-26
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: ./.github/actions/setup
-      - name: Build, sign, notarize, and stage macOS release
-        env:
+          VERSION: ${{ needs.plan.outputs.version }}
           WERK_STAGE_DIR: ${{ runner.temp }}/desktop-mac
-          WERK_PREVIOUS_VERSION: ${{ needs.prepare.outputs.previous_version }}
-          GITHUB_TOKEN: ${{ github.token }}
-          RELEASES_REPO_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
           CSC_LINK: ${{ secrets.MAC_CERTIFICATE_P12_BASE64 }}
           CSC_KEY_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          POSTHOG_CLI_API_KEY: ${{ secrets.POSTHOG_CLI_API_KEY }}
+          POSTHOG_CLI_API_KEY: ${{ needs.plan.outputs.operation == 'build' && secrets.POSTHOG_CLI_API_KEY || '' }}
           POSTHOG_CLI_PROJECT_ID: ${{ vars.POSTHOG_CLI_PROJECT_ID || '393382' }}
           POSTHOG_CLI_HOST: ${{ vars.POSTHOG_CLI_HOST || 'https://eu.posthog.com' }}
-          VERSION: ${{ needs.prepare.outputs.version }}
         run: node scripts/release-mac.mjs "$VERSION"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -161,92 +174,200 @@ jobs:
           path: ${{ runner.temp }}/desktop-mac
           if-no-files-found: error
           compression-level: 0
-          retention-days: 2
+          retention-days: 7
 
-  publish:
-    needs: [prepare, cloud, linux, mac]
-    # Don't consume the release tag if a combined release cannot commit its version bump.
+  linux:
+    needs: plan
     if: >-
-      always() && !cancelled() &&
-      needs.prepare.result == 'success' &&
-      needs.linux.result == 'success' && needs.mac.result == 'success' &&
-      (inputs.target == 'desktop' || inputs.target == 'mac' || needs.cloud.result == 'success')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.plan.outputs.operation == 'build' || needs.plan.outputs.operation == 'rehearse')
+    runs-on: ubuntu-24.04
     steps:
-      - *fresh-dispatch
+      - *checkout
+      - uses: ./.github/actions/setup
+        with:
+          workspace: '@n8n-werk/desktop'
+      - *set-version
+      - uses: ./.github/actions/appimage
+        with:
+          retention-days: 7
+
+  verify:
+    needs: [plan, mac, linux]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      needs.mac.result == 'success' && needs.linux.result == 'success'
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - uses: ./.github/actions/setup
+        with:
+          workspace: '@n8n-werk/cli'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: desktop-*
+          path: ${{ runner.temp }}/assets
           merge-multiple: true
-      - name: Publish both desktop builds and the CLI together
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-          GITHUB_TOKEN: ${{ github.token }}
-          RELEASES_REPO_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
-        run: |
-          cp "n8n-Werk-$VERSION-linux-x86_64.AppImage" n8n-Werk-linux-x86_64.AppImage
-          ASSETS=(
-            "n8n-Werk-$VERSION-mac.dmg" n8n-Werk-mac.dmg Loop-mac.dmg
-            "n8n-Werk-$VERSION-mac.zip" "n8n-Werk-$VERSION-mac.zip.blockmap" latest-mac.yml
-            "werk-cli-$VERSION.tgz" "loop-cli-$VERSION.tgz"
-            "n8n-Werk-$VERSION-linux-x86_64.AppImage" n8n-Werk-linux-x86_64.AppImage latest-linux.yml
-          )
-          GH_TOKEN="$GITHUB_TOKEN" gh release create "v$VERSION" --repo n8n-io/werk --target "$GITHUB_SHA" --latest \
-            --title "n8n Werk $VERSION" --notes-file notes.md "${ASSETS[@]}"
-          # Bridge mirror so existing installs (<= v0.1.93, including loop-releases redirects) auto-update onto n8n-io/werk.
-          GH_TOKEN="$RELEASES_REPO_TOKEN" gh release create "v$VERSION" --repo n8n-io/werk-releases --latest \
-            --title "n8n Werk $VERSION" --notes-file notes.md "${ASSETS[@]}"
-
-  commit-version:
-    needs: [prepare, cloud, publish]
-    if: >-
-      always() &&
-      github.ref == 'refs/heads/main' &&
-      needs.prepare.result == 'success' &&
-      !cancelled() &&
-      (inputs.target == 'desktop' || inputs.target == 'mac' || needs.cloud.result == 'success') &&
-      (inputs.target == 'cloud' || needs.publish.result == 'success')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: needs.plan.outputs.operation == 'build'
         with:
-          ref: main
-      - name: Commit and push version bump
+          name: release-plan
+          path: ${{ runner.temp }}
+      - name: Verify all staged files and both updater manifests
+        env: &evidence
+          SOURCE: ${{ needs.plan.outputs.source }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          BUILD_RUN: ${{ needs.plan.outputs.build }}
+          CI_RUN: ${{ needs.plan.outputs.ci }}
+          OPERATION: ${{ needs.plan.outputs.operation }}
+          PLAN_HASH: ${{ needs.plan.outputs.hash }}
+          TARGET: ${{ needs.plan.outputs.target }}
+          AUTOPUBLISH: ${{ needs.plan.outputs.autopublish }}
+        run: node scripts/release-assets.mjs
+      - name: Install the staged CLI outside the checkout and exercise both commands
+        working-directory: apps/cli
         env:
-          PREVIOUS_VERSION: ${{ needs.prepare.outputs.previous_version }}
-          VERSION: ${{ needs.prepare.outputs.version }}
+          VERSION: ${{ needs.plan.outputs.version }}
         run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          npm install -g --prefix "$RUNNER_TEMP/werk" "$RUNNER_TEMP/assets/werk-cli-$VERSION.tgz"
+          "$RUNNER_TEMP/werk/bin/loop" --help
+          node --import tsx --import @n8n-werk/host/raw-loader scripts/smoke.mjs "$RUNNER_TEMP/werk/bin/werk"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: needs.plan.outputs.operation == 'build'
+        with:
+          name: release-evidence
+          path: ${{ runner.temp }}/release-evidence.json
+          if-no-files-found: error
+          retention-days: 7
 
-          node -e "
-            const fs = require('node:fs');
-            const p = 'apps/desktop/package.json';
-            const pkg = JSON.parse(fs.readFileSync(p, 'utf8'));
-            if (pkg.version !== process.env.PREVIOUS_VERSION && pkg.version !== process.env.VERSION) {
-              throw new Error('Version on main changed during release; refusing to overwrite it.');
-            }
-            pkg.version = process.env.VERSION;
-            fs.writeFileSync(p, JSON.stringify(pkg, null, 2) + '\n');
-          "
+  draft:
+    needs: [plan, verify]
+    if: >-
+      always() && !cancelled() && needs.plan.result == 'success' &&
+      ((needs.plan.outputs.operation == 'build' && needs.verify.result == 'success') ||
+       needs.plan.outputs.operation == 'recover' || needs.plan.outputs.operation == 'publish')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment: release-draft
+    permissions:
+      actions: read
+      contents: write
+    outputs:
+      id: ${{ steps.draft.outputs.id }}
+      live: ${{ steps.draft.outputs.live }}
+    env: *evidence
+    steps:
+      - &publisher-checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.operation == 'build' && needs.plan.outputs.source || github.sha }}
+          persist-credentials: false
+      - *node
+      - &download-plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-plan
+          path: ${{ runner.temp }}
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.plan.outputs.build }}
+      - &download-evidence
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-evidence
+          path: ${{ runner.temp }}
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.plan.outputs.build }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: needs.plan.outputs.operation != 'publish'
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/assets
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.plan.outputs.build }}
+      - name: Stage or verify the existing draft by run, commit and file hashes
+        id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release-publish.mjs
 
-          git add apps/desktop/package.json
-          if git diff --cached --quiet; then
-            echo "apps/desktop/package.json already at $VERSION."
-            exit 0
-          fi
+  cloud:
+    needs: [plan, draft]
+    if: >-
+      always() && !cancelled() && needs.plan.result == 'success' &&
+      (needs.plan.outputs.operation == 'cloud' ||
+       (needs.plan.outputs.operation == 'publish' && needs.plan.outputs.target == 'all' &&
+        needs.draft.result == 'success' && needs.draft.outputs.live == 'false'))
+    runs-on: ubuntu-latest
+    environment: release-cloud
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      revision: ${{ steps.deploy.outputs.revision }}
+      digest: ${{ steps.deploy.outputs.digest }}
+    steps:
+      - *checkout
+      - *node
+      - name: Check Cloud Run configuration
+        env:
+          OPERATION: ${{ needs.plan.outputs.operation }}
+          GH_TOKEN: ${{ github.token }}
+          TARGET: cloud
+          HAS_GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
+          HAS_GCP_RELEASE_SERVICE_ACCOUNT: ${{ vars.GCP_RELEASE_SERVICE_ACCOUNT != '' }}
+        run: node scripts/release-preflight.mjs
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_RELEASE_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Deploy the tested commit and verify the serving revision
+        id: deploy
+        env:
+          WERK_CLOUD_SOURCE: ${{ needs.plan.outputs.source }}
+        run: node scripts/release-cloud.mjs --target=cloud-run
 
-          git commit -m "chore: release v$VERSION [skip ci]"
-          for attempt in 1 2 3; do
-            if git push origin HEAD:main; then
-              exit 0
-            fi
-            echo "Push failed (attempt $attempt); rebasing on origin/main..."
-            git pull --rebase origin main
-          done
-          exit 1
+  publish:
+    needs: [plan, draft, cloud]
+    if: >-
+      always() && !cancelled() && needs.plan.result == 'success' &&
+      needs.draft.result == 'success' &&
+      (needs.plan.outputs.operation == 'publish' ||
+       (needs.plan.outputs.operation == 'build' && needs.plan.outputs.autopublish == 'true' &&
+        needs.plan.outputs.target == 'desktop')) &&
+      (needs.plan.outputs.target == 'desktop' || needs.draft.outputs.live == 'true' ||
+       needs.cloud.result == 'success')
+    runs-on: ubuntu-latest
+    environment: ${{ github.event_name == 'schedule' && 'release-nightly' || 'release' }}
+    permissions:
+      actions: read
+      contents: write
+    outputs:
+      public: ${{ steps.publish.outputs.public }}
+      id: ${{ steps.publish.outputs.id }}
+    env: *evidence
+    steps:
+      - *publisher-checkout
+      - *node
+      - *download-plan
+      - *download-evidence
+      - name: Publish the verified draft at the original tested SHA
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPERATION: promote
+          RELEASE_ID: ${{ needs.draft.outputs.id }}
+          CLOUD_REVISION: ${{ needs.cloud.outputs.revision }}
+          CLOUD_DIGEST: ${{ needs.cloud.outputs.digest }}
+        run: node scripts/release-publish.mjs
+
+  delivery:
+    needs: publish
+    if: >-
+      always() && !cancelled() && needs.publish.result == 'success' &&
+      needs.publish.outputs.public == 'true'
+    uses: ./.github/workflows/release-delivery.yml
+    with:
+      release_id: ${{ needs.publish.outputs.id }}

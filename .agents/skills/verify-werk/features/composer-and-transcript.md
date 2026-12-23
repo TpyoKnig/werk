@@ -28,6 +28,34 @@ pnpm werkctl snapshot --root main --task t
 End state: `DisclosureTriangle "Worked for 1s"`, text "Created", `button "hello.txt"`; the file is in
 `$TMPDIR/loop-verify/<hash>/repos/demo/hello.txt`. After `reload` the same lines are there.
 
+Copy a reply and part of it on macOS (`scripts/reply-copy.json`). This replaces the system clipboard.
+Start in a new thread. Run `printf 'clipboard check' | pbcopy` before **each** copy and compare immediately
+afterward, so stale content cannot mask a failed copy:
+
+```sh
+pnpm werkctl model .agents/skills/verify-werk/scripts/reply-copy.json --task t
+pnpm werkctl send 'Show formatted text' --task t
+pnpm werkctl wait-settle --task t
+pnpm werkctl snapshot --root main --task t
+pnpm werkctl click button 'Copy as Markdown' --task t
+pnpm werkctl wait-settle --task t
+node -p "require('./.agents/skills/verify-werk/scripts/reply-copy.json').turns[0].say" | cmp - <(pbpaste; echo)
+```
+
+Drag from the second `listitem` ref back to the start of “Keep” (`--to 403,206` at the default size; check the
+screenshot). Use `press Meta+C` then repeat the drag and `click button 'Copy ⌘C'`. Both must match the middle of
+the reply exactly, including the blank lines, link destination, inline code and list markers:
+
+```sh
+node -p "require('./.agents/skills/verify-werk/scripts/reply-copy.json').turns[0].say.split('\n\n').slice(1,-1).join('\n\n')" | cmp - <(pbpaste; echo)
+```
+
+Then `send 'Check comments'`, wait for settle, and `click button 'Copy as Markdown' --nth 1`. Only the final
+`There are **no comments**.` should be copied, not the progress update in the folded work or the first reply.
+Send once more for boundary cases: select through the first word and space of the bold phrase (`One **bold** `),
+across the hard break (one newline, not two), and from the parent into the nested item (separate lines).
+Select from “Inner two” through “Fifth”: the outer list must start at 4, the inner at 2.
+
 Copy a fenced block on macOS (`scripts/markdown-copy.json`). This replaces the system clipboard.
 Start in a new thread:
 

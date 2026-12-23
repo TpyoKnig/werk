@@ -196,8 +196,9 @@ function localPty(opts: BoxPtyOptions): BoxPty {
       : '/bin/sh';
 
   const inner =
+    `stty cols ${opts.cols} rows ${opts.rows} 2>/dev/null; ` +
     `printf '\\033]7798;loop-tty=%s\\007' "$(tty)"; ` +
-    `stty cols ${opts.cols} rows ${opts.rows} 2>/dev/null; exec ${shell} -l`;
+    `exec ${shell} -l`;
 
   const [program, args] =
     process.platform === 'darwin'
@@ -219,16 +220,32 @@ function localPty(opts: BoxPtyOptions): BoxPty {
   let killed = false;
   let tty: string | null = null;
   let size: {cols: number; rows: number} | null = null;
+  let resizing = false;
   // Output before the terminal is named, held so the mark is taken out whole even when split across chunks.
   let head: string | null = '';
 
   const setSize = () => {
-    if (!tty || !size || killed) return;
+    if (!tty || !size || killed || resizing) return;
     const {cols, rows} = size;
     size = null;
-    spawn('/bin/sh', ['-c', `stty cols ${cols} rows ${rows} < ${shq(tty)}`], {
-      stdio: 'ignore',
-    }).on('error', () => {});
+    resizing = true;
+    const proc = spawn(
+      '/bin/sh',
+      ['-c', `stty cols ${cols} rows ${rows} < ${shq(tty)}`],
+      {stdio: 'ignore'},
+    );
+
+    let finished = false;
+
+    const done = () => {
+      if (finished) return;
+      finished = true;
+      resizing = false;
+      setSize();
+    };
+
+    proc.once('error', done);
+    proc.once('close', done);
   };
 
   const fromShell = (s: string) => {
@@ -277,7 +294,18 @@ function localPty(opts: BoxPtyOptions): BoxPty {
     kill() {
       if (killed) return;
       killed = true;
-      child.kill('SIGHUP');
+      child.stdin.end();
+      child.kill('SIGTERM');
+      const timer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // Process already exited.
+        }
+      }, 500);
+
+      timer.unref();
+      child.once('exit', () => clearTimeout(timer));
     },
   };
 }

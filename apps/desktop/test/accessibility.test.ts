@@ -12,7 +12,16 @@ import {
 } from '../src/renderer/src/lib/accessibility.ts';
 import {flash, scrollBehavior} from '../src/renderer/src/lib/motion.ts';
 import {
+  BUILT_IN_PHRASES,
+  DEFAULT_PHRASES,
+  MAX_PHRASE_LENGTH,
+  MAX_PHRASES,
+  cleanPhrases,
+  getPhrases,
   getWords,
+  isRotatingWords,
+  resetPhrases,
+  setPhrases,
   setWorkingWords,
 } from '../src/renderer/src/lib/working-words.ts';
 
@@ -109,6 +118,7 @@ test('Loop follows device changes, then keeps an explicit preference across wind
     increaseContrast: true,
     screenReader: true,
     announceProgress: true,
+    showLineCounts: false,
   });
 
   motion.matches = false;
@@ -128,7 +138,7 @@ test('Loop follows device changes, then keeps an explicit preference across wind
 test('Use the existing word preferences and save Off separately from motion', () => {
   const key = 'rokura:working-words';
 
-  for (const value of ['plain', 'playful', 'off']) {
+  for (const value of ['plain', 'playful', 'custom', 'off']) {
     values.set(key, value);
     assert.equal(getWords(), value);
   }
@@ -138,6 +148,85 @@ test('Use the existing word preferences and save Off separately from motion', ()
   setWorkingWords('off');
   assert.equal(values.get(key), 'off');
   assert.equal(reducedMotion(), false);
+});
+
+test('Custom phrases fall back to defaults and persist', () => {
+  const key = 'rokura:working-words-list';
+
+  assert.deepEqual(getPhrases(), DEFAULT_PHRASES);
+  assert.equal(DEFAULT_PHRASES.length, 5);
+  setPhrases([' One ', '', 'Two']);
+  assert.deepEqual(getPhrases(), ['One', 'Two']);
+  values.set(key, 'not json');
+  assert.deepEqual(getPhrases(), DEFAULT_PHRASES);
+  setPhrases(['']);
+  assert.deepEqual(getPhrases(), DEFAULT_PHRASES);
+});
+
+test('Custom phrases are stable until changed, reset to defaults', () => {
+  setPhrases(['A', 'B']);
+  assert.equal(getPhrases(), getPhrases());
+  const first = getPhrases();
+  setPhrases(['A', 'B', 'C']);
+  assert.notEqual(getPhrases(), first);
+  assert.deepEqual(getPhrases(), ['A', 'B', 'C']);
+  assert.equal(
+    JSON.parse(values.get('rokura:working-words-list') ?? '[]').length,
+    3,
+  );
+
+  resetPhrases();
+  assert.equal(values.has('rokura:working-words-list'), false);
+  assert.deepEqual(getPhrases(), DEFAULT_PHRASES);
+});
+
+test('Custom phrases ignore non-string entries and survive blocked storage', t => {
+  const key = 'rokura:working-words-list';
+  values.set(key, JSON.stringify(['Keep', 3, null, '  ', ' Me ']));
+  assert.deepEqual(getPhrases(), ['Keep', 'Me']);
+  values.set(key, '{"not":"a list"}');
+  assert.deepEqual(getPhrases(), DEFAULT_PHRASES);
+  values.delete(key);
+  t.mock.method(storage, 'setItem', () => {
+    throw new Error('Storage blocked');
+  });
+
+  setPhrases(['Memory only']);
+  assert.deepEqual(getPhrases(), ['Memory only']);
+  resetPhrases();
+});
+
+test('Custom phrases deduplicate, clamp length and count, and sync across windows', () => {
+  assert.deepEqual(DEFAULT_PHRASES, BUILT_IN_PHRASES.slice(0, 5));
+  assert.equal(isRotatingWords('playful'), true);
+  assert.equal(isRotatingWords('custom'), true);
+  assert.equal(isRotatingWords('plain'), false);
+  assert.equal(isRotatingWords('off'), false);
+
+  assert.deepEqual(
+    cleanPhrases(['One', 'Two', '  One  ', '', '   \t\r\n ', 'Three', 'Two']),
+    ['One', 'Two', 'Three'],
+  );
+
+  const long = 'a'.repeat(MAX_PHRASE_LENGTH + 40);
+  const cleanedLong = cleanPhrases([long]);
+  assert.equal(cleanedLong[0]?.length, MAX_PHRASE_LENGTH);
+
+  const many = Array.from({length: MAX_PHRASES + 25}, (_, i) => `Phrase ${i}`);
+  assert.equal(cleanPhrases(many).length, MAX_PHRASES);
+
+  // Whitespace-only input falls back to defaults.
+  setPhrases(['   ', '\t', '\r\n']);
+  assert.deepEqual(getPhrases(), DEFAULT_PHRASES);
+
+  // Cross-window storage event refreshes cached phrases.
+  const key = 'rokura:working-words-list';
+  values.set(key, JSON.stringify(['From other window']));
+  view.dispatchEvent(Object.assign(new Event('storage'), {key}));
+  assert.deepEqual(getPhrases(), ['From other window']);
+
+  resetPhrases();
+  assert.deepEqual(getPhrases(), DEFAULT_PHRASES);
 });
 
 test('Increase contrast style stays after user theme styles in document head', async () => {
@@ -152,6 +241,25 @@ test('Increase contrast style stays after user theme styles in document head', a
     styles.map(s => s.id),
     ['user-theme', 'accessibility-contrast'],
   );
+});
+
+test('showLineCounts persists and syncs across windows via storage events', () => {
+  const key = 'rokura:accessibility';
+  setAccessibility({showLineCounts: true});
+  assert.equal(JSON.parse(values.get(key) ?? '{}').showLineCounts, true);
+
+  let notified = 0;
+  const unsubscribe = subscribeAccessibility(() => {
+    notified++;
+  });
+
+  values.set(key, JSON.stringify({showLineCounts: false}));
+  view.dispatchEvent(Object.assign(new Event('storage'), {key}));
+  assert.equal(notified, 1);
+
+  setAccessibility({reduceMotion: false});
+  assert.equal(JSON.parse(values.get(key) ?? '{}').showLineCounts, false);
+  unsubscribe();
 });
 
 test('Preferences still work when the browser blocks storage', t => {

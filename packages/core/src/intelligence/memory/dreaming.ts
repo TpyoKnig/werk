@@ -13,7 +13,7 @@ import {searchWords} from '../../shared/bm25.ts';
 import {ROLE} from '../../shared/constants.ts';
 import {withTimeout} from '../../shared/signal.ts';
 import {DAY_MS as DAY} from '../../shared/units.ts';
-import {DREAM_SYSTEM} from './dream-prompts.ts';
+import {dreamSystem} from './dream-prompts.ts';
 import {
   DREAM_LINE,
   DREAM_VERBS,
@@ -30,7 +30,8 @@ import {type MemoryModel, type MemoryUsage, trackedCall} from './types.ts';
  * thread they came from: confirming, fixing or dropping them. Filing (topics, cues, checks, the core set) and
  * rewordings that keep what an entry says are made directly in a project's memory and can be undone from the
  * history; anything that removes an entry, marks it out of date or changes what it says waits for the user, in every
- * scope. Plain function over a store, so a desktop timer or a server cron can run it.
+ * scope. A named project's memory (a `group` scope) is a flat list: nothing is filed under topics, added or moved out
+ * of it, and any change to what a pinned entry says waits for the user. Plain function over a store, so a desktop timer or a server cron can run it.
  */
 
 export interface DreamInput {
@@ -297,13 +298,16 @@ export async function dream(input: DreamInput): Promise<DreamResult> {
     generateText({
       model: input.model.model,
       providerOptions: input.model.providerOptions,
-      system: DREAM_SYSTEM,
+      system: dreamSystem(scope.kind),
       messages: [
         {
           role: ROLE.user,
           content: [
             `scope: ${scope.kind}`,
-            `topics: ${[...topics].join(', ')}`,
+            // A named project's memory is one flat list: no topics to choose from.
+            ...(scope.kind === 'group'
+              ? []
+              : [`topics: ${[...topics].join(', ')}`]),
             entries
               .map(e => {
                 const from = e.evidence?.from
@@ -328,7 +332,12 @@ export async function dream(input: DreamInput): Promise<DreamResult> {
                   ? ` [gone from the code: ${gone[e.id]!.join(', ')}]`
                   : '';
 
-                return `${memoryEntryLine(e, unpiped(e.text))}${from}${read}${often}${cues}${when}${missing}`;
+                const pinned =
+                  scope.kind === 'group' && e.pinned
+                    ? ' [pinned by the user]'
+                    : '';
+
+                return `${memoryEntryLine(e, unpiped(e.text))}${pinned}${from}${read}${often}${cues}${when}${missing}`;
               })
               .join('\n'),
             ...sections,
@@ -360,6 +369,11 @@ export async function dream(input: DreamInput): Promise<DreamResult> {
   let proposed = 0;
   let applied = 0;
 
+  // What the user pinned in a named project's memory is theirs to change: anything but bookkeeping waits for them.
+  const pinned = new Set(
+    scope.kind === 'group' ? entries.filter(e => e.pinned).map(e => e.id) : [],
+  );
+
   for (const p of proposals) {
     // A change touching the user's own memory waits for them, wherever it's going; elsewhere only what keeps an
     // entry's meaning is made directly.
@@ -367,7 +381,8 @@ export async function dream(input: DreamInput): Promise<DreamResult> {
       input.applyUserScope === true ||
       (p.scope.kind !== 'user' &&
         scope.kind !== 'user' &&
-        keepsMeaning(p, entries));
+        keepsMeaning(p, entries) &&
+        !('entryId' in p.change && pinned.has(p.change.entryId)));
 
     try {
       // Bookkeeping (checked, core, links, cues, the topic an entry is filed under) never needs asking, nor does
@@ -482,12 +497,13 @@ export function parseDream(
 ): MemoryProposalInput[] {
   const p = newDreamParse(entries, scope, source, opts);
   const {out, base, profile} = p;
+  const flat = scope.kind === 'group';
 
   for (const raw of fullIds(text, entries).split('\n')) {
     const line = raw.replace(/^\s*[-*]\s*/, '').trim();
     const m = DREAM_LINE.exec(line);
 
-    if (!m) continue;
+    if (!m || (flat && NOT_FOR_GROUP.has(m[1]!))) continue;
     const split = m[2]!.split('|').map(s => s.trim());
     // Free text is the last field (ADD's the one before the threads); a `|` inside it is part of the text.
     const parts =
@@ -500,7 +516,8 @@ export function parseDream(
     DREAM_VERBS[m[1] as DreamVerb](p, parts, m[2]!);
   }
 
-  if (opts.topics) fileUnder(out, entries, opts.topics);
+  if (flat) dropTopics(out);
+  else if (opts.topics) fileUnder(out, entries, opts.topics);
 
   // The core set: only when the model named one, and only what changes.
   const {core} = p;
@@ -531,6 +548,26 @@ export function parseDream(
   }
 
   return out;
+}
+
+/**
+ * Verbs a named project's memory ignores: it has no topics and no profile, and a tidy-up neither adds entries to it
+ * nor moves them out to a system's.
+ */
+const NOT_FOR_GROUP: ReadonlySet<string> = new Set([
+  'RETOPIC',
+  'PROFILE',
+  'MOVE',
+  'ADD',
+]);
+
+/** Takes the topic out of every change, for a memory that has none; the rest of each change stays. */
+function dropTopics(out: MemoryProposalInput[]): void {
+  for (const p of out) {
+    if (p.change.kind === 'remove' || !('topic' in p.change.fields)) continue;
+    const {topic: _, ...fields} = p.change.fields;
+    p.change = {...p.change, fields} as typeof p.change;
+  }
 }
 
 /** The shortest start of an id the model may abbreviate an entry to, after `m_`. */

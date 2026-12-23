@@ -28,6 +28,19 @@ import {
 } from '../src/triggers/loop-source.ts';
 import {TriggerHub} from '../src/triggers/trigger-hub.ts';
 
+test('app summaries show filters without account identifiers', () => {
+  assert.equal(
+    describeTrigger({
+      source: 'mcp',
+      name: 'conveyor',
+      event: 'conveyor.run',
+      account: 'private',
+      arguments: {runId: 1995},
+    }),
+    'Conveyor run · Run ID: 1995',
+  );
+});
+
 const failed: TriggerEvent = {
   source: 'loop',
   type: 'thread.finished',

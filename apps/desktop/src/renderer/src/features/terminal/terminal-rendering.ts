@@ -13,6 +13,7 @@ import {isLightTerminal} from '../../../../shared/terminal-themes';
 interface TerminalRendering {
   update: () => void;
   refresh: () => void;
+  setSuspended: (suspended: boolean) => void;
   dispose: () => void;
 }
 
@@ -27,6 +28,8 @@ export function installTerminalRendering(
   let webgl: WebglAddon | undefined;
   let images: ImageAddon | undefined;
   let disposed = false;
+  let suspended = false;
+  let gpuActive = false;
 
   const refresh = () => {
     if (disposed) return;
@@ -36,8 +39,8 @@ export function installTerminalRendering(
 
   const update = () => {
     const next = getTerminalSettings();
-    const useGpu = !preview && next.gpuAcceleration;
-    const prevGpu = !preview && Boolean(previous?.gpuAcceleration);
+    const useGpu = !preview && !suspended && next.gpuAcceleration;
+    const prevGpu = gpuActive;
 
     const background = terminal.options.theme?.background ?? '';
     frame.style.backgroundColor = background;
@@ -59,6 +62,7 @@ export function installTerminalRendering(
     if (previous?.ligatures !== next.ligatures || prevGpu !== useGpu) {
       webgl?.dispose();
       webgl = undefined;
+      gpuActive = false;
       ligatures?.dispose();
       ligatures = undefined;
 
@@ -77,11 +81,16 @@ export function installTerminalRendering(
           const addon = new WebglAddon();
           addon.onContextLoss(() => {
             addon.dispose();
-            if (webgl === addon) webgl = undefined;
+
+            if (webgl === addon) {
+              webgl = undefined;
+              gpuActive = false;
+            }
           });
 
           terminal.loadAddon(addon);
           webgl = addon;
+          gpuActive = true;
         } catch {
           // A window can have a limited number of WebGL contexts.
         }
@@ -119,6 +128,12 @@ export function installTerminalRendering(
   return {
     update,
     refresh,
+    setSuspended(nextSuspended: boolean) {
+      if (disposed || suspended === nextSuspended) return;
+      suspended = nextSuspended;
+      update();
+      if (!suspended) refresh();
+    },
     dispose() {
       disposed = true;
       fonts?.removeEventListener('loadingdone', refresh);

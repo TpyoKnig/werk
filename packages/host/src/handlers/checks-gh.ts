@@ -11,6 +11,7 @@ import {z} from 'zod';
 export type GhFailure =
   | {kind: 'no-gh'}
   | {kind: 'no-auth'}
+  | {kind: 'detached-head'}
   | {kind: 'no-pr'}
   | {kind: 'no-checks'}
   | {kind: 'other'; message: string};
@@ -22,6 +23,8 @@ export function classifyGhError(
 ): GhFailure {
   if (code === 'ENOENT') return {kind: 'no-gh'};
   if (/gh auth login/i.test(stderr)) return {kind: 'no-auth'};
+  if (/not on any branch|detached HEAD/i.test(stderr))
+    return {kind: 'detached-head'};
   if (/no pull requests found/i.test(stderr)) return {kind: 'no-pr'};
   if (/no checks reported/i.test(stderr)) return {kind: 'no-checks'};
 
@@ -179,6 +182,10 @@ interface ThreadsResponse {
             id: string;
             isResolved: boolean;
             path: string | null;
+            line?: number | null;
+            diffSide: 'LEFT' | 'RIGHT';
+            startLine?: number | null;
+            startDiffSide?: 'LEFT' | 'RIGHT' | null;
             comments?: {nodes?: CommentNode[]};
           }[];
         };
@@ -199,6 +206,11 @@ export function parseReviewThreads(json: string): PrThread[] {
         id: n.id,
         resolved: n.isResolved,
         path: n.path,
+        // LEFT coordinates refer to the base file, not the version we open.
+        line:
+          (n.startDiffSide === 'RIGHT' ? n.startLine : null) ??
+          (n.diffSide === 'RIGHT' ? n.line : null) ??
+          null,
         comments: (n.comments?.nodes ?? []).map(c => ({
           id: c.databaseId,
           author: c.author?.login ?? null,
@@ -228,11 +240,12 @@ export function parsePrComments(json: string): PrComment[] {
 
 /** Subtle footer appended to GitHub pull request descriptions created from n8n Werk. */
 export const PR_FOOTER =
-  '<sub><img src="https://guidelines.n8n.design/downloads/logo/symbol/n8n-symbol-accent.svg" height="10" alt="n8n Werk" />&nbsp; Made with **n8n Werk**</sub>';
+  '<sub><a href="https://github.com/n8n-io/werk"><img src="https://guidelines.n8n.design/downloads/logo/symbol/n8n-symbol-accent.svg" height="10" alt="n8n Werk" /></a>&nbsp; Made with [**n8n Werk**](https://github.com/n8n-io/werk)</sub>';
 
 /** Appends the n8n Werk footer to a PR description unless it is already present. */
 export function appendPrFooter(body: string): string {
   if (
+    body.includes('Made with [**n8n Werk**]') ||
     body.includes('Made with **n8n Werk**') ||
     body.includes('Made with **n8n Loop**')
   )

@@ -44,6 +44,7 @@ if (a === 'repo' && b === 'view') {
   process.stdout.write('{"nameWithOwner":"acme/app"}');
 } else if (a === 'pr' && b === 'view') {
   if (mode === 'no-pr') fail('no pull requests found for branch\\n');
+  if (mode === 'detached') fail('could not determine current branch: failed to run git: not on any branch\\n');
   const head = execFileSync('git', ['branch', '--show-current'], {encoding: 'utf8'}).trim();
   process.stdout.write(JSON.stringify({number: 7, title: 'T', state: 'OPEN', url: 'https://github.com/acme/app/pull/7',
     isDraft: false, reviewDecision: null, mergeStateStatus: null, mergeable: null, baseRefName: 'main', headRefName: head}));
@@ -345,6 +346,23 @@ test('the repository is looked up once per checkout, but only once gh has found 
   assert.equal(repoViews(), 1);
   assert.equal((await host.handlers.getChecks(feat)).kind, 'pr');
   assert.equal(repoViews(), 0);
+
+  await host.dispose(0);
+});
+
+test('getChecks returns unavailable detached-head cleanly on a detached HEAD', async () => {
+  const {host, worktree, feat} = await setup();
+  git(worktree, 'checkout', '--detach', 'HEAD');
+  process.env.FAKE_GH_MODE = 'detached';
+
+  try {
+    assert.deepEqual(await host.handlers.getChecks(feat), {
+      kind: 'unavailable',
+      reason: 'detached-head',
+    });
+  } finally {
+    delete process.env.FAKE_GH_MODE;
+  }
 
   await host.dispose(0);
 });

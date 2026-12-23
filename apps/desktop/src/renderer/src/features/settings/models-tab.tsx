@@ -50,6 +50,7 @@ import {Tooltip, TooltipContent, TooltipTrigger} from '@/components/ui/tooltip';
 import {host} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 import {
+  bifrostRoute,
   capitalize,
   contextLimitOptions,
   formatTokens,
@@ -316,6 +317,7 @@ function FavoriteModelsSection({
                               const isFav = favMap.has(m.id);
                               const isFocused = focusedModel?.id === m.id;
                               const authBadge = modelAuthBadge(m, credentials);
+                              const route = bifrostRoute(m);
 
                               return (
                                 <CommandItem
@@ -332,6 +334,11 @@ function FavoriteModelsSection({
                                   <span className="min-w-0 truncate">
                                     {m.name}
                                   </span>
+                                  {route && (
+                                    <span className="shrink-0 text-muted-soft">
+                                      {route}
+                                    </span>
+                                  )}
                                   {authBadge && (
                                     <ModelAuthBadge badge={authBadge} />
                                   )}
@@ -340,7 +347,9 @@ function FavoriteModelsSection({
                                   )}
                                   <CommandMeta className="pl-2">
                                     {formatTokens(
-                                      m.contextLimit ?? m.contextWindow,
+                                      favMap.get(m.id)?.contextLimit ??
+                                        m.contextLimit ??
+                                        m.contextWindow,
                                     )}
                                   </CommandMeta>
                                 </CommandItem>
@@ -404,10 +413,8 @@ function FavoriteModelsSection({
                               label={formatTokens(n)}
                               checked={n === currentContext}
                               onClick={() =>
-                                addOrUpdate(focusedModel, {
-                                  contextLimit:
-                                    n >= focusedModel.contextWindow ? null : n,
-                                })
+                                // The full window is kept as a number, or the favorite falls back to the model's lower default cap.
+                                addOrUpdate(focusedModel, {contextLimit: n})
                               }
                             />
                           ))}
@@ -457,8 +464,10 @@ function FavoriteModelsSection({
           favorites.map(({fav, model: m}) => {
             const eff = fav.effort ?? m.effort;
             const ctx = fav.contextLimit ?? m.contextLimit ?? m.contextWindow;
+            const route = bifrostRoute(m);
             const detail = [
               modelGroupLabel(m, credentials),
+              route,
               m.reasoning && eff ? effortLabel(m, eff) : null,
               m.supportsFast && (fav.fast ?? m.fast) ? 'Fast' : null,
               `${formatTokens(ctx)} context`,
@@ -511,7 +520,7 @@ function FavoriteModelsSection({
                   variant="ghost"
                   size="icon-sm"
                   title="Remove from favorites"
-                  aria-label={`Remove ${m.name} from favorites`}
+                  aria-label={`Remove ${m.name}${route ? ` via ${route}` : ''} from favorites`}
                   className="text-muted-ink hover:text-ink"
                   onClick={e => {
                     e.stopPropagation();

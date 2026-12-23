@@ -269,7 +269,110 @@ export interface SecretFileChoice {
   ignored: boolean;
 }
 
+/** A read-only snapshot of a single project within a workspace. */
+export type ProjectTicketPlan = Pick<
+  ProjectBrief,
+  'tickets' | 'warnings' | 'projects'
+>;
+
+export interface GroupLinearIssues {
+  issues: LinearIssue[];
+  projects: {id: string; name: string; summary?: string; issueIds?: string[]}[];
+  /** Linked IDs Linear has since changed, each paired with the current ID that `issues` uses. */
+  aliases?: [string, string][];
+}
+export interface ProjectLinearView {
+  plan: ProjectTicketPlan;
+  links: GroupLinearIssues;
+  fetchedAt?: number;
+  refreshing?: boolean;
+  warning?: string;
+}
+
+export interface ProjectActivity {
+  threadId: string;
+  outcome?: {
+    title: string;
+    detail: string;
+    next?: string;
+    kind: 'test' | 'change' | 'decision' | 'other';
+  };
+  question?: {requestId: string; prompt: string; details?: string};
+  /** Needs the full thread, including confirmations and multi-question cards. */
+  approval?: boolean;
+}
+
+export interface ProjectBrief {
+  name: string;
+  goal: string;
+  notes: string;
+  memories: string[];
+  projects: {id: string; name: string; description?: string}[];
+  tickets: ProjectTicket[];
+  worktrees: {
+    id: string;
+    name: string;
+    branch: string;
+    changes: string[];
+    ahead?: number;
+  }[];
+  threads: {
+    id: string;
+    title: string;
+    issueId?: string;
+    worktreeId?: string;
+    status: string;
+    latest?: string;
+  }[];
+  warnings: string[];
+  summary: string;
+}
+
+export interface ProjectTicket {
+  issue: LinearIssue;
+  branch: string;
+  state: 'done' | 'canceled' | 'active' | 'blocked' | 'unknown' | 'ready';
+  blockers: string[];
+  reason: string;
+  /** Read-only revision for detecting changes between review and launch. */
+  revision: string;
+}
+
+export interface ProjectLaunchResult {
+  issueId: string;
+  threadId?: string;
+  error?: string;
+}
+
+export interface WorkspaceGroup {
+  id: string;
+  name: string;
+  description: string;
+  worktreeIds: string[];
+  taskIds?: string[];
+  issueIds: string[];
+  linearProjectIds: string[];
+  notes: string;
+  /** Off only when the user turned it off: Loop moves linked tickets in Linear as agents work. */
+  autoLinearStatus?: boolean;
+  /** Both options default to true when no settings have been saved. */
+  orchestration?: {autoReplies: boolean; askBeforeStart: boolean};
+}
+
+/** A folder without a Git checkout hosts project threads directly. */
+export function usesProjectThreads(project: {
+  sources: readonly Pick<Source, 'kind' | 'repo'>[];
+  worktrees?: readonly Pick<Worktree, 'id'>[];
+}): boolean {
+  return (
+    !project.worktrees?.length &&
+    !project.sources.some(s => s.kind === 'repo' || s.repo)
+  );
+}
+
 export interface Project {
+  /** The implicit 'default' group also contains every worktree not assigned to another group. */
+  groups?: WorkspaceGroup[];
   id: string;
   name: string;
   /** In order; the first folder is where shell commands run by default. */
@@ -301,6 +404,8 @@ export interface Project {
   hooks?: ProjectHook[];
   /** Custom board stages; defaults to Plan -> Build -> Review -> Ship when absent. */
   board?: ProjectBoard;
+  /** Set on a bot's backing project; absent on user workspaces. */
+  botId?: string;
 }
 
 export type ThreadStatus = 'idle' | 'running' | 'waiting';
@@ -368,7 +473,11 @@ export interface ProjectIssues {
 export interface ThreadSummary {
   id: string;
   projectId: string;
-  /** The worktree the thread works in, or null for Local, the project's own folders. */
+  /** A named project's coordinator has no checkout, even though worktreeId is null. */
+  orchestratorGroupId?: string;
+  /** Named project for a thread without a worktree. Absent for Default. */
+  workspaceGroupId?: string;
+  /** The worktree the thread works in, or null for Local on ordinary threads. */
   worktreeId: string | null;
   /** Where its files and commands are: this computer, or its own cloud sandbox. Fixed when it's created. */
   placement: Placement;
@@ -433,6 +542,7 @@ export interface Workspace {
   activePlacement: Placement;
   /** The thread the blank one will be a sub-thread of, when it's drafted as one. Meaningless once a thread is open. */
   activeDraftParentId?: string | null;
+  activeDraftGroupId?: string;
   /** Where new threads can run on this host right now: cloud needs a cloud sandbox set up in settings. */
   placements: Placement[];
   /**
@@ -686,6 +796,8 @@ export interface GitState {
 export interface BranchLog {
   /** Null when HEAD is detached. */
   branch: string | null;
+  /** The commit HEAD was at when this was read, which the Changes page reviews; null before the first commit. */
+  head: string | null;
   /** What it's compared with: the override passed to `getBranchLog`, else the default branch or its remote; null when there is none. */
   base: string | null;
   /** The repository's default branch, regardless of `base`; null when it can't be found. */
@@ -746,6 +858,8 @@ export interface BranchPr {
   baseRefName?: string;
   /** Head commit SHA the PR points at, when known. */
   headSha?: string;
+  /** Unix ms when GitHub created this PR, when known. */
+  createdAt?: number;
   /** Unix ms when the PR was merged or closed, when in a terminal state. */
   closedAt?: number;
   /** Its description, when it has one; issue links are read from it. */
@@ -783,6 +897,8 @@ export interface PostPrReviewResult {
 export interface DiffScope {
   stage: 'branch';
   base: string;
+  /** The commit the branch was read at, so its diffs show what a review of it will be posted against; HEAD if absent. */
+  head?: string;
 }
 
 /** A file a thread changed that another thread working in the same checkout changed too. */

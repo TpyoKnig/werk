@@ -21,6 +21,8 @@ const LOCAL_ONLY_INVOKES = [
   'openSkill',
   'themes',
   'openThemes',
+  'keymap',
+  'openKeymap',
   'scanImports',
   'runImport',
   'filePath',
@@ -56,6 +58,12 @@ const LOCAL_ONLY_INVOKES = [
   'updateInstall',
   'fullDiskAccessStatus',
   'openFullDiskAccessSettings',
+  'cliInstallStatus',
+  'installCli',
+  'uninstallCli',
+  'factoryResetWorktrees',
+  'factoryReset',
+  'takeFactoryReset',
   'keepAwake',
   'setKeepAwake',
   'listPorts',
@@ -97,6 +105,7 @@ const LOCAL_ONLY_INVOKES = [
   'voiceMicStatus',
   'voiceRequestMicPermission',
   'contextMenuAction',
+  'takePendingMcpInstall',
 ] as const satisfies readonly InvokeName[];
 
 /**
@@ -121,9 +130,11 @@ const LOCAL_ONLY_PUSHES = [
   'filesChanged',
   'checkoutChanged',
   'themesChanged',
+  'keymapChanged',
   'accountChanged',
   'scriptsChanged',
   'threadImportRequested',
+  'mcpInstallRequested',
   'voiceToggle',
   'contextMenu',
 ] as const satisfies readonly PushName[];

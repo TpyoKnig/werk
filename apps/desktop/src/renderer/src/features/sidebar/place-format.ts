@@ -42,13 +42,16 @@ export const branchesOf = (w: Worktree): string =>
 export const hasConflicts = (s: BranchStatus): boolean =>
   s.conflicts > 0 || s.unfinished;
 
-/** Whether a worktree is finished: its folder was deleted on disk, or its branch/PR was merged. */
+/** Why a worktree is finished and moved into Closed. */
+export type WorktreeFinished = 'merged' | 'closed' | 'deleted';
+
+/** Whether a worktree is finished: its folder was deleted on disk, its branch/PR was merged, or its PR was closed. */
 export function worktreeFinished(
   worktree: Worktree,
   ws: BranchStatus | undefined,
   pr: BranchPr | null | undefined,
   hasThreads: boolean,
-): 'merged' | 'deleted' | null {
+): WorktreeFinished | null {
   if (ws?.missing) return 'deleted';
   const repo = worktree.repos[0];
   const base = repo?.baseBranch ?? null;
@@ -70,11 +73,11 @@ export function worktreeFinished(
     clean &&
     hasThreads;
 
-  const prMerged =
-    pr?.state === 'merged' &&
-    (pr.closedAt == null || pr.closedAt >= worktree.createdAt);
+  // A PR that ended before the worktree was made belongs to earlier work on the branch.
+  const prEndedHere = pr?.closedAt == null || pr.closedAt >= worktree.createdAt;
 
-  if (localMerged || prMerged) return 'merged';
+  if (localMerged || (pr?.state === 'merged' && prEndedHere)) return 'merged';
+  if (pr?.state === 'closed' && prEndedHere) return 'closed';
 
   return null;
 }

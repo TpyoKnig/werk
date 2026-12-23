@@ -48,12 +48,12 @@ export const anthropic: ModelHarnessLayer = {
   // Anthropic only caches when asked. A request-level cache point makes it cache the whole prompt
   // (tools, system, messages) and move the point forward on every call. Not for one-shot requests: writing to the
   // cache costs more than plain input, and nothing would read it back.
-  providerOptions: (config, prev, {oneShot}) => ({
+  providerOptions: (config, prev, {oneShot, direct}) => ({
     ...prev,
     anthropic: {
       ...prev.anthropic,
       ...(oneShot ? {} : {cacheControl: {type: 'ephemeral'}}),
-      ...thinking(config),
+      ...(direct ? droppingStale(thinking(config)) : thinking(config)),
       ...(config.fast && config.fastMode?.body?.speed === 'fast'
         ? {speed: 'fast'}
         : {}),
@@ -215,11 +215,27 @@ export const openrouter: ModelHarnessLayer = {
     adapter: 'openai-compatible',
     providerId: 'openrouter',
   },
+  providerOptions: (config, prev) => {
+    const reasoning = openrouterReasoning(config);
+    const extra: JSONObject = {
+      ...(reasoning ? {reasoning} : {}),
+      ...(config.fast && config.fastMode?.body
+        ? (config.fastMode.body as JSONObject)
+        : {}),
+    };
+
+    return Object.keys(extra).length > 0
+      ? {
+          ...prev,
+          openrouter: {...prev.openrouter, ...extra},
+        }
+      : prev;
+  },
   // OpenRouter's `user` field is a sticky-routing hint that keeps consecutive steps on the same upstream provider
   // instance so its prompt cache stays warm across the turn.
   request: (options, {cacheKey}) => ({
     ...options,
-    openaiCompatible: {user: cacheKey, ...options.openaiCompatible},
+    openrouter: {user: cacheKey, ...options.openrouter},
   }),
   imageLimits: ({images, bytes}) => ({
     images: Math.min(images, OPENROUTER_MAX_IMAGES),
@@ -245,14 +261,14 @@ export const openrouterWorkspace: ModelHarnessLayer = {
   messages: (messages, {workspaceKey, oneShot}) =>
     workspaceKey && !oneShot
       ? markWorkspace(messages, {
-          openaiCompatible: {cache_control: {type: 'ephemeral'}},
+          openrouter: {cache_control: {type: 'ephemeral'}},
         })
       : messages,
   request: (options, {cacheKey, workspaceKey}) => {
-    const {user, ...rest} = options.openaiCompatible ?? {};
+    const {user, ...rest} = options.openrouter ?? {};
     if (!workspaceKey || user !== cacheKey) return options;
 
-    return {...options, openaiCompatible: {...rest, session_id: workspaceKey}};
+    return {...options, openrouter: {...rest, session_id: workspaceKey}};
   },
 };
 
@@ -299,6 +315,26 @@ function thinking({reasoning, effort, maxOutput}: ModelConfig): JSONObject {
   return {thinking: {type: effort === 'on' ? 'adaptive' : 'disabled'}};
 }
 
+/**
+ * Has Anthropic leave out thinking signed against a prompt that has since changed (an app update, other tools, an edited
+ * message) instead of refusing the request; newer thinking stays. Only its own API is known to take the option, and the
+ * SDK only sends it with adaptive thinking; elsewhere a refused call is made again without thinking (see
+ * `staleThinking`).
+ */
+function droppingStale(options: JSONObject): JSONObject {
+  const thinking = options.thinking as JSONObject | undefined;
+  if (thinking?.type !== 'adaptive') return options;
+
+  return {
+    ...options,
+    thinking: {
+      ...thinking,
+      blockBinding: {prefixMismatchBehavior: 'drop_block'},
+    },
+    anthropicBeta: ['thinking-binding-controls-2026-08-01'],
+  };
+}
+
 function googleThinking({
   reasoning,
   effort,
@@ -324,4 +360,30 @@ function googleThinking({
   }
 
   return effort === 'on' ? {includeThoughts: true} : {thinkingBudget: 0};
+}
+
+function openrouterReasoning({
+  reasoning,
+  effort,
+}: ModelConfig): JSONObject | undefined {
+  if (!reasoning || !effort) return undefined;
+
+  if (reasoning.via === 'effort') {
+    if (effort === 'off') return {effort: 'none'};
+    if (effort === 'max') return {effort: 'xhigh'};
+
+    return {effort};
+  }
+
+  if (reasoning.via === 'budget') {
+    const budget = reasoning.budgets?.[reasoning.levels.indexOf(effort)];
+
+    if (budget !== undefined) {
+      return budget > 0 ? {max_tokens: budget} : {enabled: false};
+    }
+
+    return undefined;
+  }
+
+  return {enabled: effort === 'on'};
 }

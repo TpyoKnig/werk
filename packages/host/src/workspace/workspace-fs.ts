@@ -66,7 +66,7 @@ export interface WorkspaceFS {
   readonly kind: 'local' | 'cloud';
   readonly folderCount: number;
   findFile(path: string): Promise<(WorkspaceLocation & {dir?: boolean}) | null>;
-  readFile(path: string): Promise<FileArtifact>;
+  readFile(path: string, mode?: 'source'): Promise<FileArtifact>;
   saveFile(
     path: string,
     text: string,
@@ -117,6 +117,7 @@ async function classifyFileArtifact(opts: {
   abs: string;
   size: number;
   isDir?: boolean;
+  mode?: 'source';
   previewStage: AppContext['previewStage'];
   stageMediaUrl: () => Promise<string | undefined>;
   readBytes: () => Promise<Uint8Array>;
@@ -190,7 +191,7 @@ async function classifyFileArtifact(opts: {
     };
 
   // Pages are served sandboxed with no network, like an attached HTML file, so the file can't reach the app.
-  if (ext === '.html' || ext === '.htm')
+  if (opts.mode !== 'source' && (ext === '.html' || ext === '.htm'))
     return {...where, type: 'html', url: previewStage.page(text)};
 
   return {...where, type: 'text', text};
@@ -430,7 +431,7 @@ export class LocalWorkspaceFS implements WorkspaceFS {
     };
   }
 
-  async readFile(path: string): Promise<FileArtifact> {
+  async readFile(path: string, mode?: 'source'): Promise<FileArtifact> {
     const file = this.find(path);
     if (!file) throw new Error(`${path} isn't in this project.`);
     const where: WorkspaceLocation = {
@@ -441,6 +442,7 @@ export class LocalWorkspaceFS implements WorkspaceFS {
     const info = await stat(file.absolute);
 
     return classifyFileArtifact({
+      mode,
       where,
       abs: file.absolute,
       size: info.size,
@@ -533,7 +535,16 @@ export class LocalWorkspaceFS implements WorkspaceFS {
     if (!path) return this.mounts.map(m => ({name: m.name, dir: true}));
     const abs = this.folderPath(path);
 
-    const entries = await readdir(abs, {withFileTypes: true});
+    let entries;
+
+    try {
+      entries = await readdir(abs, {withFileTypes: true});
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return [];
+      throw err;
+    }
+
     let kept = entries.filter(e => e.name !== '.git' && e.name !== '.DS_Store');
 
     // Default to hiding dotfiles on gitless folders when callers don't specify `options.dotfiles` (e.g. command palette).
@@ -686,11 +697,12 @@ export class CloudWorkspaceFS implements WorkspaceFS {
     return {...found.where, ...(isDir && {dir: true})};
   }
 
-  async readFile(path: string): Promise<FileArtifact> {
+  async readFile(path: string, mode?: 'source'): Promise<FileArtifact> {
     const found = await this.resolve(path);
     if (!found) throw new Error(`${path} isn't in this thread.`);
 
     return classifyFileArtifact({
+      mode,
       where: found.where,
       abs: found.abs,
       size: found.info?.size ?? 0,

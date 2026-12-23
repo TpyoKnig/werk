@@ -106,7 +106,7 @@ export function parseKey(spec) {
  * Editing chords macOS runs itself, outside the page, so a key event sent over the protocol doesn't do them: the
  * command goes with the key instead.
  */
-const EDITING = {a: 'selectAll'};
+const EDITING = {a: 'selectAll', c: 'copy'};
 
 export async function press(cdp, spec) {
   for (const chord of spec.split(/\s+/).filter(Boolean)) {

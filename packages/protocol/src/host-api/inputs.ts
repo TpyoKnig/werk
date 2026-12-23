@@ -281,7 +281,7 @@ export type SharedChoice = z.infer<typeof SharedChoice>;
 const MergeStrategy = z.enum(['merge', 'rebase']);
 
 /** A branch name git would accept for a new branch; checked again by git itself. */
-const BranchName = z
+export const BranchName = z
   .string()
   .trim()
   .min(1)
@@ -307,24 +307,40 @@ const ExistingBranch = z
   .max(250)
   .regex(/^[^-\s]\S*$/, 'Not a branch name.');
 
+/** A full commit SHA as git prints it: SHA-1, or SHA-256 in repositories that use it. */
+const CommitSha = z
+  .string()
+  .regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/, 'Not a commit SHA.');
+
 export const DiffScopeInput = z.strictObject({
   stage: z.literal('branch'),
   base: z.string().min(1).max(300),
+  head: CommitSha.optional(),
 });
 export type DiffScopeInput = z.infer<typeof DiffScopeInput>;
 
 export const PostPrReviewInput = z.strictObject({
   prNumber: z.number().int().min(1),
+  /** The PR head the reviewed diff was read at. Posting refuses when the PR has moved on since, and GitHub anchors the
+   * review and its comments to this commit. */
+  headSha: CommitSha,
   event: z.enum(['COMMENT', 'APPROVE', 'REQUEST_CHANGES']),
   body: z.string().max(50_000),
   comments: z
     .array(
-      z.strictObject({
-        path: z.string().min(1).max(4096),
-        line: z.number().int().min(1),
-        side: z.enum(['LEFT', 'RIGHT']),
-        body: z.string().min(1).max(20_000),
-      }),
+      z
+        .strictObject({
+          path: z.string().min(1).max(4096),
+          /** A multi-line comment's first line, on the same side as `line`, its last. */
+          startLine: z.number().int().min(1).optional(),
+          line: z.number().int().min(1),
+          side: z.enum(['LEFT', 'RIGHT']),
+          body: z.string().min(1).max(20_000),
+        })
+        .refine(c => c.startLine === undefined || c.startLine < c.line, {
+          message: 'startLine must come before line.',
+          path: ['startLine'],
+        }),
     )
     .max(200),
 });

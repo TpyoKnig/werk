@@ -21,6 +21,7 @@ import {
   CommandSearch,
 } from '@/components/ui/command';
 import {Dialog, DialogContent} from '@/components/ui/dialog';
+import {COMPOSER_INPUT} from '@/lib/focus';
 import {keyHint} from '@/lib/shortcut-labels';
 import {telemetry} from '@/lib/telemetry';
 
@@ -483,10 +484,7 @@ export function CommandPalette({
           const prev = lastFocused.current;
           if (prev?.isConnected) return prev;
 
-          return (
-            document.querySelector<HTMLElement>('[data-composer-input]') ??
-            false
-          );
+          return document.querySelector<HTMLElement>(COMPOSER_INPUT) ?? false;
         }}
         overlayClassName={paletteOverlayClass}
         className={paletteContentClass}

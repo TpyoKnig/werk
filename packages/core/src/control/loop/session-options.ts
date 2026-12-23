@@ -80,6 +80,8 @@ export interface SessionOptions {
   id?: string;
   /** Conversation to resume, as previously read from `history`. */
   history?: ModelMessage[];
+  /** Provider-measured context size covering `history` from the last saved call, when still valid. */
+  initialContextTokens?: number | {tokens: number; messages: number};
   /** `seq` of the first event, so a resumed session continues its numbering. */
   firstSeq?: number;
   /** The built-in tools to offer; all of them by default. */
@@ -145,6 +147,16 @@ export interface SessionOptions {
    * `FIRST_RESPONSE_TIMEOUT_MS` (90s). Mostly overridden in tests.
    */
   firstResponseTimeoutMs?: number;
+  /**
+   * Max ms a stream may stay silent after output has started arriving before aborting and recovering. Defaults to
+   * `STREAM_STALL_TIMEOUT_MS` (120s); 0 disables. Mostly overridden in tests.
+   */
+  streamStallTimeoutMs?: number;
+  /**
+   * Backoff delays (ms) between automatic model retries when the provider does not send a Retry-After header.
+   * Mostly overridden in tests.
+   */
+  retryBackoffMs?: readonly number[];
   onEvent: (event: CoreEvent) => void;
   /**
    * Called each time the conversation moves on: the user's message, each model reply, each tool result. A host that

@@ -12,6 +12,7 @@ import {
   shell,
 } from 'electron';
 
+import {rememberWindowBounds, savedWindowBounds} from './window-bounds';
 import {windowKeyPush, windowMouseNav, windowTabKey} from './window-keys';
 
 /**
@@ -96,6 +97,12 @@ function inPdfViewer(frame: Electron.WebFrameMain | null): boolean {
   return false;
 }
 
+/**
+ * werkctl's test instances keep their window hidden so a test never covers the user's work. A hidden window still
+ * paints and answers the DevTools protocol (screenshots, screencasts, input), and isn't throttled like a covered one.
+ */
+export const hiddenWindow = process.env.WERK_HIDE_WINDOW === '1';
+
 /** The app's single window, and the only page allowed to talk to the main process. */
 export class MainWindow {
   private win: BrowserWindow | null = null;
@@ -118,20 +125,25 @@ export class MainWindow {
 
   /** On macOS the window may have been closed while the app kept running. */
   show(): void {
-    if (!this.win) this.open();
-    if (this.win?.isMinimized()) this.win.restore();
-    this.win?.show();
-    this.win?.focus();
+    if (!this.win) {
+      this.open({reveal: true});
+
+      return;
+    }
+
+    if (this.win.isMinimized()) this.win.restore();
+    this.win.show();
+    this.win.focus();
   }
 
-  open(): void {
+  open({reveal = false}: {reveal?: boolean} = {}): void {
     // In dev, watch-mode restarts would steal focus on every main/core change, so the window opens in the background.
     const isDev = Boolean(process.env.ELECTRON_RENDERER_URL);
+    const saved = savedWindowBounds();
     // Hidden until the page has painted, so the user never sees an empty glass frame.
     const win = new BrowserWindow({
       show: false,
-      width: 1280,
-      height: 820,
+      ...(saved?.bounds ?? {width: 1280, height: 820}),
       minWidth: 800,
       minHeight: 480,
       title: 'n8n Werk',
@@ -250,7 +262,20 @@ export class MainWindow {
       void win.loadURL(process.env.ELECTRON_RENDERER_URL);
     else loadRendererPage(win.webContents, 'index.html');
 
-    win.once('ready-to-show', () => (isDev ? win.showInactive() : win.show()));
+    win.once('ready-to-show', () => {
+      if (hiddenWindow && !reveal) return;
+      if (saved?.maximized) win.maximize();
+      rememberWindowBounds(win);
+
+      if (reveal) {
+        win.show();
+        win.focus();
+      } else if (isDev) {
+        win.showInactive();
+      } else {
+        win.show();
+      }
+    });
 
     win.on('focus', () => this.onFocusChange?.(true));
     win.on('blur', () => this.onFocusChange?.(false));

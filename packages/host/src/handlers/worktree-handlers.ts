@@ -43,16 +43,16 @@ export function worktreeHandlers(
 ): WorktreeHandlers {
   return {
     getWorktreeStatus: s.status,
-    getWorktreePrs: s.prs,
-    createWorktree: async (projectId, opts) => {
-      const result = await s.create(projectId, opts);
-      ctx.telemetry.track('worktree_created', {
-        kind: opts.placement === 'cloud' ? 'cloud' : 'local',
-        source: 'user',
-      });
+    async getWorktreePrs(...args) {
+      const prs = await s.prs(...args);
 
-      return result;
+      for (const [worktreeId, pr] of Object.entries(prs)) {
+        if (pr) void ctx.linearTriggers.worktreePr(args[0], worktreeId, pr);
+      }
+
+      return prs;
     },
+    createWorktree: s.create,
     listBranches: s.branches,
     listPullRequests: s.pullRequests,
     fetchBranches: s.fetch,

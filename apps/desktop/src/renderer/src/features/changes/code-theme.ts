@@ -12,13 +12,20 @@ import {monaco} from './monaco';
 
 const CODE_THEME = 'n8n-werk-code';
 let defined = false;
+/** The theme last given to Monaco, to tell whether it changed. */
+let lastTheme = '';
 
-function defineCodeTheme(): void {
+/**
+ * Gives Monaco the code theme from the current tokens. Redefining it retokenizes and repaints every editor (on the
+ * Changes page, half a second with many diffs open), and the app re-applies its theme on every window focus, so an
+ * unchanged theme is skipped. Returns whether it changed.
+ */
+function defineCodeTheme(): boolean {
   const c = (name: string) => cssColor(name);
   // Token rules take the hex without its "#".
   const fg = (name: string) => c(name).slice(1, 7);
   const clear = '#00000000';
-  monaco.editor.defineTheme(CODE_THEME, {
+  const theme: monaco.editor.IStandaloneThemeData = {
     base: getColorMode() === 'dark' ? 'vs-dark' : 'vs',
     inherit: true,
     // Mirrors the Prism mapping in syntax.css.
@@ -71,7 +78,14 @@ function defineCodeTheme(): void {
       'diffEditor.unchangedRegionForeground': c('--color-muted'),
       'diffEditor.unchangedCodeBackground': clear,
     },
-  });
+  };
+
+  const key = JSON.stringify(theme);
+  if (key === lastTheme) return false;
+  lastTheme = key;
+  monaco.editor.defineTheme(CODE_THEME, theme);
+
+  return true;
 }
 
 /** The theme and type every Monaco editor in the app uses. */
@@ -88,8 +102,7 @@ export function codeEditorOptions(): Pick<
     defineCodeTheme();
     defined = true;
     subscribeAccessibility(() => {
-      defineCodeTheme();
-      monaco.editor.setTheme(CODE_THEME);
+      if (defineCodeTheme()) monaco.editor.setTheme(CODE_THEME);
 
       for (const editor of monaco.editor.getEditors()) {
         editor.updateOptions({
@@ -100,8 +113,7 @@ export function codeEditorOptions(): Pick<
     });
 
     subscribeTheme(() => {
-      defineCodeTheme();
-      monaco.editor.setTheme(CODE_THEME);
+      if (defineCodeTheme()) monaco.editor.setTheme(CODE_THEME);
     });
   }
 

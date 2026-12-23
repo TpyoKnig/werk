@@ -368,3 +368,122 @@ test('updateSettings tracks voice_mode_toggled (enable/disable) and voice_model_
 
   await settings.flush();
 });
+
+test('addCredential skips the background live inference probe in ephemeral hosts', async () => {
+  const {SettingsStore} = await import('../src/stores/settings-store.ts');
+  const {settingsHandlers} =
+    await import('../src/handlers/settings-handlers.ts');
+
+  const dir = mkdtempSync(join(tmpdir(), 'loop-ephemeral-cred-'));
+  dirs.push(dir);
+  const env = {...testEnv(dir), ephemeral: true};
+  const settings = await SettingsStore.open(env);
+  const fetchMock = mock.method(globalThis, 'fetch', () => {
+    throw new Error('Unexpected network probe during ephemeral addCredential');
+  });
+
+  try {
+    const ctx = {
+      settings,
+      catalog,
+      env,
+      threads: {invalidateAll: mock.fn()},
+      broadcastSettings: mock.fn(),
+      broadcastSession: mock.fn(),
+      telemetry: {track: mock.fn()},
+    } as unknown as AppContext;
+
+    const handler = settingsHandlers(ctx);
+    const view = await handler.addCredential({
+      name: 'werk --base-url http://127.0.0.1:9999/v1',
+      providerId: 'openai',
+      baseURL: 'http://127.0.0.1:9999/v1',
+      apiKey: 'none',
+    });
+
+    const added = view.credentials.find(
+      c => c.name === 'werk --base-url http://127.0.0.1:9999/v1',
+    );
+
+    assert.ok(added);
+    assert.equal(added.status, 'untested');
+    assert.equal(fetchMock.mock.callCount(), 0);
+  } finally {
+    fetchMock.mock.restore();
+    await settings.flush();
+  }
+});
+
+for (const renewal of ['expired', 'rejected'] as const)
+  test(`discovery saves a ChatGPT subscription's new models when its ${renewal} token is renewed`, async t => {
+    const {SettingsStore} = await import('../src/stores/settings-store.ts');
+    const {settingsHandlers} =
+      await import('../src/handlers/settings-handlers.ts');
+
+    const dir = mkdtempSync(join(tmpdir(), 'loop-chatgpt-discovery-'));
+    dirs.push(dir);
+    const settings = await SettingsStore.open(testEnv(dir));
+    settings.setCatalog(catalog);
+    const offered = catalog.openai!.models.slice(0, 2).map(m => m.id);
+
+    const id = settings.saveSubscriptionCredential({
+      providerId: 'openai',
+      authKind: 'chatgpt-subscription',
+      accountEmail: 'a@example.com',
+      secretJson: JSON.stringify({
+        type: 'chatgpt_oauth',
+        access: 'old-access',
+        refresh: 'old-refresh',
+        expires: Date.now() + (renewal === 'expired' ? -1000 : 3_600_000),
+        accountId: 'acc',
+        clientId: 'client',
+        idToken: 'old-id',
+        email: 'a@example.com',
+      }),
+    });
+
+    let renewals = 0;
+    t.mock.method(
+      globalThis,
+      'fetch',
+      async (...[input, init]: Parameters<typeof globalThis.fetch>) => {
+        const request = new Request(input, init);
+
+        if (request.url.endsWith('/oauth/token')) {
+          renewals++;
+
+          return Response.json({
+            access_token: 'new-access',
+            refresh_token: 'new-refresh',
+            id_token: 'new-id',
+            expires_in: 3600,
+            token_type: 'Bearer',
+          });
+        }
+
+        assert.equal(request.url, 'https://api.openai.com/v1/models');
+        if (request.headers.get('authorization') !== 'Bearer new-access')
+          return new Response('expired', {status: 401});
+
+        return Response.json({data: offered.map(model => ({id: model}))});
+      },
+    );
+
+    const ctx = {
+      settings,
+      catalog,
+      env: testEnv(dir),
+      refreshCatalog: async () => catalog,
+      broadcastSettings: mock.fn(),
+      broadcastSession: mock.fn(),
+    } as unknown as AppContext;
+
+    await settingsHandlers(ctx).discoverCredentialModels(id);
+    assert.equal(renewals, 1);
+    assert.deepEqual(
+      [...(settings.subscriptionModelIds(id) ?? [])].sort(),
+      [...offered].sort(),
+    );
+
+    await settings.flush();
+  });

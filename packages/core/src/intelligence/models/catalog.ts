@@ -480,7 +480,7 @@ export function snapshotCatalog(): Catalog {
 }
 
 const CATALOG_URL = 'https://models.dev/api.json';
-const MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const MAX_AGE_MS = 6 * 60 * 60 * 1000;
 
 export interface LoadCatalogOptions {
   /** Where to cache the downloaded catalog. Without it, nothing is cached. */
@@ -494,7 +494,7 @@ export interface LoadCatalogOptions {
 }
 
 /**
- * The catalog, freshest source first: a cache younger than a day, then models.dev,
+ * The catalog, freshest source first: a cache younger than 6 hours, then models.dev,
  * then a stale cache, then the bundled snapshot. Never throws.
  */
 /** The key a cache file holds an already parsed catalog under, rather than models.dev's raw file. */

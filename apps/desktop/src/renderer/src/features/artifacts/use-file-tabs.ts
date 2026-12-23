@@ -1,4 +1,4 @@
-import {useCallback, useMemo} from 'react';
+import {useCallback, useMemo, useState} from 'react';
 
 import {isTabOf, useKeptByKey} from '@/lib/kept-tabs';
 
@@ -20,6 +20,21 @@ const isFileTab = (v: unknown): v is FileTab =>
 /** The file tabs open in each thread, kept across restarts, like artifact tabs. */
 export function useFileTabs(threadId: string | null) {
   const [byThread, setByThread] = useKeptByKey('rokura.fileTabs', isFileTab);
+
+  // A jump is consumed once, not saved with the tab or replayed when it remounts.
+  const [jump, setJump] = useState<{
+    threadId: string | null;
+    id: string;
+    line: number;
+  } | null>(null);
+
+  const clearJump = useCallback(() => setJump(null), []);
+  const revealLine = useCallback(
+    (id: string, line: number) => {
+      setJump({threadId, id, line});
+    },
+    [threadId],
+  );
 
   const update = useCallback(
     (fn: (tabs: FileTab[]) => FileTab[]) => {
@@ -74,8 +89,15 @@ export function useFileTabs(threadId: string | null) {
   }, [update]);
 
   const close = useCallback(
-    (id: string) => update(list => list.filter(t => t.id !== id)),
-    [update],
+    (id: string) => {
+      // Closing during a read cancels its completion callback. Don't replay the jump on reopen.
+      setJump(prev =>
+        prev?.threadId === threadId && prev.id === id ? null : prev,
+      );
+
+      update(list => list.filter(t => t.id !== id));
+    },
+    [threadId, update],
   );
 
   /** Moves one key's tabs to another, ahead of any it has: a new thread's page to the thread it started. */
@@ -98,5 +120,14 @@ export function useFileTabs(threadId: string | null) {
     [setByThread],
   );
 
-  return {tabs, open, openPicker, close, adopt};
+  return {
+    tabs,
+    open,
+    openPicker,
+    close,
+    adopt,
+    revealLine,
+    jump: jump?.threadId === threadId ? jump : null,
+    clearJump,
+  };
 }

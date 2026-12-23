@@ -6,6 +6,10 @@ import type {ModelMessage} from 'ai';
 import {ContextBudget} from '../../src/control/loop/context-budget.ts';
 import {ROLE} from '../../src/index.ts';
 import {IMAGE_CHARS} from '../../src/intelligence/attachments.ts';
+import {
+  contextBreakdown,
+  textLength,
+} from '../../src/intelligence/context/context-breakdown.ts';
 import {estimateTokens} from '../../src/shared/units.ts';
 
 const imageMessage = (id: string): ModelMessage => ({
@@ -116,4 +120,63 @@ test('measured nextRequestTokens counts only net newly kept images and includes 
     budget.nextRequestTokens(pending) >= 10_000 + 1_000,
     'expected pending tool result tokens to be included live',
   );
+});
+
+test('textLength and contextBreakdown ignore provider thinking signatures and custom metadata parts', () => {
+  const plain: ModelMessage[] = [
+    {role: ROLE.user, content: 'hello world'},
+    {
+      role: ROLE.assistant,
+      content: [
+        {type: 'text', text: 'working on it'},
+        {
+          type: 'tool-call',
+          toolCallId: 'c1',
+          toolName: 'run_script',
+          input: {code: 'return 1'},
+        },
+      ],
+    },
+  ];
+
+  const withMetadata: ModelMessage[] = [
+    {role: ROLE.user, content: 'hello world'},
+    {
+      role: ROLE.assistant,
+      content: [
+        {
+          type: 'custom',
+          kind: 'anthropic.message_start',
+          providerOptions: {anthropic: {usage: {input_tokens: 100000}}},
+        } as never,
+        {
+          type: 'reasoning',
+          text: 'visible thinking '.repeat(5_000),
+          providerOptions: {anthropic: {signature: 'A'.repeat(200_000)}},
+        },
+        {
+          type: 'reasoning',
+          text: '',
+          providerOptions: {
+            openai: {reasoningEncryptedContent: 'B'.repeat(100_000)},
+          },
+        },
+        {type: 'text', text: 'working on it'},
+        {
+          type: 'tool-call',
+          toolCallId: 'c1',
+          toolName: 'run_script',
+          input: {code: 'return 1'},
+          providerOptions: {google: {thoughtSignature: 'C'.repeat(50_000)}},
+        },
+      ],
+    },
+  ];
+
+  assert.equal(textLength(withMetadata), textLength(plain));
+
+  const sizes = {system: 30_000, rules: 0, tools: 20_000};
+  const bPlain = contextBreakdown(sizes, plain, 20_000, 500);
+  const bMeta = contextBreakdown(sizes, withMetadata, 20_000, 500);
+  assert.deepEqual(bMeta, bPlain);
 });

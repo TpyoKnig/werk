@@ -30,6 +30,7 @@ import {
   memo,
   type ReactNode,
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -58,6 +59,7 @@ import {Tooltip, TooltipContent, TooltipTrigger} from '@/components/ui/tooltip';
 import {VirtualRows} from '@/components/virtual-rows';
 import {useArtifacts} from '@/features/artifacts/context';
 import {useChecks} from '@/features/checks/use-checks';
+import {ModMenuItems, useModUiContext} from '@/features/mods';
 import {type Edge, SplitContextSubmenu, WithSplitMenu} from '@/features/panes';
 import {
   BranchPicker,
@@ -70,6 +72,7 @@ import {
   SidebarAction,
   worktreeActions,
 } from '@/features/sidebar';
+import {useAccessibility} from '@/lib/accessibility';
 import {host, local as localHost} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 import {notify} from '@/lib/notify';
@@ -91,7 +94,7 @@ import {
   sourceControlMenuItems,
 } from './source-control-action';
 import {PrTabStatus, SourceControlPrTab} from './source-control-pr';
-import {useBranchLog, useBranchPr, usePlaceStatus} from './use-branch-data';
+import {useBranchComparison, usePlaceStatus} from './use-branch-data';
 import {type FileStatus, type LoadedDiff, lineStats} from './use-file-diffs';
 import type {GitActions} from './use-git-state';
 import {useIndex} from './use-index';
@@ -223,6 +226,7 @@ export const SourceControl = memo(function SourceControl({
   onReviewBranch,
   onAskAgent,
   onOpenConflicts,
+  prTabSignal,
 }: {
   /** What git works on: the thread, or before a new thread starts, its checkout. */
   at: Checkout | null;
@@ -254,13 +258,49 @@ export const SourceControl = memo(function SourceControl({
     split?: Edge,
   ) => void;
   onViewAll: () => void;
-  onReviewBranch?: (base?: string) => void;
+  /** Opens the branch's review against the picked base; null leaves it automatic, as here. */
+  onReviewBranch?: (base: string | null) => void;
   /** Send a prompt to the agent in the current thread (e.g. to fix a failing CI check). */
   onAskAgent?: (text: string) => void;
   /** Opens the conflicts page for a checkout. */
   onOpenConflicts?: (place: Place) => void;
+  /** Bumped when the user opens a PR from the sidebar so the PR tab comes to the front. */
+  prTabSignal?: number;
 }) {
+  const {showLineCounts} = useAccessibility();
   const [tab, setTab] = useState<'changes' | 'commits' | 'pr'>('changes');
+  useEffect(() => {
+    if (prTabSignal) setTab('pr');
+  }, [prTabSignal]);
+
+  const tabScroller = useRef<HTMLDivElement>(null);
+
+  // The selected tab scrolls into view when it changes, or when the panel or a tab changes width.
+  useEffect(() => {
+    const box = tabScroller.current;
+    if (!box) return;
+
+    const reveal = () => {
+      const selected = box.querySelector<HTMLElement>('[aria-selected="true"]');
+      if (!selected) return;
+      const inset = parseFloat(getComputedStyle(box).paddingLeft);
+      const t = selected.getBoundingClientRect();
+      const b = box.getBoundingClientRect();
+      const left = b.left + inset;
+      const right = b.right - inset;
+      if (t.left < left) box.scrollLeft -= left - t.left;
+      else if (t.right > right) box.scrollLeft += t.right - right;
+    };
+
+    reveal();
+    const seen = new ResizeObserver(reveal);
+    seen.observe(box);
+    // Counts and the PR number load late, and a tab that grows moves the ones after it.
+    for (const child of box.children) seen.observe(child);
+
+    return () => seen.disconnect();
+  }, [tab]);
+
   const [grouped, setGrouped] = useStoredState(
     'sourceControlGrouped',
     false,
@@ -296,7 +336,15 @@ export const SourceControl = memo(function SourceControl({
         : `${at.projectId}:${at.worktreeId ?? ''}`
       : null;
 
-  const log = useBranchLog(at, git, base, changes, checkoutKey, active);
+  const {log, pr: branchPr} = useBranchComparison(
+    at,
+    git,
+    base,
+    changes,
+    checkoutKey,
+    {active},
+  );
+
   const {staged, working} = useIndex(
     at,
     changes,
@@ -315,13 +363,6 @@ export const SourceControl = memo(function SourceControl({
   const dirty = placeStatus?.current.dirty ?? 0;
   // Writing a message reads the thread's own changes.
   const threadId = typeof at === 'string' ? at : null;
-  const branchPr = useBranchPr(
-    threadId,
-    log?.branch ?? null,
-    git.version,
-    checkoutKey,
-    active,
-  );
 
   // Reuse the real Checks API for the PR tab and its inline status badge.
   // Poll actively while the PR tab is open; otherwise use cached / initial load when place is available.
@@ -520,6 +561,26 @@ export const SourceControl = memo(function SourceControl({
       })
     : [];
 
+  // Beside the app's own actions, never in place of one: a mod can't hold up a commit.
+  const modMenus = useModUiContext().snapshot.sourceControlMenus;
+  const hasMenu = menuItems.length > 0 || modMenus.length > 0;
+  const modMenuItems = modMenus.length > 0 && (
+    <>
+      {menuItems.length > 0 && <DropdownMenuSeparator />}
+      <ModMenuItems
+        items={modMenus}
+        kind="source-control-menu"
+        context={{
+          threadId: threadId ?? undefined,
+          projectId: place?.projectId,
+          branch: log?.branch ?? undefined,
+        }}
+        icons={false}
+        Item={DropdownMenuItem}
+      />
+    </>
+  );
+
   const runMainAction = async () => {
     switch (mainAction?.kind) {
       case 'stage-all':
@@ -575,8 +636,12 @@ export const SourceControl = memo(function SourceControl({
   const pl = place?.placement ?? 'local';
 
   const goTo = (name: string) => {
+    if (project?.botId) return;
     const w = worktrees.find(x => x.name === name);
-    if (place && w) void host.newThread(place.projectId, w.id);
+    if (place && w)
+      void host
+        .newThread(place.projectId, w.id)
+        .catch(err => setActionNotice({error: ipcErrorMessage(err)}));
   };
 
   const switchBranch = async (branch: string, create?: boolean) => {
@@ -620,11 +685,19 @@ export const SourceControl = memo(function SourceControl({
     await checks.reload();
   };
 
-  /** Hands a git job to the agent, in a new thread in Local. */
+  /** Hands a git job to the agent, in a new thread in Local (or the bot's own conversation). */
   const askAgent = async (text: string) => {
     if (!local) return;
-    await host.newThread(local.projectId, undefined, pl);
-    await host.sendMessage({text, attachments: []});
+
+    try {
+      if (!project?.botId) {
+        await host.newThread(local.projectId, undefined, pl);
+      }
+
+      await host.sendMessage({text, attachments: []});
+    } catch (err) {
+      setActionNotice({error: ipcErrorMessage(err)});
+    }
   };
 
   /** Runs a branch-level git action (merge/rebase) and refreshes both the panel and place status. */
@@ -851,6 +924,7 @@ export const SourceControl = memo(function SourceControl({
           status={status}
           additions={lines?.additions}
           deletions={lines?.deletions}
+          showLineCounts={showLineCounts}
           showDir={showDir}
           indented={grouped}
           seen={seen}
@@ -868,6 +942,7 @@ export const SourceControl = memo(function SourceControl({
       diffs,
       notesByPath,
       viewed,
+      showLineCounts,
       showDir,
       grouped,
       openUnstaged,
@@ -890,6 +965,7 @@ export const SourceControl = memo(function SourceControl({
           status={status}
           additions={lines?.additions}
           deletions={lines?.deletions}
+          showLineCounts={showLineCounts}
           showDir={showDir}
           indented={grouped}
           badge={partial ? 'partly' : undefined}
@@ -900,7 +976,7 @@ export const SourceControl = memo(function SourceControl({
         />
       );
     },
-    [showDir, grouped, openStaged, unstageOne, busy],
+    [showLineCounts, showDir, grouped, openStaged, unstageOne, busy],
   );
 
   const renderBranchListRow = useCallback(
@@ -919,6 +995,7 @@ export const SourceControl = memo(function SourceControl({
               status={status}
               additions={lines?.additions}
               deletions={lines?.deletions}
+              showLineCounts={showLineCounts}
               showDir={showDir}
               indented={grouped}
               onSelect={openBranch}
@@ -927,7 +1004,7 @@ export const SourceControl = memo(function SourceControl({
         </WithSplitMenu>
       );
     },
-    [showDir, grouped, openBranch, canSplit],
+    [showLineCounts, showDir, grouped, openBranch, canSplit],
   );
 
   const tabs = [
@@ -1046,14 +1123,22 @@ export const SourceControl = memo(function SourceControl({
                     }
                     onAgent={text => void askAgent(text)}
                     onWorktree={branch =>
-                      void host.createWorktree(local.projectId, {
-                        existing: branch,
-                        placement: pl,
-                      })
+                      void host
+                        .createWorktree(local.projectId, {
+                          existing: branch,
+                          placement: pl,
+                        })
+                        .catch(err =>
+                          setActionNotice({error: ipcErrorMessage(err)}),
+                        )
                     }
                     onGoTo={goTo}
                     onNewWorktree={() =>
-                      void host.createWorktree(local.projectId, {placement: pl})
+                      void host
+                        .createWorktree(local.projectId, {placement: pl})
+                        .catch(err =>
+                          setActionNotice({error: ipcErrorMessage(err)}),
+                        )
                     }
                     actions={panelActions}
                   />
@@ -1127,6 +1212,7 @@ export const SourceControl = memo(function SourceControl({
                     <DiffMeter
                       additions={log.lines.additions}
                       deletions={log.lines.deletions}
+                      showCounts={showLineCounts}
                       detail={
                         log.base
                           ? `Since ${log.base}, uncommitted included`
@@ -1268,7 +1354,7 @@ export const SourceControl = memo(function SourceControl({
                     onClick={() => void runMainAction()}
                     className={cn(
                       'inline-flex h-6 cursor-pointer items-center px-2.5 text-[11.5px] font-medium transition-colors disabled:pointer-events-none disabled:opacity-40',
-                      menuItems.length > 0
+                      hasMenu
                         ? 'rounded-l-(--radius-xs)'
                         : 'rounded-(--radius-xs)',
                       canCommit
@@ -1278,7 +1364,7 @@ export const SourceControl = memo(function SourceControl({
                   >
                     {mainLabel}
                   </button>
-                  {menuItems.length > 0 && (
+                  {hasMenu && (
                     <DropdownMenu>
                       <Tooltip>
                         <TooltipTrigger
@@ -1313,6 +1399,7 @@ export const SourceControl = memo(function SourceControl({
                             {MENU_LABEL[item]}
                           </DropdownMenuItem>
                         ))}
+                        {modMenuItems}
                       </DropdownMenuContent>
                     </DropdownMenu>
                   )}
@@ -1329,7 +1416,7 @@ export const SourceControl = memo(function SourceControl({
               size="sm"
               className={cn(
                 'h-8 flex-1 text-[12px] font-medium',
-                menuItems.length > 0 && 'rounded-r-none',
+                hasMenu && 'rounded-r-none',
               )}
               disabled={mainAction.disabled || git.busy !== null}
               title={mainAction.label}
@@ -1337,7 +1424,7 @@ export const SourceControl = memo(function SourceControl({
             >
               {mainLabel}
             </Button>
-            {menuItems.length > 0 && (
+            {hasMenu && (
               <DropdownMenu>
                 <Tooltip>
                   <TooltipTrigger
@@ -1367,6 +1454,7 @@ export const SourceControl = memo(function SourceControl({
                       {MENU_LABEL[item]}
                     </DropdownMenuItem>
                   ))}
+                  {modMenuItems}
                 </DropdownMenuContent>
               </DropdownMenu>
             )}
@@ -1375,7 +1463,12 @@ export const SourceControl = memo(function SourceControl({
 
         {/* 3-way underline tabs */}
         <div
-          className="mt-2.5 flex items-center gap-5"
+          ref={tabScroller}
+          // A mouse wheel scrolls the tabs sideways.
+          onWheel={e => {
+            if (e.deltaX === 0) e.currentTarget.scrollLeft += e.deltaY;
+          }}
+          className="-mx-3 mt-2.5 flex items-center gap-3.5 overflow-x-auto px-3 [scrollbar-width:none]"
           role="tablist"
           tabIndex={-1}
           aria-label="Source control"
@@ -1390,7 +1483,7 @@ export const SourceControl = memo(function SourceControl({
               aria-selected={tab === t.id}
               onClick={() => setTab(t.id)}
               className={cn(
-                'relative flex cursor-pointer items-center gap-1.5 pt-0.5 pb-2 text-[12px] font-medium transition-colors',
+                'relative flex shrink-0 cursor-pointer items-center gap-1 pt-0.5 pb-2 text-[12px] font-medium whitespace-nowrap transition-colors focus-visible:outline-offset-[-2px]',
                 tab === t.id ? 'text-ink' : 'text-muted-soft hover:text-ink',
               )}
             >
@@ -1690,9 +1783,7 @@ export const SourceControl = memo(function SourceControl({
                       onReviewBranch ? (
                         <button
                           type="button"
-                          onClick={() =>
-                            onReviewBranch(base ?? log?.base ?? undefined)
-                          }
+                          onClick={() => onReviewBranch(base)}
                           className="cursor-pointer rounded-(--radius-xs) px-1.5 py-0.5 type-caption text-muted-ink hover:bg-floor-hover hover:text-ink"
                         >
                           Review
@@ -1768,12 +1859,13 @@ export const SourceControl = memo(function SourceControl({
             branchPr={branchPr}
             onReviewBranch={
               onReviewBranch && branchFiles.length > 0
-                ? () => onReviewBranch(base ?? log?.base ?? undefined)
+                ? () => onReviewBranch(base)
                 : undefined
             }
             branch={log?.branch ?? log?.defaultBranch ?? null}
             defaultBase={
-              base ??
+              // A saved base that no longer exists can't take a pull request.
+              (log && log.base !== base ? null : base) ??
               log?.base?.replace(/^origin\//, '') ??
               log?.defaultBranch ??
               ''
@@ -1941,6 +2033,7 @@ const FileRow = memo(function FileRow({
   status,
   additions,
   deletions,
+  showLineCounts = false,
   showDir = 'below',
   indented = false,
   seen,
@@ -1958,6 +2051,7 @@ const FileRow = memo(function FileRow({
   status: FileStatus | undefined;
   additions?: number;
   deletions?: number;
+  showLineCounts?: boolean;
   showDir?: 'below' | 'none';
   indented?: boolean;
   seen?: boolean;
@@ -1979,7 +2073,7 @@ const FileRow = memo(function FileRow({
       title={path}
       data-file-path={path}
       className={cn(
-        'group/file flex h-full items-center gap-2 rounded-(--radius-sm) transition-colors hover:bg-floor-hover',
+        'group/file @container/file flex h-full items-center gap-2 rounded-(--radius-sm) transition-colors hover:bg-floor-hover',
         indented ? 'pr-2 pl-4' : 'px-2',
       )}
     >
@@ -2081,7 +2175,13 @@ const FileRow = memo(function FileRow({
         </div>
       )}
       {additions !== undefined && deletions !== undefined && (
-        <DiffMeter additions={additions} deletions={deletions} nativeTooltip />
+        <DiffMeter
+          additions={additions}
+          deletions={deletions}
+          nativeTooltip
+          showCounts={showLineCounts}
+          countsClassName="hidden @[300px]/file:inline"
+        />
       )}
     </div>
   );

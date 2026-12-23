@@ -119,22 +119,31 @@ export function BrowserView({
     };
 
     report();
-    const observer = new ResizeObserver(report);
+    let rafId = 0;
+
+    const scheduleReport = () => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        report();
+      });
+    };
+
+    const observer = new ResizeObserver(scheduleReport);
     observer.observe(el);
     observer.observe(document.documentElement);
-    // Popups mount in portals on body; check again whenever one opens, closes or moves.
-    const popups = new MutationObserver(() => requestAnimationFrame(report));
+    // Popups mount in portals as direct children of body; avoid subtree observation so
+    // streaming tokens in the transcript don't trigger layout reads on every DOM mutation.
+    const popups = new MutationObserver(scheduleReport);
     popups.observe(document.body, {
       childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ['style'],
     });
 
     // The sidebar resizing moves the slot without resizing it.
     const timer = setInterval(report, 500);
 
     return () => {
+      if (rafId) cancelAnimationFrame(rafId);
       observer.disconnect();
       popups.disconnect();
       clearInterval(timer);

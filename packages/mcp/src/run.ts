@@ -22,6 +22,7 @@ import {type JSONSchema7, jsonSchema} from 'ai';
 
 import {type BeforeCall, formatResult} from './manager.ts';
 import type {RunServer} from './run-config.ts';
+import type {McpProject} from './service.ts';
 
 /** What a host needs from MCP during turns, exports and lifecycle. Both `McpService` and `RunMcp` implement it. */
 export interface McpRuntime {
@@ -29,11 +30,18 @@ export interface McpRuntime {
     only?: readonly string[],
     waitMs?: number,
     beforeCall?: BeforeCall,
+    project?: McpProject | null,
   ): Promise<ToolProvider>;
-  skillsForSession(only?: readonly string[]): RemoteSkillSource | undefined;
+  skillsForSession(
+    only?: readonly string[],
+    project?: McpProject | null,
+  ): RemoteSkillSource | undefined;
   view(): Pick<McpView, 'servers'>;
   start(): Promise<void>;
   close(): Promise<void>;
+  /** Stops repository connections for a checkout that changed or closed, when managed by this runtime. */
+  closeProject?(projectId: string): Promise<void>;
+  closeWorktree?(projectId: string, worktreeId: string): Promise<void>;
   /** Extra secret values to scrub from thread exports when not stored in SettingsStore. */
   secretValues?(): readonly string[];
 }

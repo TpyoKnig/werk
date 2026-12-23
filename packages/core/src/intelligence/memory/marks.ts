@@ -7,6 +7,7 @@ import {
 import type {ModelMessage} from 'ai';
 
 import {ROLE} from '../../shared/constants.ts';
+import {withoutLeakedSections} from './sections.ts';
 
 /**
  * The memory lives in the history, as marks under `providerOptions.rokura` of its messages (their shapes are in
@@ -52,7 +53,7 @@ export function latestObservation(messages: readonly ModelMessage[]) {
   for (let i = messages.length - 1; i >= 0; i--) {
     const observation = marksOf(messages[i]).observation;
     if (typeof observation?.observations === 'string')
-      return {observation, index: i};
+      return {observation: withoutLeakedSections(observation), index: i};
   }
 
   return undefined;

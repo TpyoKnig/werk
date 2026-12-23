@@ -18,6 +18,7 @@ import {
   MemorySecretError,
   type MemoryStore,
   memoryWriter,
+  PROJECT_MEMORY_TOPIC,
   PROPOSAL_TTL_MS,
 } from '@n8n-werk/protocol';
 
@@ -178,15 +179,24 @@ export class JsonMemoryStore implements MemoryStore {
     return proposal;
   }
 
-  async proposals(scopes?: MemoryScope[]): Promise<MemoryProposal[]> {
+  async proposals(
+    scopes?: MemoryScope[],
+    status: MemoryProposal['status'] = 'pending',
+  ): Promise<MemoryProposal[]> {
     await this.refresh();
     if (this.expire()) await this.save();
     const keys = scopes && new Set(scopes.map(memoryScopeKey));
 
     return this.data.proposals.filter(
-      p =>
-        p.status === 'pending' && (!keys || keys.has(memoryScopeKey(p.scope))),
+      p => p.status === status && (!keys || keys.has(memoryScopeKey(p.scope))),
     );
+  }
+
+  async proposal(proposalId: string): Promise<MemoryProposal | undefined> {
+    await this.refresh();
+    if (this.expire()) await this.save();
+
+    return this.data.proposals.find(p => p.id === proposalId);
   }
 
   async approve(
@@ -214,11 +224,12 @@ export class JsonMemoryStore implements MemoryStore {
     return entry;
   }
 
-  async reject(proposalId: string): Promise<void> {
+  async reject(proposalId: string, because?: string): Promise<void> {
     await this.refresh();
     const proposal = this.pending(proposalId);
     proposal.status = 'rejected';
     proposal.decidedAt = Date.now();
+    if (because) proposal.rejectedBecause = because;
     await this.save();
   }
 
@@ -228,13 +239,14 @@ export class JsonMemoryStore implements MemoryStore {
     actor: MemoryActor,
     reason?: string,
     source?: string,
+    origin: MemoryOrigin = 'user',
   ): Promise<MemoryEntry | null> {
     await this.refresh();
     const entry = await this.write(
       scope,
       change,
       source ?? actor,
-      'user',
+      origin,
       actor,
       reason,
     );
@@ -242,6 +254,36 @@ export class JsonMemoryStore implements MemoryStore {
     await this.save();
 
     return entry;
+  }
+
+  /**
+   * Removes a named project's entries and pending proposals for good, with their history, so nothing of it can be
+   * undone back. Returns how many entries it removed.
+   */
+  async deleteGroupMemory(scope: MemoryScope): Promise<number> {
+    if (scope.kind !== 'group')
+      throw new Error("Only a named project's memory can be deleted.");
+    const key = memoryScopeKey(scope);
+    const inScope = (e: MemoryEntry | null) =>
+      e !== null && memoryScopeKey(e.scope) === key;
+
+    const history = await this.logs.read<MemoryRevision>(HISTORY);
+    const kept = history.filter(r => !inScope(r.after ?? r.before));
+    if (kept.length !== history.length) await this.logs.replace(HISTORY, kept);
+
+    await this.refresh();
+    const entries = this.data.entries.filter(e => !inScope(e));
+    const removed = this.data.entries.length - entries.length;
+    const proposals = this.data.proposals.filter(
+      p => memoryScopeKey(p.scope) !== key,
+    );
+
+    if (removed || proposals.length !== this.data.proposals.length) {
+      this.data = {...this.data, entries, proposals};
+      await this.save();
+    }
+
+    return removed;
   }
 
   async history(entryId: string): Promise<MemoryRevision[]> {
@@ -434,7 +476,11 @@ export class JsonMemoryStore implements MemoryStore {
     if (change.kind === 'add') {
       const entry: MemoryEntry = {
         ...change.fields,
-        topic: change.fields.topic ?? 'general',
+        // A named project's memory has no topics.
+        topic:
+          scope.kind === 'group'
+            ? PROJECT_MEMORY_TOPIC
+            : (change.fields.topic ?? 'general'),
         id: `m_${randomUUID()}`,
         scope,
         source,
@@ -465,7 +511,10 @@ export class JsonMemoryStore implements MemoryStore {
       ...before,
       ...change.fields,
       writer: memoryWriter(change.fields, actor, now, before),
-      topic: change.fields.topic ?? before.topic,
+      topic:
+        scope.kind === 'group'
+          ? before.topic
+          : (change.fields.topic ?? before.topic),
       status: change.status ?? before.status,
       updatedAt: now,
       version: before.version + 1,

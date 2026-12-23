@@ -11,7 +11,7 @@ import {
   GitForkIcon,
   LaptopIcon,
 } from 'lucide-react';
-import {useCallback, useEffect, useState} from 'react';
+import {type ReactNode, useCallback, useEffect, useState} from 'react';
 
 import {CostTag} from '@/components/cost-tag';
 import {TerminalIcon} from '@/components/icons';
@@ -57,6 +57,7 @@ export function WorkspaceLine({
   cost,
   planCost,
   onShowCost,
+  indicator,
   sourceNames,
 }: {
   project: Project;
@@ -81,6 +82,8 @@ export function WorkspaceLine({
   planCost?: number;
   /** Opens the cost breakdown, from the thread cost. */
   onShowCost?: () => void;
+  /** Something short the app says of itself, drawn before the cost: the mode of Vim-style navigation. */
+  indicator?: ReactNode;
 }) {
   const [status, setStatus] = useState<WorktreeStatus | null>(null);
   const [busy, setBusy] = useState(false);
@@ -146,8 +149,12 @@ export function WorkspaceLine({
   const mainLabel = currentBranch ?? localName;
 
   const askAgentHere = async (text: string) => {
-    await host.newThread(project.id, undefined, placement);
-    await host.sendMessage({text, attachments: []});
+    try {
+      await host.newThread(project.id, undefined, placement);
+      await host.sendMessage({text, attachments: []});
+    } catch (err) {
+      setNotice({error: ipcErrorMessage(err), placement});
+    }
   };
 
   const switchBranch = async (target: string, create?: boolean) => {
@@ -448,21 +455,33 @@ export function WorkspaceLine({
         }
         onSwitch={(target, create) => void switchBranch(target, create)}
         onWorktree={target =>
-          void host.createWorktree(project.id, {
-            existing: target,
-            placement,
-          })
+          void host
+            .createWorktree(project.id, {
+              existing: target,
+              placement,
+            })
+            .catch(err => setNotice({error: ipcErrorMessage(err), placement}))
         }
         onGoTo={name => {
           const w = worktrees.find(x => x.name === name);
           if (!w) return;
           if (onGoToWorktree) onGoToWorktree(w.id);
-          else void host.newThread(project.id, w.id, placement);
+          else
+            void host
+              .newThread(project.id, w.id, placement)
+              .catch(err =>
+                setNotice({error: ipcErrorMessage(err), placement}),
+              );
         }}
         onAgent={text => void askAgentHere(text)}
         onNewWorktree={() => {
           if (onNewWorktree) onNewWorktree();
-          else void host.createWorktree(project.id, {placement});
+          else
+            void host
+              .createWorktree(project.id, {placement})
+              .catch(err =>
+                setNotice({error: ipcErrorMessage(err), placement}),
+              );
         }}
         actions={branchActions}
       />
@@ -570,6 +589,7 @@ export function WorkspaceLine({
         )}
         {(cloud || canSwitch) && <PlacementSwitch placement={placement} />}
       </p>
+      {indicator}
       {cost !== undefined &&
         (() => {
           const subNote = planCost

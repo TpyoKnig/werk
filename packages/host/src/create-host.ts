@@ -1,4 +1,5 @@
 import {BIFROST_PROVIDER_ID} from '@n8n-werk/core';
+import {HostError} from '@n8n-werk/protocol/host-api/errors';
 
 import {AppContext} from './app-context';
 import {fileStorage} from './data/file-storage';
@@ -19,6 +20,7 @@ import {feedbackHandlers} from './handlers/feedback-handlers';
 import {fileHandlers} from './handlers/file-handlers';
 import {importHandlers} from './handlers/import-handlers';
 import {issueHandlers} from './handlers/issue-handlers';
+import {keymapHandlers} from './handlers/keymap-handlers';
 import {linkPreviewHandlers} from './handlers/link-preview-handlers';
 import {mcpHandlers} from './handlers/mcp-handlers';
 import {memoryHandlers} from './handlers/memory-handlers';
@@ -33,12 +35,18 @@ import {terminalHandlers} from './handlers/terminal-handlers';
 import {themeHandlers} from './handlers/theme-handlers';
 import {threadHandlers} from './handlers/thread-handlers';
 import {threadRoutineHandlers} from './handlers/thread-routine-handlers';
-import {todoHandlers} from './handlers/todo-handlers';
+import {projectTaskStarter, todoHandlers} from './handlers/todo-handlers';
 import {usageHandlers} from './handlers/usage-handlers';
 import {viewStateHandlers} from './handlers/view-state-handlers';
 import {voiceHandlers} from './handlers/voice-handlers';
 import {worktreeHandlers} from './handlers/worktree-handlers';
 import {hostId} from './host-id';
+import {ticketPlan, validateProjectTicket} from './issues/issue-service';
+import {projectLinear} from './issues/linear-cache';
+import {projectCatchUpHandlers} from './issues/project-catch-up';
+import {projectLauncher} from './issues/project-launch';
+import {projectMemoryDiscoveryHandlers} from './issues/project-memory-discovery';
+import {requireProjects} from './issues/projects-flag';
 import {startCredentialCheck} from './settings-apply';
 import {SettingsStore} from './stores/settings-store';
 import {WorkspaceStore} from './stores/workspace-store';
@@ -50,6 +58,26 @@ import {worktreeService} from './worktrees/worktree-service';
 function hostHandlers(ctx: AppContext) {
   const worktrees = worktreeService(ctx);
   const threads = threadHandlers(ctx, worktrees);
+
+  const projectTicketPlan: Handlers['projectTicketPlan'] = (
+    projectId,
+    groupId,
+    mode,
+  ) => {
+    requireProjects(ctx);
+
+    return projectLinear(ctx, projectId, groupId, mode);
+  };
+
+  const validate: Handlers['validateProjectTicket'] = (
+    projectId,
+    groupId,
+    id,
+  ) => {
+    requireProjects(ctx);
+
+    return validateProjectTicket(ctx, projectId, groupId, id);
+  };
 
   return {
     ...settingsHandlers(ctx),
@@ -102,6 +130,7 @@ function hostHandlers(ctx: AppContext) {
     ...mcpHandlers(ctx),
     ...skillHandlers(ctx),
     ...themeHandlers(ctx),
+    ...keymapHandlers(ctx),
     ...importHandlers(ctx),
     ...memoryHandlers(ctx),
     ...scratchpadHandlers(ctx),
@@ -110,12 +139,22 @@ function hostHandlers(ctx: AppContext) {
     ...viewStateHandlers(ctx),
     ...worktreeHandlers(ctx, worktrees),
     ...issueHandlers(ctx),
+    ...projectCatchUpHandlers(ctx),
+    ...projectMemoryDiscoveryHandlers(ctx),
+    projectTicketPlan,
+    validateProjectTicket: validate,
+    launchProjectTickets: projectLauncher(
+      ctx,
+      worktrees,
+      (projectId, groupId, ids) => ticketPlan(ctx, projectId, groupId, ids),
+    ),
     ...cloudHandlers(ctx),
     ...botHandlers(ctx),
     ...modHandlers(ctx),
     ...threadRoutineHandlers(ctx),
     ...boardHandlers(ctx),
     ...todoHandlers(ctx),
+    startProjectTask: projectTaskStarter(ctx, worktrees),
     ...linkPreviewHandlers(ctx),
     ...checksHandlers(ctx),
     ...portsHandlers(ctx),
@@ -146,6 +185,8 @@ export interface HostOptions {
    * - `'on-demand'`: use the bundled snapshot and any on-disk cache; fetch only when a model's price is missing.
    */
   loadCatalog?: boolean | 'background' | 'on-demand' | 'offline';
+  /** How often a background-policy host re-fetches the models.dev catalog while running (default: 6 hours). */
+  catalogRefreshIntervalMs?: number;
   /** Where the host keeps what it saves; files in the data folder for whatever's absent. */
   storage?: Partial<Storage>;
 }
@@ -165,6 +206,40 @@ export interface Host {
 
 /** Longest dispose waits on the last snapshots by default. */
 const DISPOSE_SNAPSHOT_MS = 5000;
+/** How often a running host refreshes the models.dev catalog in the background. */
+const CATALOG_REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1000;
+/** Shortest wait before coming back to the app tries again, e.g. after a refresh that failed offline. */
+const EXPECTED_RPC_ERROR_PATTERNS = [
+  /sign-in (?:was cancel(?:ed|led)|timed out|didn['’]t finish)/i,
+  /sign-in (?:request has expired|callback is invalid)/i,
+  /Allow n8n Werk to use your ChatGPT plan/i,
+  /OpenAI didn['’]t approve this connection/i,
+  /Subscription sign-in is only available|sign-in requires the desktop app/i,
+  /^Enter the key again\b/i,
+  /^The agent is still working\b/i,
+  /^Folders can['’]t be attached\b/i,
+  /^No (?:OpenAI|Google|xAI) API key found\b/i,
+  /^Another worktree operation\b.*still running/i,
+];
+
+/** User-facing HostErrors, canceled/timed-out auth flows, and expected form/guardrail rejections. */
+export function isExpectedRpcError(err: unknown): boolean {
+  if (err instanceof HostError) return true;
+  if (!(err instanceof Error)) return false;
+
+  if (
+    err.name === 'HostError' ||
+    err.name === 'ClaudeCliError' ||
+    err.name === 'AbortError' ||
+    err.name === 'TimeoutError'
+  ) {
+    return true;
+  }
+
+  return EXPECTED_RPC_ERROR_PATTERNS.some(pattern => pattern.test(err.message));
+}
+
+const CATALOG_RETRY_MS = 5 * 60 * 1000;
 
 /**
  * Builds a host on `env`: stores, live threads, and handlers for every portable call of the host API. It needs nothing
@@ -174,6 +249,7 @@ export async function createHost({
   env,
   events = new HostEvents(),
   loadCatalog: fetchCatalog = true,
+  catalogRefreshIntervalMs = CATALOG_REFRESH_INTERVAL_MS,
   storage,
 }: HostOptions): Promise<Host> {
   const kept: Storage = {...fileStorage(env.dataDir), ...storage};
@@ -214,13 +290,76 @@ export async function createHost({
         startCredentialCheck(context, c.id);
   };
 
-  if (catalogPolicy === 'background')
-    void context
-      .refreshCatalog()
-      .then(() => context.broadcastSettings())
-      .catch(err => console.error('Catalog refresh failed:', err))
-      .then(refreshGateways);
-  else refreshGateways();
+  // Subscriptions keep their own list of models, which a new catalog alone doesn't change.
+  const refreshSubscriptions = async () => {
+    if (env.ephemeral) return;
+
+    // One that can't be reached keeps the list it had.
+    await Promise.allSettled(
+      settings.credentials
+        .filter(
+          c =>
+            c.authKind === 'claude-subscription' ||
+            c.authKind === 'chatgpt-subscription',
+        )
+        .map(async c => handlers.discoverCredentialModels(c.id)),
+    );
+  };
+
+  let catalogTimer: ReturnType<typeof setInterval> | null = null;
+  let disposed = false;
+
+  if (catalogPolicy === 'background') {
+    let downloadedAt = 0;
+    let triedAt = 0;
+    let refreshing = false;
+
+    const runCatalogRefresh = (force: boolean) => {
+      refreshing = true;
+      triedAt = Date.now();
+
+      return context
+        .refreshCatalog({force})
+        .then(() => {
+          if (disposed || force) return;
+          context.broadcastSettings();
+        })
+        .catch(err => console.error('Catalog refresh failed:', err))
+        .then(async () => {
+          const previous = downloadedAt;
+          downloadedAt = await context.catalogDownloadedAt();
+          if (disposed) return;
+          refreshGateways();
+          // Nothing new was downloaded, e.g. offline: subscriptions are asked once it is.
+          if (downloadedAt !== previous) await refreshSubscriptions();
+        })
+        .finally(() => {
+          refreshing = false;
+        });
+    };
+
+    void runCatalogRefresh(false);
+
+    if (catalogRefreshIntervalMs > 0) {
+      catalogTimer = setInterval(
+        () => void runCatalogRefresh(true),
+        catalogRefreshIntervalMs,
+      );
+
+      catalogTimer.unref?.();
+
+      // The timer stands still while the computer sleeps, so coming back to the app checks too.
+      context.refreshModelsIfDue = () => {
+        if (disposed || refreshing) return;
+        const now = Date.now();
+        if (now - triedAt < CATALOG_RETRY_MS) return;
+        if (now - downloadedAt < catalogRefreshIntervalMs) return;
+        void runCatalogRefresh(true);
+      };
+    }
+  } else {
+    refreshGateways();
+  }
 
   // Automatically remove archived threads past the configured archive window along with their blobs and orphaned worktrees.
   const archivePurger = new ArchivePurger(context, {
@@ -248,6 +387,7 @@ export async function createHost({
       new Dispatcher(
         () => ({...handlers, ...app()}) as Handlers,
         (name, err) => {
+          if (isExpectedRpcError(err)) return;
           context.telemetry.captureError(err, {
             error_source: 'host_rpc',
             method: name,
@@ -272,6 +412,13 @@ export async function createHost({
         });
 
       try {
+        disposed = true;
+
+        if (catalogTimer) {
+          clearInterval(catalogTimer);
+          catalogTimer = null;
+        }
+
         archivePurger.stop();
         // Threads in the middle of a turn haven't been snapshotted since their files last changed.
         const busy = store.threads
@@ -292,6 +439,7 @@ export async function createHost({
           Promise.allSettled([
             context.mods.stop(),
             context.follows?.close(),
+            context.botEvents?.close(),
             context.threads.shutdown(),
             context.releaseAllTurnLeases(),
           ]),

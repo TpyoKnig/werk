@@ -37,6 +37,29 @@ export interface Again {
  * A git action's result as a notice, top right. Renders nothing itself: it shows the notice while mounted, a new result
  * replaces the last one (restarting its time), and unmounting takes it away.
  */
+const GERUND: Record<Again['verb'], string> = {
+  merge: 'merging',
+  update: 'updating',
+  rebase: 'rebasing',
+};
+
+/** What a blocked-action notice says right after its fix button is clicked, while git runs. */
+function fixBusyTitle(blocked: MergeBlocked, verb: Again['verb']): string {
+  const gerund = GERUND[verb];
+
+  return (
+    [
+      blocked.commit && 'committing',
+      blocked.switchTo && `switching Local to ${blocked.switchTo}`,
+      gerund,
+    ]
+      .filter(Boolean)
+      .join(', ')
+      .replace(new RegExp(`, ${gerund}$`), ` and ${gerund}`)
+      .replace(/^./, c => c.toUpperCase()) + '…'
+  );
+}
+
 export function GitNotice({
   notice,
   onDismiss,
@@ -56,6 +79,10 @@ export function GitNotice({
   // The handlers are new each render; the notice reads the latest without being shown again.
   const handlers = useRef({onDismiss, onResolve, onResolveManually, onFix});
   handlers.current = {onDismiss, onResolve, onResolveManually, onFix};
+  const currentNotice = useRef(notice);
+  currentNotice.current = notice;
+  const idRef = useRef<string | number | undefined>(undefined);
+  const unmounted = useRef(false);
   const has = {
     resolve: Boolean(onResolve),
     manual: Boolean(onResolveManually),
@@ -63,19 +90,39 @@ export function GitNotice({
   };
 
   useEffect(() => {
-    // Taken away here (a new result, or unmounting) isn't the user dismissing it.
-    let replaced = false;
-    const id = showNotice({
-      ...gitNoticeContent(notice, has, handlers),
-      onDismiss: () => {
-        if (!replaced) handlers.current.onDismiss(notice);
-      },
-    });
+    unmounted.current = false;
 
     return () => {
-      replaced = true;
-      dismissNotice(id);
+      unmounted.current = true;
+      const id = idRef.current;
+      idRef.current = undefined;
+      if (id !== undefined) dismissNotice(id);
     };
+  }, []);
+
+  useEffect(() => {
+    const handleDismiss = () => {
+      if (unmounted.current) return;
+      idRef.current = undefined;
+      handlers.current.onDismiss(currentNotice.current);
+    };
+
+    const showBusy = (title: string) => {
+      idRef.current = showNotice({
+        id: idRef.current,
+        tone: 'busy',
+        title,
+        lines: ['This might take a few seconds'],
+        sticky: true,
+        onDismiss: handleDismiss,
+      });
+    };
+
+    idRef.current = showNotice({
+      id: idRef.current,
+      ...gitNoticeContent(notice, has, handlers, showBusy),
+      onDismiss: handleDismiss,
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- shown again only for a new result
   }, [notice]);
 
@@ -93,12 +140,18 @@ function gitNoticeContent(
       onFix?: () => void;
     };
   },
+  showBusy: (title: string) => void,
 ): NoticeOptions {
   const {result, error} = notice;
   const blocked = result?.blocked ?? null;
   const conflicts = result?.conflicts ?? [];
   const warnings = result?.warnings ?? [];
-  const warn = Boolean(error) || blocked !== null || warnings.length > 0;
+  const warn =
+    Boolean(error) ||
+    blocked !== null ||
+    conflicts.length > 0 ||
+    warnings.length > 0;
+
   const verb = notice.again?.verb ?? 'merge';
   const fixLabel = blocked
     ? [
@@ -155,7 +208,10 @@ function gitNoticeContent(
     actions.push({
       label: fixLabel,
       primary: true,
-      onClick: () => handlers.current.onFix?.(),
+      onClick: () => {
+        showBusy(fixBusyTitle(blocked, verb));
+        handlers.current.onFix?.();
+      },
     });
 
   if (conflicts.length > 0 && has.manual)

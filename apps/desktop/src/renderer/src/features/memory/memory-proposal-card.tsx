@@ -14,6 +14,8 @@ import {
 } from '@/components/icons';
 import {type ProposalCardProps, ProposalNote} from '@/components/proposal-card';
 import {Button} from '@/components/ui/button';
+import {CARD_TARGET, cardAnswerTarget} from '@/features/vim/nav-targets';
+import {VimKeyHint} from '@/features/vim/vim-key-hint';
 
 type MemoryProposal = Extract<AppProposal, {domain: 'memory'}>;
 
@@ -114,7 +116,10 @@ export function MemoryProposalCard({
 
   // Laid out like the subagents card: a header line, the entry in an inset panel, then the decision.
   return (
-    <div className="overflow-hidden rounded-[16px] border border-hairline bg-surface-card">
+    <div
+      {...CARD_TARGET}
+      className="overflow-hidden rounded-[16px] border border-hairline bg-surface-card"
+    >
       <div className="flex items-center gap-2 px-4 pt-2.5 pb-2 type-small font-medium text-ink">
         <BrainIcon size={14} className="text-muted-ink" />
         {title}
@@ -159,19 +164,23 @@ export function MemoryProposalCard({
           <Button
             size="sm"
             variant="outline"
+            {...cardAnswerTarget('reject')}
             onClick={() => void answer(false)}
             disabled={busy}
           >
             Cancel
+            <VimKeyHint command="card.reject" />
           </Button>
           <Button
             size="sm"
             variant={change.kind === 'remove' ? 'destructive' : 'default'}
+            {...cardAnswerTarget('allow')}
             onClick={() => void answer(true)}
             disabled={busy || (editable && !text.trim())}
           >
             {busy && <SpinnerIcon size={13} />}
             {change.kind === 'remove' ? 'Forget' : 'Remember'}
+            <VimKeyHint command="card.allow" />
           </Button>
         </div>
       </div>

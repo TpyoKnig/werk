@@ -25,7 +25,11 @@ import {CatalogAuth} from '@/features/mcp/catalog-auth';
 import {N8nOnlyBadge, N8nOnlyNotice} from '@/features/mcp/n8n-only';
 import {saveSecrets} from '@/features/mcp/secrets';
 import {ServerTile} from '@/features/mcp/server-row';
-import {isN8nOnlyClient, type SignInFile} from '@/features/mcp/sign-in-clients';
+import {
+  GITHUB_INSTALL_URL,
+  isN8nOnlyClient,
+  type SignInFile,
+} from '@/features/mcp/sign-in-clients';
 import {SignInFileField} from '@/features/mcp/sign-in-file';
 import {useMcpCatalog} from '@/features/mcp/use-mcp-catalog';
 import {useN8nDiscovery} from '@/features/mcp/use-n8n-discovery';
@@ -567,7 +571,20 @@ export function ToolsStep({
                 )}
               </div>
               <div className="truncate text-[12px] text-muted-soft">
-                {entry.description}
+                {entry.client === 'github' &&
+                status?.state === 'connected' &&
+                status.signedIn ? (
+                  <a
+                    href={GITHUB_INSTALL_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="cursor-pointer underline decoration-dotted underline-offset-2 hover:text-ink"
+                  >
+                    Choose repositories
+                  </a>
+                ) : (
+                  entry.description
+                )}
               </div>
             </div>
           </div>

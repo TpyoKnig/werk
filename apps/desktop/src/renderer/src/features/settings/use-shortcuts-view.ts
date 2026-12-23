@@ -7,6 +7,7 @@ import {IS_MAC} from '@/lib/platform';
 import {useSendKey} from '@/lib/send-key';
 import {registerShortcutsCapture} from '@/lib/shortcuts-capture';
 
+import {codeForChar} from './keyboard-layout';
 import {
   type KeyboardKey,
   buildKeyboardRows,
@@ -26,6 +27,7 @@ import {
   matchesAnyShortcut,
   shortcutsForKey,
 } from './shortcut-catalog';
+import {useKeyboardLayout} from './use-keyboard-layout';
 
 const MODIFIER_KEY_IDS: ReadonlySet<string> = new Set([
   'shift-left',
@@ -126,6 +128,7 @@ export function useShortcutsView() {
   const sendKey = useSendKey();
   const voiceControl = useFeatureFlag('voiceControl');
   const isLocal = Boolean(local());
+  const layout = useKeyboardLayout();
 
   const isMac = IS_MAC;
   const [filter, setFilter] = useState<ShortcutFilter>('all');
@@ -145,11 +148,11 @@ export function useShortcutsView() {
   );
 
   const entries = useMemo(
-    () => buildShortcutEntries({sendKey, voiceControl, local: isLocal}),
-    [isLocal, sendKey, voiceControl],
+    () => buildShortcutEntries({sendKey, voiceControl, local: isLocal, layout}),
+    [isLocal, layout, sendKey, voiceControl],
   );
 
-  const rows = useMemo(() => buildKeyboardRows(isMac), [isMac]);
+  const rows = useMemo(() => buildKeyboardRows(isMac, layout), [isMac, layout]);
 
   const keyById = useMemo(() => {
     const map = new Map<string, KeyboardKey>();
@@ -291,11 +294,16 @@ export function useShortcutsView() {
     hasActiveFilter: Boolean(
       selectedKeyId || selectedShortcutId || normalizedQuery,
     ),
+    layout,
   });
 
   useEffect(() => {
-    const unregisterCapture = registerShortcutsCapture(keyId => {
-      if (viewStateRef.current.boundKeyIds.has(keyId)) {
+    // Main takes Cmd+W/N/T/, by the character typed, so light the key that types it on the user's layout.
+    const unregisterCapture = registerShortcutsCapture(char => {
+      const code = codeForChar(char, viewStateRef.current.layout);
+      const keyId = code && eventToKeyId({key: '', code});
+
+      if (keyId && viewStateRef.current.boundKeyIds.has(keyId)) {
         setSelectedShortcutId(null);
         setSelectedKeyId(keyId);
       }

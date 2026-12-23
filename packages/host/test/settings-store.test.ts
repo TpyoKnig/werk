@@ -1409,6 +1409,18 @@ test('favoriteModels persist with per-favorite effort and context defaults', asy
         contextLimit: chosenContext,
       },
     ]);
+
+    // A favorite set to the full window keeps it, also when the model has a lower cap of its own.
+    store.updateModel(reasoningModel.id, {contextLimit: 200_000});
+    store.update({
+      favoriteModels: [{modelId: reasoningModel.id, contextLimit: 400_000}],
+    });
+
+    assert.equal(store.favoriteModels[0]?.contextLimit, 400_000);
+    assert.equal(
+      threadOwnSettings(store, reasoningModel.id).contextLimit,
+      400_000,
+    );
   } finally {
     rmSync(tmp, {recursive: true, force: true});
   }
@@ -2843,4 +2855,19 @@ test('voiceSpokenReplies defaults to false and persists when enabled', async () 
   } finally {
     rmSync(tmp, {recursive: true, force: true});
   }
+});
+
+test('new installs start on "auto", and a saved policy is kept', async () => {
+  const {SettingsStore, catalog} = await load();
+  const fresh = mkdtempSync(path.join(tmpdir(), 'loop-settings-policy-'));
+  const store = await SettingsStore.open(testEnv(fresh));
+  assert.equal(store.toPublic(catalog).policy, 'auto');
+
+  writeFileSync(
+    path.join(fresh, 'settings.json'),
+    JSON.stringify({version: 5, policy: 'yolo', credentials: [], models: []}),
+  );
+
+  const saved = await SettingsStore.open(testEnv(fresh));
+  assert.equal(saved.toPublic(catalog).policy, 'yolo');
 });

@@ -92,6 +92,44 @@ beforeEach(() => {
   exit.mock.resetCalls();
 });
 
+test('Settings reads only stable native release notes and omits the build receipt', async t => {
+  const {Updater} = await load();
+  delete process.env.LOOP_UPDATE_FEED;
+  const previous = process.env.WERK_UPDATE_FEED;
+  delete process.env.WERK_UPDATE_FEED;
+  t.after(() => {
+    if (previous !== undefined) process.env.WERK_UPDATE_FEED = previous;
+  });
+
+  const fetch = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json([
+      {tag_name: 'v0.1.39', draft: true},
+      {tag_name: 'v0.1.38', prerelease: true},
+      {tag_name: 'cloud-123'},
+      {
+        tag_name: 'v0.1.37',
+        body: 'Faster startup.\n\n<!-- werk-release {"id":7} -->',
+      },
+    ]),
+  );
+
+  const updater = new Updater(
+    () => {},
+    async () => {},
+  );
+
+  updater.start();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(
+    fetch.mock.calls[0]?.arguments[0],
+    'https://api.github.com/repos/n8n-io/werk/releases?per_page=10',
+  );
+
+  assert.deepEqual((await updater.handlers().updateState()).releases, [
+    {version: '0.1.37', notes: 'Faster startup.'},
+  ]);
+});
+
 test('checks again while ready and replaces a staged update when a newer release ships', async () => {
   const {Updater} = await load();
   const states: UpdateState[] = [];
@@ -405,6 +443,92 @@ for (const failure of [
     assert.equal(fakeUpdater.quitCalls, 0);
   });
 }
+
+test('isTransientUpdaterError filters expected network/HTTP/GitHub check errors but keeps install and unexpected errors', async () => {
+  const {isTransientUpdaterError} = await load();
+
+  const transientErrors = [
+    new Error('net::ERR_TIMED_OUT'),
+    new Error('net::ERR_NETWORK_CHANGED'),
+    new Error('net::ERR_CONNECTION_RESET'),
+    new Error('HttpError: 618'),
+    Object.assign(new Error('Service Unavailable'), {
+      name: 'HttpError',
+      statusCode: 503,
+    }),
+    new Error('Unable to find latest version on GitHub'),
+    Object.assign(new Error('socket hang up'), {code: 'ECONNRESET'}),
+  ];
+
+  for (const err of transientErrors) {
+    assert.equal(isTransientUpdaterError(err, 'check'), true, err.message);
+    assert.equal(isTransientUpdaterError(err, 'download'), true, err.message);
+    assert.equal(isTransientUpdaterError(err, 'install'), false, err.message);
+  }
+
+  assert.equal(
+    isTransientUpdaterError(
+      new Error('Unexpected code signature failure'),
+      'check',
+    ),
+    false,
+  );
+
+  assert.equal(
+    isTransientUpdaterError(new Error('Checksum mismatch'), 'download'),
+    false,
+  );
+});
+
+test('Updater.handleError tracks update_failed but skips captureError for transient network/HTTP errors', async t => {
+  const {Updater} = await load();
+  const {getMainTelemetry} = await import('../src/main/telemetry.ts');
+  const telemetry = getMainTelemetry();
+  const tracked: Array<{event: string; props: Record<string, unknown>}> = [];
+  const captured: Array<{error: unknown; ctx: Record<string, unknown>}> = [];
+
+  t.mock.method(
+    telemetry,
+    'track',
+    (event: string, props: Record<string, unknown>) => {
+      tracked.push({event, props});
+    },
+  );
+
+  t.mock.method(
+    telemetry,
+    'captureError',
+    (error: unknown, ctx: Record<string, unknown>) => {
+      captured.push({error, ctx});
+    },
+  );
+
+  const updater = new Updater(
+    () => {},
+    async () => {},
+  );
+
+  // Ensure listeners are attached on fakeUpdater.
+  await updater.handlers().updateCheck();
+
+  fakeUpdater.emit('error', new Error('net::ERR_TIMED_OUT'));
+  fakeUpdater.emit('error', new Error('HttpError: 618'));
+  fakeUpdater.emit(
+    'error',
+    new Error('Unable to find latest version on GitHub'),
+  );
+
+  fakeUpdater.emit('error', new Error('Unexpected signature failure'));
+
+  assert.equal(tracked.filter(e => e.event === 'update_failed').length, 4);
+  assert.equal(captured.length, 1);
+  assert.equal(
+    (captured[0]?.error as Error | undefined)?.message,
+    'Unexpected signature failure',
+  );
+
+  assert.equal(captured[0]?.ctx.error_source, 'updater');
+});
 
 after(() => {
   if (originalFeed === undefined) delete process.env.LOOP_UPDATE_FEED;

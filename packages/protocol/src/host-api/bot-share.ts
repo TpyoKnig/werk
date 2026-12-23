@@ -2,7 +2,7 @@ import {z} from 'zod';
 
 import {BROWSER_APP, BotInput, BotRoutineInput, type Bot} from './bots.ts';
 import {ProjectIconInput} from './inputs.ts';
-import {BotTriggerInput, TriggerWhen} from './triggers.ts';
+import {BotTriggerInput, LoopWhen} from './triggers.ts';
 
 export const BOT_SHARE_FORMAT = 'n8n-werk-bot';
 export const LEGACY_BOT_SHARE_FORMAT = 'n8n-loop-bot';
@@ -28,11 +28,10 @@ const PortableBot = BotInput.pick({
   triggers: z
     .array(
       BotTriggerInput.pick({
-        when: true,
         prompt: true,
         enabled: true,
         gather: true,
-      }),
+      }).extend({when: LoopWhen}),
     )
     .max(20)
     .optional(),
@@ -64,7 +63,14 @@ function portable(bot: z.infer<typeof PortableBot>) {
 }
 
 export function exportBotShare(bot: Bot | BotInput) {
-  const parsed = PortableBot.safeParse(bot);
+  // Never share a local account binding or private subscription arguments.
+  const parsed = PortableBot.safeParse({
+    ...bot,
+    ...(bot.triggers && {
+      triggers: bot.triggers.filter(t => t.when.source === 'loop'),
+    }),
+  });
+
   if (!parsed.success) return null;
 
   return {
@@ -153,7 +159,7 @@ export function parseBotShare(text: string): ParseResult {
       if (!isObject(trigger) || !isObject(trigger.when)) return true;
       const {source, event} = trigger.when;
       if (typeof source !== 'string' || typeof event !== 'string') return true;
-      if (TriggerWhen.safeParse({source, event}).success) return true;
+      if (LoopWhen.safeParse({source, event}).success) return true;
       warnings.push(`Skipped unsupported trigger "${event}".`);
 
       return false;

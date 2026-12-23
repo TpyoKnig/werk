@@ -5,12 +5,14 @@ import {
   type MemoryProposal,
   type MemoryRevision,
   type MemoryScope,
+  memoryScopeKey,
 } from '@n8n-werk/protocol';
 import type {SettingsUpdate} from '@n8n-werk/protocol/host-api/inputs';
 import type {
   AppSettings,
   Project,
   ThreadSummary,
+  WorkspaceGroup,
 } from '@n8n-werk/protocol/host-api/types';
 import {
   ArchiveIcon,
@@ -18,6 +20,7 @@ import {
   BlocksIcon,
   BrainIcon,
   CheckCircle2Icon,
+  FolderIcon,
   HistoryIcon,
   MessageSquareTextIcon,
   PinIcon,
@@ -28,6 +31,7 @@ import {
 import {
   createContext,
   type ReactNode,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -76,6 +80,7 @@ import {cn} from '@/lib/utils';
 
 import {
   findAll,
+  groupPlace,
   type MemoryData,
   type MemoryPlace,
   type MemoryView,
@@ -182,7 +187,9 @@ function useAction() {
 
 function ErrorLine({error}: {error: string | null}) {
   return error ? (
-    <span className="type-caption text-danger-ink">{error}</span>
+    <span role="alert" className="type-caption text-danger">
+      {error}
+    </span>
   ) : null;
 }
 
@@ -191,26 +198,34 @@ function MemoryEmptyState({
   title,
   detail,
   action,
+  extra,
 }: {
   icon: ReactNode;
   title: string;
   detail: string;
   action?: {label: string; onClick: () => void} | null;
+  /** More to offer beside the action, e.g. a second button with its own line of help. */
+  extra?: ReactNode;
 }) {
   return (
-    <div className="flex flex-col items-center justify-center rounded-[10px] border border-dashed border-line px-6 py-10 text-center">
+    <div className="flex flex-col items-center justify-center rounded-[10px] border border-dashed border-hairline px-6 py-10 text-center">
       {icon}
       <p className="text-[13px] font-medium text-ink">{title}</p>
       <p className="mt-1 max-w-[320px] text-[12px] text-muted-ink">{detail}</p>
-      {action && (
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={action.onClick}
-          className="mt-3.5 h-7 px-3 text-[12px]"
-        >
-          {action.label}
-        </Button>
+      {(action || extra) && (
+        <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
+          {action && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={action.onClick}
+              className="h-7 px-3 text-[12px]"
+            >
+              {action.label}
+            </Button>
+          )}
+          {extra}
+        </div>
       )}
     </div>
   );
@@ -267,6 +282,86 @@ export function MemoryPage({
     </ThreadsContext.Provider>
   );
 }
+
+/**
+ * One named project's memory, for the project's own Memory tab: what waits for the user's review, then the same
+ * list the Memory page shows for a place.
+ */
+export function ScopeMemory({
+  project,
+  group,
+  projects,
+  threads,
+  actions,
+}: {
+  /** The workspace the project is in. */
+  project: Project;
+  group: Pick<WorkspaceGroup, 'id' | 'name'>;
+  /** Every workspace, to name the one a thread ran in. */
+  projects: readonly Project[];
+  /** To name the thread a memory came from. */
+  threads: readonly ThreadSummary[];
+  /** More the page offers for this memory, in the toolbar left of "Add memory" and in the empty state. */
+  actions?: ScopeActions;
+}): ReactNode {
+  const {id: groupId, name} = group;
+  const place = useMemo(
+    () => groupPlace(project, {id: groupId, name}),
+    [project, groupId, name],
+  );
+
+  // Keyed on the scope, so a workspace push (a new `project` object) doesn't fetch the entries again.
+  const {key} = place;
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the key is the scope
+  const scope = useMemo(() => place.scope, [key]);
+  const stable = useMemo(() => ({...place, scope}), [place, scope]);
+  const places = useMemo(() => [stable], [stable]);
+  const [pending, setPending] = useState<MemoryProposal[]>([]);
+
+  useEffect(() => {
+    let live = true;
+    const load = () =>
+      void host
+        .memoryProposals([scope])
+        .then(
+          found =>
+            live &&
+            setPending(found.filter(p => memoryScopeKey(p.scope) === key)),
+        )
+        // The list below shows its own error when memory can't be read.
+        .catch(() => undefined);
+
+    load();
+    const off = host.onMemoryChanged(load);
+
+    return () => {
+      live = false;
+      off();
+    };
+  }, [scope, key]);
+
+  const openThread = useCallback((id: string) => void host.openThread(id), []);
+  const lookup = useThreadLookup(threads, projects, openThread);
+
+  return (
+    <ThreadsContext.Provider value={lookup}>
+      <PendingList
+        title="Needs your review"
+        pending={pending}
+        places={places}
+      />
+      <PlaceView
+        place={stable}
+        onOpenThread={openThread}
+        embedded
+        actions={actions}
+      />
+    </ThreadsContext.Provider>
+  );
+}
+
+/** What a page adds to a place's memory, drawn for the toolbar or for the empty state. */
+export type ScopeActions = (where: 'toolbar' | 'empty') => ReactNode;
 
 /* ------------------------------------------------------ Where it came from */
 
@@ -333,13 +428,7 @@ function SourceLine({
       {place ? (
         <>
           <span className="flex shrink-0 items-center gap-1 text-body">
-            {place.project ? (
-              <ProjectGlyph icon={place.project.icon} size={13} />
-            ) : place.scope.kind === 'system' ? (
-              <BlocksIcon size={13} />
-            ) : (
-              <UserRoundIcon size={13} />
-            )}
+            <PlaceIcon place={place} />
             {place.name}
           </span>
           {(thread || origin) && (
@@ -386,19 +475,64 @@ function SourceLine({
   );
 }
 
+/** What a kind of place says about itself: under its title, when it's empty, and as the example for a new entry. */
+const PLACE_COPY = {
+  user: {
+    description: 'What the agent remembers about you, in every workspace.',
+    empty: 'Tell the agent how you like to work, or add a memory here.',
+    example: 'For example: I prefer small commits with short messages',
+  },
+  group: {
+    description: 'What every thread in this project should know.',
+    empty: '',
+    example:
+      'For example: Approvals stay behind the review flag until the audit is done',
+  },
+  other: {
+    description: 'What the agent remembers about this workspace.',
+    empty:
+      'The agent suggests facts worth keeping as it works in this workspace.',
+    example: 'For example: Run tests with pnpm test, not npm',
+  },
+};
+
+function placeCopy(scope: MemoryScope) {
+  if (scope.kind === 'user') return PLACE_COPY.user;
+  if (scope.kind === 'group') return PLACE_COPY.group;
+
+  return PLACE_COPY.other;
+}
+
+/** A place's icon, the same in the sidebar and on every row. */
+function PlaceIcon({place}: {place: MemoryPlace}) {
+  if (place.group) return <FolderIcon size={13} />;
+  if (place.project)
+    return <ProjectGlyph icon={place.project.icon} size={13} />;
+  if (place.scope.kind === 'system') return <BlocksIcon size={13} />;
+
+  return <UserRoundIcon size={13} />;
+}
+
 /* ---------------------------------------------------------------- A place */
 
 function PlaceView({
   place,
   onOpenThread,
+  embedded = false,
+  actions,
 }: {
   place: MemoryPlace;
   onOpenThread: (threadId: string) => void;
+  /** Shown inside another page that already names the place: no header of its own. */
+  embedded?: boolean;
+  actions?: ScopeActions;
 }) {
   const [query, setQuery] = useState('');
   const [archived, setArchived] = useState(false);
   const [adding, setAdding] = useState(false);
   const [entries, setEntries] = useState<MemoryEntry[] | null>(null);
+  // How many active entries the place has, whatever the search shows: a tidy-up needs two.
+  const [total, setTotal] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -407,6 +541,7 @@ function PlaceView({
       void findAll([place.scope], {text: query, all: archived})
         .then(found => {
           if (!live) return;
+          if (!archived && !query.trim()) setTotal(found.length);
           setEntries(
             archived ? found.filter(e => isArchived(e, Date.now())) : found,
           );
@@ -427,7 +562,10 @@ function PlaceView({
   // Entries keep the host's order: best match first when searching, else pinned then most recent. Without a search,
   // pinned comes first, then topics by size; with one, topics follow their best match (Map keeps first-seen order).
   const searching = query.trim() !== '';
+  // A named project's memory has no topics: one list, in the host's order.
+  const flat = place.scope.kind === 'group';
   const topics = useMemo(() => {
+    if (flat) return entries?.length ? [['', entries] as const] : [];
     const groups = new Map<string, MemoryEntry[]>();
 
     for (const e of entries ?? []) {
@@ -441,33 +579,37 @@ function PlaceView({
       ([a, x], [b, y]) =>
         Number(b === 'Pinned') - Number(a === 'Pinned') || y.length - x.length,
     );
-  }, [entries, searching]);
+  }, [entries, searching, flat]);
 
   const isUser = place.scope.kind === 'user';
+  const group = place.group;
+  const copy = placeCopy(place.scope);
+
+  const addButton = (
+    <Button
+      size="sm"
+      onClick={() => setAdding(true)}
+      disabled={adding}
+      className="h-7 gap-1.5 px-3 text-[12px]"
+    >
+      <PlusIcon size={12} />
+      Add memory
+    </Button>
+  );
 
   return (
     <>
-      <SettingsHeader
-        title={isUser ? 'Your memory' : place.name}
-        description={
-          isUser
-            ? 'What the agent remembers about you, in every workspace.'
-            : 'What the agent remembers about this workspace.'
-        }
-      >
-        <Button
-          size="sm"
-          onClick={() => setAdding(true)}
-          disabled={adding}
-          className="h-7 gap-1.5 px-3 text-[12px]"
+      {!embedded && (
+        <SettingsHeader
+          title={isUser ? 'Your memory' : place.name}
+          description={copy.description}
         >
-          <PlusIcon size={12} />
-          Add memory
-        </Button>
-      </SettingsHeader>
+          {addButton}
+        </SettingsHeader>
+      )}
 
-      <div className="flex items-center gap-2">
-        <div className="relative flex-1">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative min-w-[160px] flex-1">
           <SearchIcon
             size={13}
             className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-soft"
@@ -502,6 +644,15 @@ function PlaceView({
             {value: 'archived', label: 'Archived'},
           ]}
         />
+        {embedded && place.group && place.project && total >= 2 && (
+          <TidyGroup
+            projectId={place.project.id}
+            groupId={place.group.id}
+            onError={setError}
+          />
+        )}
+        {embedded && actions?.('toolbar')}
+        {embedded && addButton}
       </div>
 
       <ErrorLine error={error} />
@@ -528,33 +679,41 @@ function PlaceView({
         ) : (
           <MemoryEmptyState
             icon={<BrainIcon size={20} className="mb-2.5 text-muted-soft" />}
-            title="Nothing remembered yet"
+            title={
+              group
+                ? 'This project has no memory yet'
+                : 'Nothing remembered yet'
+            }
             detail={
-              isUser
-                ? 'Tell the agent how you like to work, or add a memory here.'
-                : 'The agent suggests facts worth keeping as it works in this workspace.'
+              group
+                ? `Decisions, constraints and learnings that every thread in ${group.name} should know.`
+                : copy.empty
             }
             action={
               adding
                 ? null
                 : {label: 'Add memory', onClick: () => setAdding(true)}
             }
+            extra={actions?.('empty')}
           />
         )
       ) : (
         topics.map(([topic, list]) => (
           <SettingsGroup key={topic} className="mt-0 [&+&]:mt-3">
-            <SettingsGroupHead>
-              <SettingsGroupTitle className="first-letter:uppercase">
-                {topic} <SettingsCount>{list.length}</SettingsCount>
-              </SettingsGroupTitle>
-            </SettingsGroupHead>
+            {!flat && (
+              <SettingsGroupHead>
+                <SettingsGroupTitle className="first-letter:uppercase">
+                  {topic} <SettingsCount>{list.length}</SettingsCount>
+                </SettingsGroupTitle>
+              </SettingsGroupHead>
+            )}
             <SettingsCard>
               {list.map(e => (
                 <EntryRow
                   key={e.id}
                   entry={e}
                   place={place}
+                  hidePlace={embedded}
                   onOpenThread={onOpenThread}
                 />
               ))}
@@ -563,6 +722,70 @@ function PlaceView({
         ))
       )}
     </>
+  );
+}
+
+/**
+ * Tidies one named project's memory, from its Memory tab: merges and outdated entries come back as suggestions in
+ * "Needs your review" above the list; rewordings are made directly and can be undone from an entry's history.
+ */
+function TidyGroup({
+  projectId,
+  groupId,
+  onError,
+}: {
+  projectId: string;
+  groupId: string;
+  /** Shown with the list's own errors. */
+  onError: (error: string | null) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+
+  const tidy = async () => {
+    setBusy(true);
+    onError(null);
+
+    try {
+      const r = await host.memoryCleanup(projectId, groupId);
+      const tidied = r.tidied
+        ? ` Tidied ${r.tidied} (undo from each memory's history).`
+        : '';
+
+      notify(
+        r.proposed
+          ? `Checked ${r.checked} memories; ${r.proposed} suggestions to review.${tidied}`
+          : r.tidied
+            ? `Checked ${r.checked} memories.${tidied}`
+            : `Checked ${r.checked} memories; nothing to change.`,
+      );
+    } catch (err) {
+      onError(ipcErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={busy}
+            className="h-7 px-2.5 text-[12px] text-muted-ink"
+            onClick={() => void tidy()}
+          />
+        }
+      >
+        {busy ? 'Tidying…' : 'Tidy up'}
+      </TooltipTrigger>
+      <TooltipContent>
+        Merge duplicates and flag what's outdated in this project's memory, for
+        your review.
+      </TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -578,6 +801,8 @@ function AddEntry({scope, onDone}: {scope: MemoryScope; onDone: () => void}) {
   const {busy, error, run} = useAction();
 
   const add = async () => {
+    if (!text.trim()) return;
+
     const ok = await run(
       () =>
         host.memoryApply(scope, {
@@ -607,11 +832,7 @@ function AddEntry({scope, onDone}: {scope: MemoryScope; onDone: () => void}) {
             if (e.key === 'Escape') onDone();
             if (isShortcut('submit-field', e)) void add();
           }}
-          placeholder={
-            scope.kind === 'user'
-              ? 'For example: I prefer small commits with short messages'
-              : 'For example: Run tests with pnpm test, not npm'
-          }
+          placeholder={placeCopy(scope).example}
           rows={2}
           maxLength={500}
         />
@@ -748,17 +969,24 @@ function ClampedText({
 function EntryRow({
   entry,
   place,
+  hidePlace,
   onOpenThread,
 }: {
   entry: MemoryEntry;
   /** The memory this entry belongs to, named at the row's bottom left with its icon. */
   place: MemoryPlace;
+  /** Omit the redundant place badge when rendered inside that place's own Memory tab. */
+  hidePlace?: boolean;
   onOpenThread: (threadId: string) => void;
 }) {
   const lookup = useContext(ThreadsContext);
   // Your own memories came from a thread in some project: name that project, not "You".
+  // A named project's entries all belong to that project, whichever thread they came from.
   const threadId = threadIdOf(entry.source);
-  const project = (threadId && lookup?.projectOf(threadId)) || place.project;
+  const project = place.group
+    ? undefined
+    : (threadId && lookup?.projectOf(threadId)) || place.project;
+
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(entry.text);
   const [history, setHistory] = useState<MemoryRevision[] | null>(null);
@@ -813,23 +1041,21 @@ function EntryRow({
             />
           )}
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
-            <span className="flex min-w-0 items-center gap-1.5 type-small text-muted-ink">
-              {project ? (
-                <>
-                  <ProjectGlyph icon={project.icon} size={13} />
-                  <span className="truncate">{project.name}</span>
-                </>
-              ) : (
-                <>
-                  {place.scope.kind === 'system' ? (
-                    <BlocksIcon size={13} />
-                  ) : (
-                    <UserRoundIcon size={13} />
-                  )}
-                  <span className="truncate">{place.name}</span>
-                </>
-              )}
-            </span>
+            {!hidePlace && (
+              <span className="flex min-w-0 items-center gap-1.5 type-small text-muted-ink">
+                {project ? (
+                  <>
+                    <ProjectGlyph icon={project.icon} size={13} />
+                    <span className="truncate">{project.name}</span>
+                  </>
+                ) : (
+                  <>
+                    <PlaceIcon place={place} />
+                    <span className="truncate">{place.name}</span>
+                  </>
+                )}
+              </span>
+            )}
             <span className="flex flex-wrap items-center gap-1.5">
               {entry.pinned && (
                 <Capsule tone="accent">
@@ -1110,20 +1336,29 @@ function PendingView({
           detail="New suggestions show up here as the agent works."
         />
       ) : (
-        <PendingList data={data} />
+        <PendingList pending={data.pending} places={data.places} />
       )}
     </>
   );
 }
 
 /** The suggestions themselves: each to keep, reword or dismiss, or all accepted at once. */
-function PendingList({data}: {data: MemoryData}) {
+function PendingList({
+  pending,
+  places,
+  title = 'Suggestions',
+}: {
+  pending: readonly MemoryProposal[];
+  /** To name the memory each suggestion goes into. */
+  places: readonly MemoryPlace[];
+  title?: string;
+}) {
   const {busy, error, run} = useAction();
   // The entries that changes and removals are about, to show what they replace.
   const [targets, setTargets] = useState<Map<string, string>>(new Map());
 
   useEffect(() => {
-    const scopes = data.pending
+    const scopes = pending
       .filter(p => p.change.kind !== 'add')
       .map(p => p.scope);
 
@@ -1136,37 +1371,35 @@ function PendingList({data}: {data: MemoryData}) {
     return () => {
       live = false;
     };
-  }, [data.pending]);
+  }, [pending]);
 
-  const {visible, pager} = usePage(data.pending, INBOX_PAGE_SIZE);
+  const {visible, pager} = usePage(pending, INBOX_PAGE_SIZE);
 
-  const placeOf = (scope: MemoryScope) =>
-    data.places.find(
-      p =>
-        p.scope.kind === scope.kind &&
-        JSON.stringify(p.scope) === JSON.stringify(scope),
-    );
+  const placeOf = (scope: MemoryScope) => {
+    const key = memoryScopeKey(scope);
 
-  if (data.pending.length === 0) return null;
+    return places.find(p => p.key === key);
+  };
+
+  if (pending.length === 0) return null;
 
   return (
     <SettingsGroup>
       <SettingsGroupHead>
         <SettingsGroupTitle>
-          Suggestions <SettingsCount>{data.pending.length}</SettingsCount>
+          {title} <SettingsCount>{pending.length}</SettingsCount>
         </SettingsGroupTitle>
         <span className="flex-1" />
         <ErrorLine error={error} />
-        {data.pending.length > 1 && (
+        {pending.length > 1 && (
           <Button
             size="sm"
             variant="outline"
             disabled={busy}
             onClick={() =>
               void run(
-                () =>
-                  Promise.all(data.pending.map(p => host.memoryApprove(p.id))),
-                `Accepted ${data.pending.length} suggestions`,
+                () => Promise.all(pending.map(p => host.memoryApprove(p.id))),
+                `Accepted ${pending.length} suggestions`,
               )
             }
           >

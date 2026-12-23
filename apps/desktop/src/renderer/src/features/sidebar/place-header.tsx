@@ -13,6 +13,7 @@ import {
   GitBranchIcon,
   GitForkIcon,
   GitMergeIcon,
+  GitPullRequestClosedIcon,
   LaptopIcon,
   MessageSquareIcon,
   Trash2Icon,
@@ -37,19 +38,26 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import {Tooltip, TooltipContent, TooltipTrigger} from '@/components/ui/tooltip';
-import {host} from '@/lib/host';
+import {useFeatureFlag} from '@/features/feature-flags';
 import {relativeTime} from '@/lib/relative-time';
 import {cn} from '@/lib/utils';
 
 import {type Activity, ActivityLine} from './activity-line';
-import {hasConflicts} from './place-format';
+import {NeedMark} from './need-mark';
+import {type WorktreeFinished, hasConflicts} from './place-format';
 import {
   SidebarAction,
   SidebarMeta,
   SidebarRow,
   SidebarRowActions,
 } from './sidebar-parts';
-import {neediest, sideNeed} from './thread-needs';
+
+/** Why a worktree is in Closed, in words. */
+const FINISHED_WORD: Record<WorktreeFinished, string> = {
+  merged: 'Merged',
+  closed: 'PR closed',
+  deleted: 'Folder deleted',
+};
 
 /** A place heading its own threads in the list: a click on its row folds them or opens them again. */
 export interface PlaceFold {
@@ -101,6 +109,7 @@ export function PlaceHeader({
   shortName,
   alias,
   trailing,
+  hideFinishedIcon = false,
 }: {
   kind: 'local' | 'worktree' | 'cloud' | 'folder';
   /** Where this place runs ('local' or 'cloud'). Defaults from `kind`. */
@@ -127,8 +136,8 @@ export function PlaceHeader({
   /** What it is measured against for ahead and behind, if anything. */
   base: string | null;
   merged: boolean;
-  /** The worktree is in the Finished section: either its PR/branch was merged or its folder was deleted on disk. */
-  finished?: 'merged' | 'deleted' | null;
+  /** Show a status icon for a merged branch, a closed PR or a folder deleted on disk. */
+  finished?: WorktreeFinished | null;
   /** Quick clean-up action shown on hover for a finished worktree. */
   onCleanup?: () => void;
   problem?: string | null;
@@ -168,7 +177,10 @@ export function PlaceHeader({
   alias?: string;
   /** At the row's right end, always in view (hover actions keep their own slot before it): a worktree's PR mark. */
   trailing?: ReactNode;
+  /** Keep the normal place icon instead of a merged/closed PR icon when the trailing PR badge already shows it. */
+  hideFinishedIcon?: boolean;
 }): ReactNode {
+  const projectsOn = useFeatureFlag('projects');
   const [draft, setDraft] = useState(name);
   const nameRef = useRef<HTMLButtonElement>(null);
   const [truncated, setTruncated] = useState(false);
@@ -211,8 +223,6 @@ export function PlaceHeader({
 
   // Threads listed under the row show their own dots; the row's is for those out of sight.
   const unseen = fold ? fold.offscreen : threads;
-  const need = sideNeed(unseen);
-  const needy = neediest(unseen);
   const rowTitle = fold
     ? fold.folded
       ? `Show threads in ${name}`
@@ -222,11 +232,16 @@ export function PlaceHeader({
   const effectivePlacement: Placement =
     placement ?? (kind === 'cloud' ? 'cloud' : 'local');
 
-  // A closed worktree says why with its icon, so its row stays one quiet line: merged, or its folder deleted.
-  const Icon = finished
-    ? finished === 'merged'
+  // A closed worktree says why with its icon, unless a trailing PR badge already shows the merged/closed PR icon.
+  const finishedIcon =
+    finished && !(hideFinishedIcon && finished !== 'deleted') ? finished : null;
+
+  const Icon = finishedIcon
+    ? finishedIcon === 'merged'
       ? GitMergeIcon
-      : FolderXIcon
+      : finishedIcon === 'closed'
+        ? GitPullRequestClosedIcon
+        : FolderXIcon
     : title
       ? GitBranchIcon
       : board && kind === 'worktree'
@@ -256,9 +271,11 @@ export function PlaceHeader({
     !!removing || (!renaming && (!!branch || !!activity || jobs.length > 0));
 
   const iconTone =
-    finished === 'merged'
-      ? 'text-unread'
-      : finished === 'deleted'
+    finishedIcon === 'merged'
+      ? projectsOn
+        ? 'text-violet-500'
+        : 'text-unread'
+      : finishedIcon === 'deleted'
         ? 'text-attention-ink'
         : active
           ? 'text-ink'
@@ -276,7 +293,7 @@ export function PlaceHeader({
   const isBoard = board && kind === 'worktree';
   // A closed worktree's icon says why in words too: the row's age hides on hover, so it can't carry them.
   const closedReason = finished
-    ? `${finished === 'merged' ? 'Merged' : 'Folder deleted'}${lastActive > 0 ? ` · last active ${relativeTime(lastActive)}` : ''}`
+    ? `${FINISHED_WORD[finished]}${lastActive > 0 ? ` · last active ${relativeTime(lastActive)}` : ''}`
     : null;
 
   const placeIcon =
@@ -351,10 +368,10 @@ export function PlaceHeader({
           // Heading its threads, the place sits back as a quiet monospace section divider so the thread titles lead.
           fold
             ? cn(
-                'font-mono text-[11.5px] leading-4 font-medium tracking-[0.01em] hover:text-ink',
+                'font-mono text-[11.5px] leading-4 font-medium tracking-[0.01em] hover:text-ink in-[[data-project-group]]:type-caption in-[[data-project-group]]:font-[450]',
                 active ? 'text-ink' : 'text-muted-soft',
               )
-            : 'type-small text-body-strong',
+            : 'type-small text-body-strong in-[[data-project-group]]:type-caption',
           twoLines ? 'items-start py-[3px]' : 'items-center',
           !renaming &&
             !removing &&
@@ -386,7 +403,7 @@ export function PlaceHeader({
         {placeIcon}
         {renaming ? (
           <input
-            className="mr-1 h-6 min-w-0 flex-1 rounded-(--radius-xs) border border-hairline-strong bg-surface px-1 type-small text-ink outline-3 outline-focus-ring outline-solid"
+            className="mr-1 h-6 min-w-0 flex-1 rounded-(--radius-xs) border border-hairline-strong bg-surface px-1 type-small in-[[data-project-group]]:type-caption text-ink outline-3 outline-focus-ring outline-solid"
             aria-label="Worktree name"
             value={draft}
             // Renaming starts from an explicit action, so the field should take focus.
@@ -513,36 +530,8 @@ export function PlaceHeader({
               )}
               {!removing && trailing}
               {/* On the right, like a project's: a click opens the thread that needs you. */}
-              {!removing && need && needy && (
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <button
-                        type="button"
-                        data-need
-                        className="relative z-10 flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-full hover:bg-hairline-soft"
-                        aria-label={`Open ${needy.title}, ${need.text}`}
-                        onClick={() => {
-                          onOpenThread?.();
-                          void host.openThread(needy.id);
-                        }}
-                      />
-                    }
-                  >
-                    <span className={need.dot} />
-                  </TooltipTrigger>
-                  <TooltipContent
-                    side="right"
-                    className="flex-col items-start gap-0.5 py-1.5"
-                  >
-                    <span className="truncate font-medium text-ink">
-                      {needy.title}
-                    </span>
-                    <span className={cn('text-[11px] leading-3.5', need.tone)}>
-                      {need.label}
-                    </span>
-                  </TooltipContent>
-                </Tooltip>
+              {!removing && (
+                <NeedMark threads={unseen} onOpenThread={onOpenThread} />
               )}
               {removing || finished ? null : trouble ? (
                 <ProblemMark text={trouble} />

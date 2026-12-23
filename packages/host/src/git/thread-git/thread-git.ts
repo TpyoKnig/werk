@@ -45,7 +45,7 @@ export interface ThreadGit {
   /** Puts the files back as HEAD has them, or with 'unstaged' as the index has them; returns those it left alone. */
   discard(paths: string[], stage?: 'unstaged'): Promise<string[]>;
   /** The branch of the thread's first repository and its latest commits, against `base` when given; null when there's none to show. */
-  branchLog(base?: string): Promise<BranchLog | null>;
+  branchLog(base?: string, prTarget?: string): Promise<BranchLog | null>;
   /** The pull request opened from that branch; null when there's none or it can't be told. */
   branchPr(): Promise<BranchPr | null>;
   /** Posts a pull request review (summary + inline comments) to GitHub. */

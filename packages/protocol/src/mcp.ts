@@ -1,5 +1,9 @@
 import {z} from 'zod';
 
+/** Where a server is configured: in Werk's global settings, or in one repository's `.mcp.json`. */
+export const McpScope = z.enum(['global', 'project']);
+export type McpScope = z.infer<typeof McpScope>;
+
 export const McpServerName = z
   .string()
   .regex(
@@ -53,6 +57,28 @@ const equals = z.record(
   z.union([z.string(), z.number(), z.boolean(), z.null()]),
 );
 
+export const McpSnapshot = z.strictObject({
+  tool: field,
+  arguments: z.record(z.string(), z.unknown()).optional(),
+  onMissingDetail: z
+    .boolean()
+    .optional()
+    .describe(
+      'Also read on a push missing detail. Requires a matching event key. Set snapshot.key if the row field differs.',
+    ),
+  rows: field.describe('Array field of the structured result.'),
+  where: equals
+    .optional()
+    .describe('Exact row fields to match, including the followed subject.'),
+  key: field
+    .optional()
+    .describe('Row identity field if different from the event key.'),
+  page: z
+    .strictObject({next: field, before: field})
+    .optional()
+    .describe('Next cursor result field and corresponding request field.'),
+});
+
 /** A user-approved projection, never supplied by an occurrence. Only flat fields and literal equality. */
 const noticeRule = z.strictObject({
   when: equals.optional().describe('Exact payload fields to match.'),
@@ -75,29 +101,7 @@ const noticeRule = z.strictObject({
     .describe(
       'Stable identity field shared with snapshot rows, or $timestamp for the occurrence timestamp.',
     ),
-  snapshot: z
-    .strictObject({
-      tool: field,
-      arguments: z.record(z.string(), z.unknown()).optional(),
-      onMissingDetail: z
-        .boolean()
-        .optional()
-        .describe(
-          'Also read on a push missing detail. Requires a matching event key. Set snapshot.key if the row field differs.',
-        ),
-      rows: field.describe('Array field of the structured result.'),
-      where: equals
-        .optional()
-        .describe('Exact row fields to match, including the followed subject.'),
-      key: field
-        .optional()
-        .describe('Row identity field if different from the event key.'),
-      page: z
-        .strictObject({next: field, before: field})
-        .optional()
-        .describe('Next cursor result field and corresponding request field.'),
-    })
-    .optional(),
+  snapshot: McpSnapshot.optional(),
   response: z
     .strictObject({
       tool: field,
@@ -182,11 +186,12 @@ export const McpConfigFile = z.looseObject({
 });
 
 /**
- * `idle`: starts with the next message.
+ * `idle`: starts with the next message. `untrusted`: a repository server waiting for the user to approve its exact config file.
  * `needs-auth`: the server wants the user to sign in; `authorizing`: waiting for them to finish in the browser.
  * `starting`, `connected` and `error` describe the running connection.
  */
 export const McpServerState = z.enum([
+  'untrusted',
   'disabled',
   'idle',
   'starting',
@@ -205,6 +210,9 @@ export const McpSignInClient = z.enum(['google', 'slack', 'github']);
 export type McpSignInClient = z.infer<typeof McpSignInClient>;
 
 export const McpServerStatus = z.object({
+  scope: McpScope,
+  /** The global or repository file that defines this server. */
+  file: z.string(),
   name: McpServerName,
   /** The config as written, before `${NAME}` values are filled in. */
   config: McpServerConfig,
@@ -215,6 +223,8 @@ export const McpServerStatus = z.object({
   icon: z.string().optional(),
   /** Signed in to the server with OAuth; the tokens stay on the host. */
   signedIn: z.boolean(),
+  /** Opaque event binding; changes on a new grant, not on a token refresh. */
+  eventAccount: z.string().optional(),
   /** While `authorizing`: the page to finish signing in, for clients that open it themselves. */
   authorizationUrl: z.string().optional(),
   error: z.string().optional(),
@@ -228,8 +238,32 @@ export const McpServerStatus = z.object({
 });
 export type McpServerStatus = z.infer<typeof McpServerStatus>;
 
-/** Everything a client shows about MCP. Servers are configured once, for every project. */
+/** One server entry inside an untrusted repository config file, shown on the review screen. */
+export const McpUntrustedServer = z.object({
+  name: McpServerName,
+  config: McpServerConfig,
+  /** Another global or earlier repository entry currently takes this name; it would become active if that entry is removed. */
+  shadowed: z.boolean().optional(),
+});
+export type McpUntrustedServer = z.infer<typeof McpUntrustedServer>;
+
+/** Everything a client shows about MCP globally, or for one project checkout. */
+export const McpUntrustedFile = z.object({
+  file: z.string(),
+  /** SHA256 of the exact file contents the user reviewed. */
+  hash: z.string().regex(/^[a-f0-9]{64}$/),
+  /** Every valid server entry in this file, including ones currently shadowed by another config. */
+  servers: z.array(McpUntrustedServer).optional(),
+});
+export type McpUntrustedFile = z.infer<typeof McpUntrustedFile>;
+
 export const McpView = z.object({
+  /** Null for the global settings view. */
+  projectId: z.string().nullable(),
+  /** The first repository config path, or null for the global view. */
+  projectFile: z.string().nullable(),
+  /** Repository files that need approval before their servers can start. */
+  untrustedFiles: z.array(McpUntrustedFile),
   servers: z.array(McpServerStatus),
   /** Names of saved secrets; their values never leave the host. */
   secrets: z.array(z.string()),
@@ -250,11 +284,39 @@ export const McpSecretName = z
     'Secret names look like environment variables.',
   );
 
-const target = {name: McpServerName};
+const checkout = {
+  /** The project whose view or connection this request targets; absent for global settings. */
+  projectId: z.string().optional(),
+  /** Its worktree, or absent for the main checkout. */
+  worktreeId: z.string().optional(),
+};
+
+const target = {...checkout, name: McpServerName};
+
+/** Unsaved folders selected in the workspace form. Repository servers can be reviewed, but not launched yet. */
+const draft = {
+  projectDirs: z
+    .array(
+      z
+        .string()
+        .trim()
+        .min(1)
+        .max(4096)
+        .refine(
+          p =>
+            p.startsWith('/') ||
+            /^[A-Za-z]:[\\/]/.test(p) ||
+            p.startsWith('\\\\'),
+          'A project folder needs an absolute path.',
+        ),
+    )
+    .max(100)
+    .optional(),
+};
 
 /** Requests any client (desktop, mobile) sends to the host that runs the agent. */
 export const McpRequest = z.discriminatedUnion('type', [
-  z.object({type: z.literal('mcp.list')}),
+  z.object({type: z.literal('mcp.list'), ...checkout, ...draft}),
   /** Adds the server, or replaces it if one with this name exists. */
   z.object({type: z.literal('mcp.save'), ...target, config: McpServerConfig}),
   z.object({type: z.literal('mcp.remove'), ...target}),
@@ -271,19 +333,30 @@ export const McpRequest = z.discriminatedUnion('type', [
   /** Stops a sign-in waiting for the browser, returning the server to needing one. */
   z.object({type: z.literal('mcp.cancelSignIn'), ...target}),
   z.object({type: z.literal('mcp.signOut'), ...target}),
+  /** Approves the exact repository config files shown on the card. The host rejects stale hashes. */
+  z.object({
+    type: z.literal('mcp.trust'),
+    projectId: z.string(),
+    worktreeId: z.string().optional(),
+    ...draft,
+    files: z.array(McpUntrustedFile).min(1).max(50),
+  }),
   /** Saves a secret for `${NAME}` values, or deletes it when `value` is null. */
   z.object({
     type: z.literal('mcp.setSecret'),
+    ...checkout,
     name: McpSecretName,
     value: z.string().max(10_000).nullable(),
   }),
   /** Imports the n8n sign-in file: its contents, as the user chose it. */
   z.object({
     type: z.literal('mcp.importClients'),
+    ...checkout,
     file: z.string().max(100_000),
   }),
 ]);
 export type McpRequest = z.infer<typeof McpRequest>;
+export type McpTrustRequest = Extract<McpRequest, {type: 'mcp.trust'}>;
 
 /** Thread follows are approved through the app tool, never sent to the global MCP settings API. */
 export const McpProposalRequest = z.discriminatedUnion('type', [
@@ -300,7 +373,7 @@ export type McpProposalRequest = z.infer<typeof McpProposalRequest>;
 /** A request about one configured server. */
 export type McpServerRequest = Exclude<
   McpRequest,
-  {type: 'mcp.list' | 'mcp.setSecret' | 'mcp.importClients'}
+  {type: 'mcp.list' | 'mcp.trust' | 'mcp.setSecret' | 'mcp.importClients'}
 >;
 
 export function isMcpServerRequest(
@@ -310,6 +383,7 @@ export function isMcpServerRequest(
     r.type !== 'mcp.follow' &&
     r.type !== 'mcp.unfollow' &&
     r.type !== 'mcp.list' &&
+    r.type !== 'mcp.trust' &&
     r.type !== 'mcp.setSecret' &&
     r.type !== 'mcp.importClients'
   );

@@ -23,6 +23,9 @@ export class ProjectNotFoundError extends Error {
   }
 }
 
+/** Calls whose failures aren't reported: the report's install ID and time would link a sign-up to someone's usage. */
+const UNREPORTED_CALLS = new Set<string>(['requestInterview']);
+
 export interface DispatchOptions {
   /** A client on another machine: `local-only` calls are refused. */
   remote?: boolean;
@@ -52,7 +55,8 @@ export class Dispatcher {
     try {
       return await this.callSync(name, raw, {remote});
     } catch (err) {
-      if (!(err instanceof ProjectNotFoundError)) this.onError?.(name, err);
+      if (!(err instanceof ProjectNotFoundError) && !UNREPORTED_CALLS.has(name))
+        this.onError?.(name, err);
       throw err;
     }
   }

@@ -30,6 +30,47 @@ const tmp = () => mkdtempSync(path.join(tmpdir(), 'rokura-prompt-'));
 const sandboxIn = (dir: string) =>
   new LocalSandbox({root: dir, isolation: 'none'});
 
+test('sessions without mounts include live context but no checkout or shell', async () => {
+  const sections = await buildContext(
+    {
+      sandbox: Object.defineProperty(sandboxIn(tmpdir()), 'mounts', {
+        value: [],
+      }),
+      policy: 'ask',
+      sections: [
+        {
+          slot: 'app',
+          title: 'Project status',
+          refreshContext: async () => 'Child running',
+        },
+      ],
+    },
+    {snapshots: true},
+  );
+
+  assert.deepEqual(
+    sections.map(s => s.title),
+    ['Environment', 'Project status'],
+  );
+
+  assert.doesNotMatch(sections[0]!.body, /Workspace root|shell commands/);
+  assert.equal(sections[1]?.body, 'Child running');
+
+  const model = new MockLanguageModelV4({doStream: [reply('ok')]});
+  const session = new Session({
+    model,
+    sandbox: Object.defineProperty(sandboxIn(tmpdir()), 'mounts', {value: []}),
+    memory: 'compaction-only',
+    tools: {},
+    onEvent: () => {},
+  });
+
+  await session.run('Check progress');
+  session.dispose();
+  assert.equal(model.doStreamCalls.length, 1);
+  assert.equal(session.history.at(-1)?.role, 'assistant');
+});
+
 test('a reload keeps the same catalog preview when two names have the same numeric value', () => {
   const names = Array.from({length: 24}, (_, i) => 'a' + i);
   const preview = (last: string[]) =>

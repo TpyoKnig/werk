@@ -105,6 +105,7 @@ import {
 } from './errors.ts';
 import {
   detectModelReroute,
+  hasSafetyLimitMarker,
   HELD_BACK_MESSAGE,
   reroutedMessage,
   safetyPolicyError,
@@ -197,7 +198,13 @@ export class Session {
   /** The running step's tool results before they join `messages`, so context-window notes include them live. */
   private pendingResults: readonly ToolResultPart[] = [];
 
-  constructor({id, history, firstSeq, ...opts}: SessionOptions) {
+  constructor({
+    id,
+    history,
+    initialContextTokens,
+    firstSeq,
+    ...opts
+  }: SessionOptions) {
     this.id = id ?? randomUUID();
     this.learnedLimits = opts.learnedLimits ?? new Map();
 
@@ -219,6 +226,22 @@ export class Session {
       acceptsImages: () =>
         (this.opts.modelInputs ?? DEFAULT_MODEL_INPUTS).image,
     });
+
+    if (typeof initialContextTokens === 'number') {
+      if (this.messages.length > 0 && initialContextTokens > 0) {
+        this.budget.measure(initialContextTokens, this.messages.length);
+      }
+    } else if (
+      initialContextTokens &&
+      initialContextTokens.tokens > 0 &&
+      initialContextTokens.messages > 0 &&
+      initialContextTokens.messages <= this.messages.length
+    ) {
+      this.budget.measure(
+        initialContextTokens.tokens,
+        initialContextTokens.messages,
+      );
+    }
 
     this.memory = new MemoryScheduler({
       opts: this.opts,
@@ -596,6 +619,11 @@ export class Session {
     return true;
   }
 
+  /** Flushes any pending coalesced tool checkpoints before shutdown marks the journal closed. */
+  flushPendingCheckpoints(): void {
+    this.runner.flushCheckpoint();
+  }
+
   cancel(): void {
     this.abort?.abort();
     this.approvals.cancelAll();
@@ -640,8 +668,11 @@ export class Session {
    * Takes the thinking out of the history from `from` on, once what it was signed against is no longer what the model
    * is sent; the next checkpoint covers it. Returns whether there was any.
    */
-  private dropThinking(from: number): boolean {
-    const changed = dropSignedThinking(this.messages, from);
+  private dropThinking(
+    from: number,
+    scope: 'anthropic' | 'all' = 'anthropic',
+  ): boolean {
+    const changed = dropSignedThinking(this.messages, from, scope);
     if (changed === -1) return false;
     this.changedFrom(changed);
 
@@ -710,6 +741,14 @@ export class Session {
         ...(error ? {error} : {}),
       };
 
+      if (status === 'completed' && hasSafetyLimitMarker(result.text)) {
+        this.emit({
+          type: 'safety.notice',
+          kind: 'held-back',
+          message: HELD_BACK_MESSAGE,
+        });
+      }
+
       this.emit({
         type: 'turn.finished',
         status,
@@ -718,6 +757,14 @@ export class Session {
         usage,
         durationMs: result.durationMs,
         ...(withdrawn ? {withdrawn} : {}),
+        ...(this.budget.contextTokens > 0 && this.budget.measuredMessages > 0
+          ? {
+              measuredContext: {
+                tokens: this.budget.contextTokens,
+                messages: this.budget.measuredMessages,
+              },
+            }
+          : {}),
       });
 
       // A full window needs observations to continue from, however small the last measured call was.
@@ -813,7 +860,7 @@ export class Session {
       /** Consecutive steps where every tool call was rejected by the SDK (e.g. unrepairable JSON). */
       let invalidSteps = 0;
       let retryHint: string | undefined;
-      /** One-shot in-turn recovery when the provider reports context overflow despite our budget estimate. */
+      /** Whether this step already recovered from a context overflow the provider reported despite our estimate. */
       let overflowRecovered = false;
       let rerouteNotified = false;
       const readLoop =
@@ -857,7 +904,6 @@ export class Session {
         let hadReasoning = false;
         let finishReason: string | undefined;
         let servedModelId: string | undefined;
-        let safetyMarker: boolean | undefined;
 
         try {
           await chain(
@@ -879,7 +925,6 @@ export class Session {
                 hadReasoning,
                 finishReason,
                 servedModelId,
-                safetyMarker,
               } = await (privateView
                 ? withUsage({privateContent: true}, call)
                 : call()));
@@ -906,6 +951,7 @@ export class Session {
           this.writing = false;
         }
 
+        overflowRecovered = false;
         this.checkpoint();
 
         const requestedModelId =
@@ -1022,14 +1068,6 @@ export class Session {
             }
 
             return await finish('failed', incomplete.message);
-          }
-
-          if (safetyMarker) {
-            this.emit({
-              type: 'safety.notice',
-              kind: 'held-back',
-              message: HELD_BACK_MESSAGE,
-            });
           }
 
           return await finish('completed');
@@ -1503,7 +1541,11 @@ export class Session {
    * The request for a model call: the system prompt (in a message, so the harness can give it its own cache point), the
    * conversation as the model sees it, and the tools.
    */
-  private async request(step: number, retryHint?: string) {
+  private async request(
+    step: number,
+    retryHint?: string,
+    partialAssistant?: string,
+  ) {
     const harness = this.harness;
     const workspaceKey = workspaceKeyOf(this.messages);
     const call: CallInfo = {
@@ -1535,6 +1577,18 @@ export class Session {
 
       messages = fitted.messages;
       this.lastSent = fitted.sent;
+    }
+
+    if (partialAssistant) {
+      const last = messages.at(-1);
+
+      messages =
+        last?.role === ROLE.assistant && typeof last.content === 'string'
+          ? [
+              ...messages.slice(0, -1),
+              {...last, content: last.content + partialAssistant},
+            ]
+          : [...messages, {role: ROLE.assistant, content: partialAssistant}];
     }
 
     if (retryHint) {
@@ -1686,9 +1740,10 @@ export class Session {
         budget: this.budget,
         promptSizes: this.promptSizes,
         emit: event => this.emit(event),
-        request: (s, hint) => this.request(s, hint),
+        request: (s, hint, partial) => this.request(s, hint, partial),
         currentDeferred: () => this.currentDeferred(),
-        dropThinking: from => this.dropThinking(from),
+        dropThinking: (from, scope) => this.dropThinking(from, scope),
+        changedFrom: index => this.changedFrom(index),
         lowerImageLimits: err => this.lowerImageLimits(err),
       },
       signal,

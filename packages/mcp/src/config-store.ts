@@ -85,6 +85,8 @@ export class DocumentMcpConfig implements McpConfigStore {
     return {
       file: this.location,
       servers,
+      defines: file.defines,
+      hash: file.hash,
       ...(file.error && {error: file.error}),
     };
   }
