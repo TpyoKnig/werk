@@ -3,8 +3,8 @@ import {ArchiveIcon} from 'lucide-react';
 import {type ReactNode, useEffect, useLayoutEffect, useRef} from 'react';
 
 import {Tooltip, TooltipContent, TooltipTrigger} from '@/components/ui/tooltip';
+import {hasDraftContent} from '@/features/composer/join-drafts';
 import {
-  hasDraftContent,
   keptDrafts,
   resetNewThread,
   useDraftAttachmentCount,

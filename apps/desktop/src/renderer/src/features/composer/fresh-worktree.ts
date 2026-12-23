@@ -12,8 +12,9 @@ const picked = new Map<string, boolean>();
 const listeners = new Set<() => void>();
 let version = 0;
 
-const keyOf = (projectId: string, placement: Placement) =>
-  `${projectId}:${placement}`;
+/** A named project has a blank page of its own, so it has a pick of its own too. */
+const keyOf = (projectId: string, placement: Placement, groupId?: string) =>
+  `${projectId}:${placement}:${groupId ?? ''}`;
 
 function changed() {
   version++;
@@ -33,12 +34,18 @@ export function setStartThreadsIn(value: StartThreadsIn): void {
   changed();
 }
 
+/** Whether Settings has new threads start in a new worktree. */
+export const startsInNewWorktree = (): boolean => startIn === 'worktree';
+
 /** Whether the blank thread in this project's main checkout on `placement` will get a new worktree. */
 export function freshWorktree(
   projectId: string,
   placement: Placement,
+  groupId?: string,
 ): boolean {
-  return picked.get(keyOf(projectId, placement)) ?? startIn === 'worktree';
+  return (
+    picked.get(keyOf(projectId, placement, groupId)) ?? startsInNewWorktree()
+  );
 }
 
 /** Picks a new worktree (true) or the main checkout (false) for the blank thread there. */
@@ -46,8 +53,9 @@ export function pickFreshWorktree(
   projectId: string,
   placement: Placement,
   on: boolean,
+  groupId?: string,
 ): void {
-  picked.set(keyOf(projectId, placement), on);
+  picked.set(keyOf(projectId, placement, groupId), on);
   changed();
 }
 
@@ -55,19 +63,21 @@ export function pickFreshWorktree(
 export function clearFreshWorktree(
   projectId: string,
   placement: Placement,
+  groupId?: string,
 ): void {
-  if (picked.delete(keyOf(projectId, placement))) changed();
+  if (picked.delete(keyOf(projectId, placement, groupId))) changed();
 }
 
 /** Whether the blank thread there gets a new worktree, and whether that's the default from Settings. */
 export function useFreshWorktree(
   projectId: string,
   placement: Placement,
+  groupId?: string,
 ): {on: boolean; byDefault: boolean} {
   useSyncExternalStore(subscribe, () => version);
 
   return {
-    on: freshWorktree(projectId, placement),
-    byDefault: startIn === 'worktree',
+    on: freshWorktree(projectId, placement, groupId),
+    byDefault: startsInNewWorktree(),
   };
 }

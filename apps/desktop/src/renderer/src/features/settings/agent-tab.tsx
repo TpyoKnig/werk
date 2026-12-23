@@ -359,7 +359,7 @@ export function AgentTab({
         <SettingsCard>
           <SettingsRow
             title="Start new threads in"
-            description="Where a new thread starts in a git workspace. You can still pick another place under the composer for one thread."
+            description="Where a new thread starts in a git workspace. A new worktree is made even when you're already in one. You can still pick another place under the composer for one thread."
           >
             <SettingsSelect
               title="Start new threads in"

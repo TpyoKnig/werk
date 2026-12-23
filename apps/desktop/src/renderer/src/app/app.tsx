@@ -112,6 +112,10 @@ import {
   WorkspaceLine,
 } from '@/features/composer';
 import {
+  clearFreshWorktree,
+  freshWorktree,
+} from '@/features/composer/fresh-worktree';
+import {
   keptDrafts,
   resetNewThread,
   useHasDraft,
@@ -2952,7 +2956,19 @@ export function App() {
     />
   );
 
-  const newThread = (targetProjectId?: string) => {
+  /** The named project the open place is in: its worktree's, or the blank page's own. */
+  const placeGroupId = !projectsOn
+    ? undefined
+    : placeWorktreeId
+      ? project?.groups?.find(
+          g => g.id !== 'default' && g.worktreeIds.includes(placeWorktreeId),
+        )?.id
+      : session.threadId
+        ? undefined
+        : workspace.activeDraftGroupId;
+
+  /** `here` keeps the open worktree, whatever Settings › Agent › "Start new threads in" says. */
+  const startThread = (targetProjectId?: string, here = false) => {
     const target =
       typeof targetProjectId === 'string'
         ? listedWorkspace.projects.find(p => p.id === targetProjectId)
@@ -2962,11 +2978,33 @@ export function App() {
 
     if (!target) return;
     const nextPlacement = workspace.local === false ? 'cloud' : placement;
-    const nextWorktree =
-      target.id === project?.id ? (placeWorktreeId ?? undefined) : undefined;
 
     // The main checkout belongs to the Default project: with another one selected, the thread starts in its worktrees.
     const group = projectsOn ? selectedGroup(target) : defaultGroup;
+
+    // Already on a named project's blank page, which is no worktree's.
+    if (here && placeGroupId && !placeWorktreeId) {
+      dispatch({type: 'to-thread'});
+      void host.newThread(target.id, null, nextPlacement, null, placeGroupId);
+
+      return;
+    }
+
+    // Set to start in a new worktree, it leaves the open one for the main checkout's blank page, which makes it.
+    const fresh = !here && settings?.startThreadsIn === 'worktree';
+
+    const nextWorktree =
+      target.id === project?.id && !fresh
+        ? (placeWorktreeId ?? undefined)
+        : undefined;
+
+    // A place picked on that page before and never sent from doesn't outlive leaving it.
+    const groupId = group.id === 'default' ? undefined : group.id;
+    if (
+      fresh &&
+      (session.threadId || placeWorktreeId || placeGroupId !== groupId)
+    )
+      clearFreshWorktree(target.id, nextPlacement, groupId);
 
     if (!nextWorktree && group.id !== 'default') {
       if (
@@ -2987,6 +3025,27 @@ export function App() {
 
     dispatch({type: 'to-thread'});
     void host.newThread(target.id, nextWorktree, nextPlacement);
+  };
+
+  const newThread = (targetProjectId?: string) => startThread(targetProjectId);
+
+  /** Changes where the blank thread on screen starts: a worktree, or the main checkout for null. */
+  const placeThread = (id: string | null) => {
+    if (!project) return;
+
+    if (id !== null) {
+      void host.newThread(project.id, id, placement);
+
+      return;
+    }
+
+    // Picking a new worktree is about this thread, so what's typed for it comes along to the page that makes it.
+    if (placeWorktreeId && freshWorktree(project.id, placement, placeGroupId))
+      attachments.moveDraft(
+        newThreadKey(project.id, null, placement, null, placeGroupId),
+      );
+
+    void host.newThread(project.id, null, placement, null, placeGroupId);
   };
 
   // The path's place step, for a git checkout only: a project without git never reads of branches.
@@ -3089,7 +3148,8 @@ export function App() {
       else if (!split && showingStrip && session.threadId && project)
         newThread();
     },
-    // Cmd+N starts a new thread in the open one's project, on its branch or worktree, from wherever the user is.
+    // Cmd+N starts a new thread in the open one's project, from wherever the user is: on its branch or worktree, or in
+    // a new worktree when Settings says so.
     newThread: () => {
       if (project) newThread();
     },
@@ -3192,11 +3252,10 @@ export function App() {
               : undefined,
           )
         }
-        onPlace={
-          session.threadId
-            ? undefined
-            : id => void host.newThread(project.id, id ?? undefined, placement)
-        }
+        onPlace={session.threadId ? undefined : placeThread}
+        // A sub-thread works where its parent does, so it can't have a worktree of its own.
+        freshSwitch={!workspace.activeDraftParentId}
+        groupId={placeGroupId}
         onNewWorktree={
           canNewWorktree(project.id)
             ? () => requestNewWorktree(project.id)
@@ -5757,6 +5816,7 @@ export function App() {
     openPage,
     closePage,
     newThread: project ? newThread : undefined,
+    placeThread,
     showFiles: () => showFiles(),
     openModPanel,
     showTab: setActiveTabId,
@@ -5860,6 +5920,7 @@ export function App() {
                   setSettings={setSettings}
                   session={session}
                   project={project}
+                  placeGroupId={placeGroupId}
                   thread={thread}
                   editingProject={editingProject}
                   projectTab={projectTab}
@@ -6381,7 +6442,12 @@ export function App() {
                     board={boardOpen && !front}
                     projectSettings={editingProject ?? undefined}
                     project={project}
-                    place={placeStep && {...placeStep, onNewThread: newThread}}
+                    place={
+                      placeStep && {
+                        ...placeStep,
+                        onNewThread: () => startThread(undefined, true),
+                      }
+                    }
                     tabs={
                       place && (
                         <TabPath

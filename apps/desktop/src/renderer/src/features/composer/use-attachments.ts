@@ -4,6 +4,7 @@ import {useCallback, useEffect, useState} from 'react';
 
 import {local} from '@/lib/host';
 
+import {joinDrafts} from './join-drafts';
 import {keptDrafts, onResetDraft} from './kept-drafts';
 
 export interface PendingAttachment {
@@ -84,7 +85,30 @@ export function useAttachments(draftKey: string) {
 
   const clear = useCallback(() => update(() => []), [update]);
 
-  return {items, add, remove, clear};
+  /** Takes this page's unsent text and files to another new thread's page, for a thread that changes where it starts. */
+  const moveDraft = useCallback(
+    (to: string) => {
+      if (to === draftKey) return;
+      const text = keptDrafts.get(draftKey) ?? [];
+      const files = byDraft[draftKey] ?? EMPTY;
+      if (!text.length && !files.length) return;
+
+      const there = byDraft[to] ?? EMPTY;
+      const moved = [...files, ...there].slice(0, MAX_ATTACHMENTS);
+      keptDrafts.set(to, joinDrafts(text, keptDrafts.get(to) ?? []));
+      keptDrafts.setAttachments(to, moved.length);
+      keptDrafts.drop(draftKey);
+
+      setByDraft(all => {
+        const {[draftKey]: _, ...rest} = all;
+
+        return moved.length ? {...rest, [to]: moved} : rest;
+      });
+    },
+    [draftKey, byDraft],
+  );
+
+  return {items, add, remove, clear, moveDraft};
 }
 
 /** What main needs to store the files: a path when there is one, otherwise the bytes (e.g. a pasted image). */

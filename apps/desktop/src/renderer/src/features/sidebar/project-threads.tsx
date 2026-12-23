@@ -31,6 +31,7 @@ import {dismissNotice, showNotice} from '@/lib/notify';
 import type {Place} from '@/lib/places';
 import {effectiveThreadGroupBy, useThreadGroupBy} from '@/lib/thread-group-by';
 
+import {DraftItem} from './draft-item';
 import {GitNotice} from './git-notice';
 import {setSwitchable, useMachineSide} from './machine-side';
 import {ManageWorktreesDialog} from './manage-worktrees-dialog';
@@ -160,6 +161,14 @@ export function ProjectThreads({
       ? (workspace.activeWorktreeId ??
         (workspace.activePlacement === 'cloud' ? 'cloud' : 'local'))
       : null;
+
+  // A named project's blank page isn't the main checkout's, which is listed under No project.
+  const draftGroupId = workspace.activeWorktreeId
+    ? undefined
+    : workspace.activeDraftGroupId;
+
+  const draftPlace =
+    draftGroupId && !workspace.activeDraftParentId ? null : activePlace;
 
   // On a cloud-only server the project's own checkout is Cloud's: there is no Local to list or switch to.
   const cloudHome = homePlacement(workspace) === 'cloud';
@@ -553,7 +562,7 @@ export function ProjectThreads({
         );
       if (!activePlace) return false;
       if (activePlace === 'local' || activePlace === 'cloud')
-        return section.group.id === 'default';
+        return section.group.id === (draftGroupId ?? 'default');
 
       return section.visibleWorktrees.some(w => w.id === activePlace);
     })?.group.id;
@@ -588,7 +597,7 @@ export function ProjectThreads({
       groupId: group.id,
       threads: visibleThreads,
       activeThreadId: active ? workspace.activeThreadId : null,
-      draftPlace: activePlace,
+      draftPlace,
       draftParentId: activePlace
         ? (workspace.activeDraftParentId ?? null)
         : null,
@@ -596,7 +605,7 @@ export function ProjectThreads({
       // A worktree being made or removed holds the project's other git changes, which the host would refuse meanwhile.
       git: {...git, busy: busy || creating.length > 0 || removing.length > 0},
       placeOf: (key: string, own: ThreadSummary[]) => ({
-        active: activePlace === key,
+        active: draftPlace === key,
         onOpenThread,
         threads: own,
         activity: git.activity?.at === key ? git.activity : null,
@@ -641,24 +650,42 @@ export function ProjectThreads({
       const Tree = treeFor(pl);
 
       return (
-        <Tree
-          key={pl}
-          shared={shared}
-          placement={pl}
-          status={pl === 'local' ? localStatus : cloudStatus}
-          prs={pl === 'local' ? localPrs : cloudPrs}
-          folder={folder}
-          cloudItems={cloudMenuItems({
-            project,
-            busy,
-            onOpenPreview: () => setOpeningPreview(true),
-            onEditSecrets: () => setEditingSecrets(true),
-            onOpenCloudSettings,
-            onError: error => setNotice({error}),
-          })}
-          renaming={renaming}
-          onRenaming={setRenaming}
-        />
+        <>
+          {/* A new thread being shaped in a named project; No project lists its own under the main checkout. */}
+          {group.id !== 'default' && (
+            <ul className="mt-0.5 flex flex-col gap-px empty:hidden">
+              <DraftItem
+                project={project}
+                place={pl}
+                groupId={group.id}
+                active={
+                  draftGroupId === group.id &&
+                  activePlace === pl &&
+                  !workspace.activeDraftParentId
+                }
+                onOpen={onOpenThread}
+              />
+            </ul>
+          )}
+          <Tree
+            key={pl}
+            shared={shared}
+            placement={pl}
+            status={pl === 'local' ? localStatus : cloudStatus}
+            prs={pl === 'local' ? localPrs : cloudPrs}
+            folder={folder}
+            cloudItems={cloudMenuItems({
+              project,
+              busy,
+              onOpenPreview: () => setOpeningPreview(true),
+              onEditSecrets: () => setEditingSecrets(true),
+              onOpenCloudSettings,
+              onError: error => setNotice({error}),
+            })}
+            renaming={renaming}
+            onRenaming={setRenaming}
+          />
+        </>
       );
     };
 

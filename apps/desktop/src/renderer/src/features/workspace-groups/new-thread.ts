@@ -5,6 +5,7 @@ import type {
   WorkspaceGroup,
 } from '@n8n-werk/protocol/host-api/types';
 
+import {startsInNewWorktree} from '@/features/composer/fresh-worktree';
 import {
   canNewWorktree,
   requestNewWorktree,
@@ -20,9 +21,9 @@ import {viewState} from '@/lib/view-state';
 import {lastThreadKey} from './state';
 
 /**
- * Starts a blank thread in a project other than Default. The main checkout belongs to Default, so a thread there
- * would take the user out of the project: it starts in one of the project's worktrees. With none, it says to make one
- * first and returns false.
+ * Starts a blank thread in a project other than Default. Set to start in a new worktree, it opens the project's blank
+ * page, whose first message makes one there. Otherwise it starts in one of the project's worktrees, as the main
+ * checkout belongs to Default; with none, it says to make one first and returns false.
  */
 export function newGroupThread(
   project: Project,
@@ -32,7 +33,7 @@ export function newGroupThread(
   placements: readonly Placement[],
   plain: boolean,
 ): boolean {
-  if (plain) {
+  if (plain || startsInNewWorktree()) {
     void host.newThread(project.id, null, placement, null, group.id);
 
     return true;

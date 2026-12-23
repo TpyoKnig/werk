@@ -977,14 +977,15 @@ export function useAppState(callbacks: Callbacks) {
         const ws = lastWorkspace.current;
         const projectId = ws?.activeProjectId;
         const placement = ws?.activePlacement ?? 'local';
+        const groupId = ws?.activeDraftGroupId;
+        const fromMainPage = Boolean(
+          !threadId && !intent && !ws?.activeThreadId && !ws?.activeWorktreeId,
+        );
+
         const wantFresh = Boolean(
-          !threadId &&
-          !intent &&
-          ws &&
+          fromMainPage &&
           projectId &&
-          !ws.activeThreadId &&
-          !ws.activeWorktreeId &&
-          freshWorktree(projectId, placement),
+          freshWorktree(projectId, placement, groupId),
         );
 
         const input = {
@@ -998,8 +999,9 @@ export function useAppState(callbacks: Callbacks) {
           ? host.messageThread(threadId, input)
           : host.sendMessage(input));
 
-        if (started && wantFresh && projectId) {
-          clearFreshWorktree(projectId, placement);
+        // Either pick, a new worktree or the main checkout, was for this thread alone.
+        if (started && fromMainPage && projectId) {
+          clearFreshWorktree(projectId, placement, groupId);
         }
 
         if (!started) return giveBack();

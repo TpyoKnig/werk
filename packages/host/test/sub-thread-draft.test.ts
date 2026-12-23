@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
 import {mkdirSync, mkdtempSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -72,6 +73,78 @@ test('a named project follows a blank thread through first send and sub-thread c
   assert.equal(membership(), undefined);
   handlers.newThread(id);
   assert.equal(ctx.store.draftGroupId, undefined);
+});
+
+test('a new worktree made for a named project’s blank thread joins that project', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'loop-groupfresh-'));
+  const work = join(dir, 'app');
+  mkdirSync(work);
+  const git = (...args: string[]) =>
+    execFileSync(
+      'git',
+      ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args],
+      {
+        cwd: work,
+      },
+    );
+
+  git('init', '-q', '-b', 'main');
+  git('commit', '-q', '--allow-empty', '-m', 'init');
+
+  const host = await createHost({
+    env: {...testEnv(join(dir, 'data')), featureFlags: {projects: true}},
+    loadCatalog: false,
+  });
+
+  const {handlers, context: ctx} = host;
+  t.after(() => host.dispose());
+  t.mock.method(ctx, 'runtime', () => ({}));
+  t.mock.method(ctx, 'startTurn', async () => {});
+  await handlers.createProject({
+    name: 'App',
+    sources: [{kind: 'folder', path: work}],
+  });
+
+  const id = ctx.store.activeProjectId!;
+  await handlers.saveWorkspaceGroup(
+    id,
+    {
+      id: 'g',
+      name: 'Launch',
+      description: '',
+      notes: '',
+      issueIds: [],
+      linearProjectIds: [],
+      worktreeIds: [],
+    },
+    'create',
+  );
+
+  const send = async (freshWorktree?: boolean) => {
+    handlers.newThread(id, null, undefined, null, 'g');
+    await handlers.sendMessage({
+      text: 'Add dark mode',
+      attachments: [],
+      ...(freshWorktree && {freshWorktree}),
+    });
+
+    return ctx.store.thread(ctx.store.activeThreadId!)!;
+  };
+
+  const members = () =>
+    ctx.store.project(id)!.groups!.find(g => g.id === 'g')!.worktreeIds;
+
+  const fresh = await send(true);
+  assert.ok(fresh.worktreeId);
+  assert.deepEqual(members(), [fresh.worktreeId]);
+  // The worktree says which project it's in, so the thread doesn't as well.
+  assert.equal(fresh.workspaceGroupId, undefined);
+
+  // On the main checkout, the thread itself belongs to the project.
+  const main = await send();
+  assert.equal(main.worktreeId ?? null, null);
+  assert.equal(main.workspaceGroupId, 'g');
+  assert.deepEqual(members(), [fresh.worktreeId]);
 });
 
 test('a sub-thread is drafted where its parent works, and only while its page is open', async () => {

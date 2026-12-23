@@ -14,7 +14,7 @@ import {
 import {type ReactNode, useCallback, useEffect, useState} from 'react';
 
 import {CostTag} from '@/components/cost-tag';
-import {TerminalIcon} from '@/components/icons';
+import {PlusIcon, TerminalIcon} from '@/components/icons';
 import {PlaceMenu} from '@/components/place-menu';
 import {Button} from '@/components/ui/button';
 import {
@@ -37,6 +37,7 @@ import {subscriptionCostNote} from '@/lib/cost';
 import {host} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 import {shortcutHint} from '@/lib/shortcuts';
+import {cn} from '@/lib/utils';
 
 import {pickFreshWorktree, useFreshWorktree} from './fresh-worktree';
 
@@ -51,6 +52,8 @@ export function WorkspaceLine({
   placements,
   onPlacement,
   onPlace,
+  groupId,
+  freshSwitch = false,
   onNewWorktree,
   onGoToWorktree,
   onOpenTerminal,
@@ -71,6 +74,10 @@ export function WorkspaceLine({
   onPlacement?: (placement: Placement) => void;
   /** Switches where a new thread starts (a worktree id, or null for the main checkout); omitted once the thread has started. */
   onPlace?: (worktreeId: string | null) => void;
+  /** The named project a blank thread is in, which a new worktree made for it joins; absent in none. */
+  groupId?: string;
+  /** Offers a new worktree as a button beside the place, not only in its menu. */
+  freshSwitch?: boolean;
   /** Opens the new worktree dialog from the place or branch picker; absent when the project can't make one now. */
   onNewWorktree?: () => void;
   /** Goes to a worktree by id when picking a branch already held by one in the active-thread branch picker. */
@@ -89,7 +96,7 @@ export function WorkspaceLine({
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const cloud = placement === 'cloud';
-  const freshPicked = useFreshWorktree(project.id, placement);
+  const freshPicked = useFreshWorktree(project.id, placement, groupId);
 
   const loadStatus = useCallback(() => {
     return host
@@ -332,7 +339,8 @@ export function WorkspaceLine({
         on: freshPicked.on,
         base: defaultBranch,
         first: freshPicked.byDefault,
-        onPick: (on: boolean) => pickFreshWorktree(project.id, placement, on),
+        onPick: (on: boolean) =>
+          pickFreshWorktree(project.id, placement, on, groupId),
       }
     : undefined;
 
@@ -570,6 +578,34 @@ export function WorkspaceLine({
               )}
             </TooltipContent>
           </Tooltip>
+        )}
+        {freshSwitch && fresh && onPlace && (
+          <button
+            type="button"
+            className={cn(branchTriggerClass, '-ml-1.5')}
+            title={
+              freshNow
+                ? `Start this thread in the main checkout instead, on ${mainLabel}`
+                : 'Start this thread in a worktree of its own, made when you send the first message'
+            }
+            // A click leaves the caret in the message, so Enter sends it rather than pressing this again.
+            onMouseDown={e => e.preventDefault()}
+            onClick={() => {
+              fresh.onPick(!freshNow);
+              if (worktreeId) onPlace(null);
+            }}
+          >
+            {freshNow ? (
+              <GitBranchIcon size={11} className="shrink-0" />
+            ) : (
+              <PlusIcon size={11} className="shrink-0" />
+            )}
+            <span className="min-w-0 truncate">
+              {freshNow
+                ? `Use ${mainLabel} instead`
+                : `New worktree${defaultBranch ? ` from ${defaultBranch}` : ''}`}
+            </span>
+          </button>
         )}
         {(cloud || canSwitch) && <PlacementSwitch placement={placement} />}
       </p>

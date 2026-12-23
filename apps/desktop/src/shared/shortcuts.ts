@@ -257,7 +257,8 @@ const SHORTCUT_DEFS = {
   'new-thread': {
     category: 'navigation',
     label: 'New thread',
-    description: 'Start a fresh thread in the current project or worktree.',
+    description:
+      'Start a fresh thread in the current project, or in a new worktree if Settings says so.',
     icon: 'compose',
     keys: windowKey('n', 'KeyN'),
   },
