@@ -88,7 +88,9 @@ export function botActivity(
 
       case 'approval.resolved': {
         const callId = asked.get(e.requestId);
-        if (callId) answers.set(callId, e.approved);
+        // A card nobody answered, or one withdrawn because what asked ended first, wasn't refused.
+        if (callId && !e.expired && !e.cancelled)
+          answers.set(callId, e.approved);
         break;
       }
 

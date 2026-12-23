@@ -127,7 +127,9 @@ export const redirection: Detector<RedirectionState> = {
       case 'approval.resolved': {
         const action = s.asked.get(event.requestId);
         s.asked.delete(event.requestId);
-        const what = action && !event.approved ? describe(action) : undefined;
+        // A card nobody answered, or one withdrawn because what asked ended first, isn't the user saying no.
+        const declined = !event.approved && !event.expired && !event.cancelled;
+        const what = action && declined ? describe(action) : undefined;
 
         return what
           ? review(`The user declined to let the agent ${what}.`)

@@ -953,6 +953,21 @@ test('a bot reading an answer is told what the user refused there, as fact', () 
     {type: 'approval.resolved', requestId: 'r2', approved: false},
     card('r3', 'notes.md'),
     {type: 'approval.resolved', requestId: 'r3', approved: true},
+    // Nobody answered, or the script that asked ended first: not the user saying no.
+    card('r4', 'skipped.js'),
+    {
+      type: 'approval.resolved',
+      requestId: 'r4',
+      approved: false,
+      expired: true,
+    },
+    card('r5', 'withdrawn.js'),
+    {
+      type: 'approval.resolved',
+      requestId: 'r5',
+      approved: false,
+      cancelled: true,
+    },
     {type: 'turn.finished', status: 'completed'},
   ] as unknown as CoreEvent[];
 

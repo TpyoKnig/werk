@@ -730,6 +730,32 @@ test('redirection: a withdrawn turn and a declined question are not redirections
   );
 });
 
+test('redirection: a card nobody answered, or withdrawn because what asked ended, is not a refusal', () => {
+  const s = redirection.init();
+
+  for (const [requestId, flag] of [
+    ['x', {expired: true}],
+    ['c', {cancelled: true}],
+  ] as const) {
+    redirection.onEvent(
+      ev({
+        type: 'approval.request',
+        requestId,
+        action: {kind: 'exec', command: 'git push'},
+      }),
+      s,
+    );
+
+    assert.equal(
+      redirection.onEvent(
+        ev({type: 'approval.resolved', requestId, approved: false, ...flag}),
+        s,
+      ),
+      undefined,
+    );
+  }
+});
+
 test('idle asks for a review after enough turns, and resets once reviewed', () => {
   const s = idle.init();
   assert.equal(idle.onEvent(done(), s), undefined);

@@ -582,6 +582,46 @@ test("a bot's activity lists what it did with the app behind catalog calls, and 
   ]);
 });
 
+test("a bot's activity doesn't call a card nobody answered, or one withdrawn when its script ended, refused", () => {
+  const base = {sessionId: 's'};
+  let seq = 0;
+  const e = (x: object) => ({...base, seq: seq++, ...x}) as CoreEvent;
+  const card = (requestId: string, callId: string) =>
+    e({
+      type: 'approval.request',
+      requestId,
+      callId,
+      action: {kind: 'exec', command: 'git push', cwd: '/'},
+    });
+
+  const events = [
+    e({type: 'turn.started', at: NINE}),
+    e({type: 'tool.started', callId: 'x', tool: 'run_command', input: {}}),
+    card('q1', 'x'),
+    e({
+      type: 'approval.resolved',
+      requestId: 'q1',
+      approved: false,
+      expired: true,
+    }),
+    e({type: 'tool.finished', callId: 'x', ok: false, summary: 'Skipped'}),
+    e({type: 'tool.started', callId: 'c', tool: 'run_command', input: {}}),
+    card('q2', 'c'),
+    e({
+      type: 'approval.resolved',
+      requestId: 'q2',
+      approved: false,
+      cancelled: true,
+    }),
+    e({type: 'tool.finished', callId: 'c', ok: false, summary: 'Timed out'}),
+  ];
+
+  assert.deepEqual(
+    botActivity(events).map(a => a.asked),
+    [undefined, undefined],
+  );
+});
+
 test('botActivity hides complete quiet-only run_script traces but keeps truncated or side-effect traces', () => {
   const base = {sessionId: 's'};
   let seq = 0;

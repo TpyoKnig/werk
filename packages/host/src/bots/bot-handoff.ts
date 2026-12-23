@@ -660,7 +660,13 @@ export function refusedForAnswer(
 
   const refused = new Set(
     work.flatMap(e =>
-      e.type === 'approval.resolved' && !e.approved ? [e.requestId] : [],
+      // Only the user's own answers: not a card nobody answered, or one withdrawn because what asked ended first.
+      e.type === 'approval.resolved' &&
+      !e.approved &&
+      !e.expired &&
+      !e.cancelled
+        ? [e.requestId]
+        : [],
     ),
   );
 

@@ -851,7 +851,8 @@ export class AppContext {
           const pending = this.pendingApprovals.get(event.requestId);
           this.pendingApprovals.delete(event.requestId);
 
-          if (!event.approved && pending?.callId) {
+          // A card withdrawn because what asked ended first isn't a refusal: the call may still fail on its own.
+          if (!event.approved && !event.cancelled && pending?.callId) {
             this.deniedToolCalls.add(pending.callId);
           }
         }
