@@ -138,6 +138,11 @@ test('parseJsonc reads comments and trailing commas, and leaves strings alone', 
     parseJsonc('{"a": "x // not a comment", /* b */ "c": [1, 2,], }'),
     {a: 'x // not a comment', c: [1, 2]},
   );
+
+  // A comment between the last comma and its bracket, and a string that looks like one.
+  assert.deepEqual(parseJsonc('{"a": ",]", // last\n /* one */ }'), {a: ',]'});
+  // What's left out keeps its place, so an error is where the file has it.
+  assert.throws(() => parseJsonc('{/* b */ "a" 1}'), /position 13/);
 });
 
 test('liftSecrets replaces secrets with placeholders and keeps plain values', () => {

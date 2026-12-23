@@ -1,4 +1,7 @@
-import type {VimCommand} from '@n8n-werk/protocol/host-api/vim-keymap';
+import type {
+  ModCommand,
+  VimCommand,
+} from '@n8n-werk/protocol/host-api/vim-keymap';
 import {useEffect, useSyncExternalStore} from 'react';
 
 import {CHAT} from '@/features/panes/layout';
@@ -18,6 +21,7 @@ import {
   type VimMode,
 } from './contexts';
 import {hintsFor} from './hints';
+import {modCommandOf} from './keymap';
 import {
   gateKey,
   isAltAfterChord,
@@ -42,6 +46,17 @@ export interface VimActions {
   findFile(): void;
   toggleTerminal(): void;
   toggleSidebar(): void;
+  nextTab(): void;
+  previousTab(): void;
+  newWorktree(): void;
+}
+
+/** The commands mods add, which the user's `keymap.json` can give keys. */
+export interface VimModCommands {
+  /** What the mod calls it; undefined while that mod isn't running. */
+  title(modId: string, commandId: string): string | undefined;
+  /** Runs it, or says why it can't. */
+  run(modId: string, commandId: string): void;
 }
 
 interface VimState {
@@ -244,7 +259,7 @@ const CARD_ANSWERS = {
 } as const satisfies Partial<Record<VimCommand, string>>;
 
 const isCardCommand = (
-  command: VimCommand,
+  command: VimCommand | ModCommand,
 ): command is keyof typeof CARD_ANSWERS => Object.hasOwn(CARD_ANSWERS, command);
 
 const DIRECTIONS: Partial<Record<VimCommand, Direction>> = {
@@ -259,8 +274,13 @@ const DIRECTIONS: Partial<Record<VimCommand, Direction>> = {
  * keyboard is whether it's a command (normal mode) or text (insert mode), and runs the command the keymap gives it.
  * It's added after the app's own shortcuts and leaves alone any key one of them took.
  */
-export function useVimNavigation(enabled: boolean, actions: VimActions): void {
+export function useVimNavigation(
+  enabled: boolean,
+  actions: VimActions,
+  mods: VimModCommands,
+): void {
   const latest = useLatest(actions);
+  const latestMods = useLatest(mods);
   // The user's keymap.json over the default keys; saving the file starts the listener again with the new ones.
   const {keymap} = useUserKeymap(enabled);
 
@@ -269,6 +289,8 @@ export function useVimNavigation(enabled: boolean, actions: VimActions): void {
 
     let run: KeyRun = NO_RUN;
     let stayNormalUntil = 0;
+    /** As `stayNormalUntil`, after stepping to another tab, whose page may have a field of its own that takes the keyboard. */
+    let stayFromFieldsUntil = 0;
     /** When the keyboard last came onto a waiting card from outside it. */
     let onCardSince = document.activeElement?.closest(NAV.card)
       ? performance.now()
@@ -291,7 +313,16 @@ export function useVimNavigation(enabled: boolean, actions: VimActions): void {
       run = next;
       const pending = next.typed > 0 ? '' : next.keys;
       if (pending === state.pending) return;
-      setState({pending, hints: hintsFor(keymap, contexts, pending)});
+
+      const titleOf = (id: VimCommand | ModCommand) => {
+        const mod = modCommandOf(id);
+
+        return mod
+          ? latestMods.current.title(mod.modId, mod.commandId)
+          : undefined;
+      };
+
+      setState({pending, hints: hintsFor(keymap, contexts, pending, titleOf)});
     };
 
     const endRun = () => setRun(NO_RUN, []);
@@ -302,6 +333,7 @@ export function useVimNavigation(enabled: boolean, actions: VimActions): void {
      */
     const endTheirs = () => {
       stayNormalUntil = 0;
+      stayFromFieldsUntil = 0;
       endRun();
     };
 
@@ -347,7 +379,16 @@ export function useVimNavigation(enabled: boolean, actions: VimActions): void {
      */
     const act = (action: keyof VimActions) => () => {
       stayNormalUntil = 0;
+      stayFromFieldsUntil = 0;
       latest.current[action]();
+
+      return true;
+    };
+
+    /** Steps to another tab and stays in normal mode, so `g t` again goes on to the one after. */
+    const stepTab = (action: 'nextTab' | 'previousTab') => () => {
+      act(action)();
+      stayFromFieldsUntil = performance.now() + STAY_NORMAL_MS;
 
       return true;
     };
@@ -356,6 +397,7 @@ export function useVimNavigation(enabled: boolean, actions: VimActions): void {
     const commands: Partial<Record<VimCommand, () => boolean>> = {
       'mode.insert': () => {
         stayNormalUntil = 0;
+        stayFromFieldsUntil = 0;
 
         return focusRegion('composer');
       },
@@ -371,6 +413,9 @@ export function useVimNavigation(enabled: boolean, actions: VimActions): void {
         return true;
       },
       'palette.open': act('openPalette'),
+      'tab.next': stepTab('nextTab'),
+      'tab.previous': stepTab('previousTab'),
+      'worktree.new': act('newWorktree'),
       'file.find': act('findFile'),
       'terminal.toggle': act('toggleTerminal'),
       'sidebar.down': () => moveRow(1),
@@ -406,9 +451,18 @@ export function useVimNavigation(enabled: boolean, actions: VimActions): void {
 
     /** Runs a command; false when there was nothing for it to do, and the key goes on to the page. */
     const runCommand = (
-      command: VimCommand,
+      id: VimCommand | ModCommand,
       from: NavRegion | null,
     ): boolean => {
+      const mod = modCommandOf(id);
+
+      if (mod) {
+        latestMods.current.run(mod.modId, mod.commandId);
+
+        return true;
+      }
+
+      const command = id as VimCommand;
       if (isCardCommand(command)) return answerCard(command);
       const direction = DIRECTIONS[command];
       if (!direction) return commands[command]?.() ?? false;
@@ -418,7 +472,7 @@ export function useVimNavigation(enabled: boolean, actions: VimActions): void {
       // A pane with nothing to stop on (a workspace's list with no thread yet) is passed over for the one beyond.
       for (let hops = 0; to !== null && hops < MAX_PANE_HOPS; hops++) {
         // Asked for by name, the composer keeps the keyboard even just after a thread was opened.
-        if (to === 'composer') stayNormalUntil = 0;
+        if (to === 'composer') stayNormalUntil = stayFromFieldsUntil = 0;
         if (focusRegion(to)) return true;
         to = neighbour(to, direction, panes);
       }
@@ -507,8 +561,12 @@ export function useVimNavigation(enabled: boolean, actions: VimActions): void {
         return;
       }
 
-      // Holding a card key (e.g. Shift+A) must not confirm on key repeat after opening a rule list.
-      if (isCardCommand(step.command) && e.repeat) {
+      // Holding a card key (e.g. Shift+A) must not confirm on key repeat after opening a rule list, and a mod's
+      // command, which can do anything, runs once however long its key is held.
+      if (
+        e.repeat &&
+        (isCardCommand(step.command) || modCommandOf(step.command))
+      ) {
         takeKey(e);
 
         return;
@@ -574,9 +632,11 @@ export function useVimNavigation(enabled: boolean, actions: VimActions): void {
         onCardSince = performance.now();
 
       if (
-        performance.now() < stayNormalUntil &&
         e.target instanceof Element &&
-        e.target.matches(NAV.composer)
+        ((performance.now() < stayNormalUntil &&
+          e.target.matches(NAV.composer)) ||
+          (performance.now() < stayFromFieldsUntil &&
+            focusKind(e.target) === 'typing'))
       )
         toNormal();
 
@@ -631,5 +691,5 @@ export function useVimNavigation(enabled: boolean, actions: VimActions): void {
       // Told to the indicator too, or a run under way when the keys change would stay on screen.
       setState(IDLE);
     };
-  }, [enabled, keymap, latest]);
+  }, [enabled, keymap, latest, latestMods]);
 }
