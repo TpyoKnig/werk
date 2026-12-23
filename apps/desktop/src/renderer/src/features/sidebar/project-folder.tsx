@@ -70,6 +70,7 @@ export function ProjectFolders({
   folders,
   orchestratorGroupId,
   onOpenThread,
+  worktrees = false,
   canWorktree = false,
   creating = [],
   onNewThread,
@@ -80,6 +81,8 @@ export function ProjectFolders({
   folders: FolderState;
   orchestratorGroupId?: string | null;
   onOpenThread?: () => void;
+  /** A Git workspace: its projects hold worktrees, so + offers one beside a thread. */
+  worktrees?: boolean;
   canWorktree?: boolean;
   creating?: readonly {groupId?: string}[];
   onNewThread?: (group: WorkspaceGroup) => void;
@@ -112,6 +115,7 @@ export function ProjectFolders({
             onToggle={() => folders.setFolded(key, open)}
             onReveal={() => folders.reveal(id)}
             onNewThread={onNewThread}
+            worktrees={worktrees}
             canCreate={canWorktree}
             creating={creating.some(c => c.groupId === id)}
           >
@@ -133,6 +137,7 @@ function ProjectFolder({
   open,
   onToggle,
   onReveal,
+  worktrees,
   canCreate,
   creating,
   children,
@@ -146,6 +151,7 @@ function ProjectFolder({
   open: boolean;
   onToggle: () => void;
   onReveal: () => void;
+  worktrees: boolean;
   canCreate: boolean;
   creating: boolean;
   children: ReactNode;
@@ -162,8 +168,7 @@ function ProjectFolder({
   };
 
   const {group, visibleWorktrees, visibleThreads} = section;
-  const count = onNewThread ? visibleThreads.length : visibleWorktrees.length;
-  const action = onNewThread ? 'New thread' : 'New worktree';
+  const count = worktrees ? visibleWorktrees.length : visibleThreads.length;
 
   const openOrchestrator = () => {
     onOpenThread?.();
@@ -182,10 +187,16 @@ function ProjectFolder({
     openGroupPage(project.id);
   };
 
-  const add = () => {
+  const newThread =
+    onNewThread &&
+    (() => {
+      onReveal();
+      onNewThread(group);
+    });
+
+  const newWorktree = () => {
     onReveal();
-    if (onNewThread) onNewThread(group);
-    else requestNewWorktree(project.id, group);
+    requestNewWorktree(project.id, group);
   };
 
   const targeted = useContext(ProjectDropTarget) === group.id;
@@ -216,16 +227,51 @@ function ProjectFolder({
     </>
   );
 
-  const createAction = (canCreate || onNewThread) && (
-    <SidebarAction
-      title={action}
-      aria-label={action + ' in ' + name}
-      className="sr-only group-hover/head:not-sr-only group-has-[:focus-visible]/head:not-sr-only [@media(hover:none)]:not-sr-only"
-      onClick={add}
-    >
-      <PlusIcon size={14} />
-    </SidebarAction>
+  const newItems = (
+    <>
+      {newThread && (
+        <DropdownMenuItem onClick={newThread}>
+          <MessageSquarePlusIcon size={13} />
+          New thread
+        </DropdownMenuItem>
+      )}
+      {worktrees && canCreate && (
+        <DropdownMenuItem onClick={newWorktree}>
+          <GitBranchPlusIcon size={13} />
+          New worktree…
+        </DropdownMenuItem>
+      )}
+    </>
   );
+
+  // A Git project takes threads of its own and worktrees, so + asks which; elsewhere it starts a thread.
+  const createAction = worktrees
+    ? (newThread || canCreate) && (
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <SidebarAction
+                title="New thread or worktree"
+                aria-label={'New in ' + name}
+                className="sr-only group-hover/head:not-sr-only group-has-[:focus-visible]/head:not-sr-only data-popup-open:not-sr-only [@media(hover:none)]:not-sr-only"
+              />
+            }
+          >
+            <PlusIcon size={14} />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">{newItems}</DropdownMenuContent>
+        </DropdownMenu>
+      )
+    : newThread && (
+        <SidebarAction
+          title="New thread"
+          aria-label={'New thread in ' + name}
+          className="sr-only group-hover/head:not-sr-only group-has-[:focus-visible]/head:not-sr-only [@media(hover:none)]:not-sr-only"
+          onClick={newThread}
+        >
+          <PlusIcon size={14} />
+        </SidebarAction>
+      );
 
   const actions = (
     <>
@@ -244,16 +290,14 @@ function ProjectFolder({
       >
         <CopyIcon size={13} /> Copy project ID
       </DropdownMenuItem>
-      {(canCreate || onNewThread) && (
-        <DropdownMenuItem onClick={add}>
-          {onNewThread ? (
-            <PlusIcon size={13} />
-          ) : (
-            <GitBranchPlusIcon size={13} />
+      {worktrees
+        ? newItems
+        : newThread && (
+            <DropdownMenuItem onClick={newThread}>
+              <PlusIcon size={13} />
+              New thread
+            </DropdownMenuItem>
           )}
-          {onNewThread ? action : 'New worktree…'}
-        </DropdownMenuItem>
-      )}
       <DropdownMenuSeparator />
       <DropdownMenuItem
         onClick={() => {
@@ -391,7 +435,7 @@ function ProjectFolder({
         {count === 0 && group.id !== 'default' && !creating && canCreate && (
           <button
             type="button"
-            onClick={add}
+            onClick={newWorktree}
             className="h-[26px] cursor-pointer rounded-(--radius-sm) px-1 text-left type-caption text-muted-soft transition-colors duration-(--duration-fast) hover:bg-floor-hover hover:text-ink"
           >
             Drop a worktree or create one

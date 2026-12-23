@@ -49,6 +49,12 @@ pnpm werkctl wait-for button 'Board options' --task t
 The selected button and page must switch together, even while the host is saving the previous selection.
 After `reload`, the board still shows its stages, not the setup screen.
 
+A project's own threads (Projects flag on, a Git workspace): hover the project's header, click `button "New in <project>"`,
+then `menuitem "New thread"` (or `"New worktree…"`). The page says "in <project>"; after `send` the thread is listed
+under `button "Threads"` in that project, with `worktreeId: null` and `workspaceGroupId` in `getWorkspace`, and
+`git worktree list` is unchanged. The row's own + is `button "New thread in Threads"`. Projects are made with
+`call saveWorkspaceGroup '[<projectId>, {…}, "create"]'`; a worktree joins one with `call moveWorktreesToGroup`.
+
 ## Gotchas
 
 - The row's count is covered by its hover actions (… and compose); move the mouse away before a screenshot.

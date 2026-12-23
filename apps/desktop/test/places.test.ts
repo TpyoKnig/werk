@@ -11,6 +11,7 @@ import {
   cloudFallbackThreads,
   cloudSidebarView,
   emptyLast,
+  groupDraftPlace,
   groupPlaces,
   groupThreadWorktree,
   isPlainProject,
@@ -551,4 +552,17 @@ test('worktrees without open threads go last and both parts keep their order', (
     emptyLast(['a', 'b', 'c', 'd'], id => !open.has(id)),
     ['b', 'd', 'a', 'c'],
   );
+});
+
+test('a new thread page in the main checkout lights only the project it was started in', () => {
+  // Started in a named project with no worktree: its Threads row, not Default's main checkout.
+  assert.equal(groupDraftPlace('local', 'a', 'a'), 'local');
+  assert.equal(groupDraftPlace('local', 'a', 'default'), null);
+  assert.equal(groupDraftPlace('local', 'a', 'b'), null);
+  // Started in the main checkout itself: Default's, on either machine.
+  assert.equal(groupDraftPlace('cloud', undefined, 'default'), 'cloud');
+  assert.equal(groupDraftPlace('local', undefined, 'a'), null);
+  // A worktree is in one project already, whichever group asks.
+  assert.equal(groupDraftPlace('w', undefined, 'a'), 'w');
+  assert.equal(groupDraftPlace(null, 'a', 'a'), null);
 });

@@ -669,6 +669,10 @@ export function MainPage(props: Props): ReactNode {
             onNewProject={() => nav.openProject(null)}
             worktreeId={worktreeId}
             placement={placement}
+            groupName={
+              project.groups?.find(g => g.id === workspace.activeDraftGroupId)
+                ?.name
+            }
             onPlace={id => {
               if (botProjectIds.has(project.id)) return;
               void host

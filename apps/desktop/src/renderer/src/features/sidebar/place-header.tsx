@@ -16,6 +16,7 @@ import {
   GitPullRequestClosedIcon,
   LaptopIcon,
   MessageSquareIcon,
+  PlusIcon,
   Trash2Icon,
 } from 'lucide-react';
 import {
@@ -506,25 +507,36 @@ export function PlaceHeader({
                         </TooltipContent>
                       </Tooltip>
                     )}
-                    <DropdownMenu>
-                      <DropdownMenuTrigger
-                        render={
-                          <SidebarAction
-                            title={`${name} actions`}
-                            aria-label={`Actions for ${name}`}
-                          />
-                        }
+                    {kind === 'folder' ? (
+                      // A project's own threads have no checkout to act on: the one action starts a thread there.
+                      <SidebarAction
+                        title="New thread"
+                        aria-label={`New thread in ${name}`}
+                        onClick={onNewThread}
                       >
-                        <MoreIcon size={14} />
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent
-                        align="end"
-                        sideOffset={6}
-                        className="min-w-56"
-                      >
-                        {menu}
-                      </DropdownMenuContent>
-                    </DropdownMenu>
+                        <PlusIcon size={14} />
+                      </SidebarAction>
+                    ) : (
+                      <DropdownMenu>
+                        <DropdownMenuTrigger
+                          render={
+                            <SidebarAction
+                              title={`${name} actions`}
+                              aria-label={`Actions for ${name}`}
+                            />
+                          }
+                        >
+                          <MoreIcon size={14} />
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent
+                          align="end"
+                          sideOffset={6}
+                          className="min-w-56"
+                        >
+                          {menu}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    )}
                   </span>
                 </span>
               )}

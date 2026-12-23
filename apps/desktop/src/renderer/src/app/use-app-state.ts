@@ -984,6 +984,8 @@ export function useAppState(callbacks: Callbacks) {
           projectId &&
           !ws.activeThreadId &&
           !ws.activeWorktreeId &&
+          // A thread started in a project keeps to the main checkout.
+          !ws.activeDraftGroupId &&
           freshWorktree(projectId, placement),
         );
 

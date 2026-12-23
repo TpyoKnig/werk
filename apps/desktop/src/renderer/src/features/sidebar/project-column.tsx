@@ -411,8 +411,9 @@ export const ProjectColumn = memo(function ProjectColumn({
 
   useArchiveOrder(order);
 
-  // Plain projects share a folder; a non-default Git project needs one of its own worktrees.
-  const startThread = (group: WorkspaceGroup) => {
+  // Plain projects share a folder; a non-default Git project starts in one of its worktrees, unless the thread is
+  // asked for as the project's `own`: then it has no worktree and works in the main checkout.
+  const startThread = (group: WorkspaceGroup, own = plain) => {
     if (plain && projectsOn) {
       selectGroup(project.id, group.id);
       reveal(group.id);
@@ -428,7 +429,7 @@ export const ProjectColumn = memo(function ProjectColumn({
           workspace.threads,
           placement,
           workspace.placements,
-          plain,
+          own,
         )
       )
         onOpenThread?.();
@@ -792,6 +793,7 @@ export const ProjectColumn = memo(function ProjectColumn({
             folders={{folds, setFolded, reveal, newProject}}
             home={local}
             onOpenThread={onOpenThread}
+            onNewThread={group => startThread(group, true)}
             onOpenConflicts={onOpenConflicts}
             onOpenPr={onOpenPr}
             onOpenCloudSettings={onOpenCloudSettings}
