@@ -30,6 +30,7 @@ import {pageTools} from '../canvas/page';
 import {viewTools} from '../canvas/view-tools';
 import {sandboxBrowser} from '../cloud/sandbox-browser';
 import {isPgStorage} from '../data/pg/pg-storage';
+import {skipsCards} from '../full-access-gate';
 import {projectOrchestratorContext} from '../issues/orchestrator-context';
 import {orchestratorMemoryTools} from '../issues/orchestrator-memory';
 import {projectBriefTools} from '../issues/project-brief';
@@ -409,6 +410,12 @@ export function sessionTools(ctx: AppContext): ExtraTools {
             store.thread(threadId)?.mcpServers,
             mcpProject,
           ),
+      autoApproveRemote: () =>
+        skipsCards(
+          ctx,
+          threadId,
+          store.thread(threadId)?.policy ?? settings.policy,
+        ),
       extraGlobalRoots: () => ctx.skillSources.extraRoots(),
       excludeAppSkills: settings.featureFlag('mods')
         ? undefined
