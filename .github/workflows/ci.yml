@@ -94,7 +94,7 @@ jobs:
         run: pnpm --filter @n8n-werk/sandbox test
 
   mixed-test-host-shard:
-    runs-on: blacksmith-2vcpu-bmi-node
+    runs-on: blacksmith-4vcpu-bmi-node
     strategy:
       fail-fast: false
       matrix:
@@ -123,7 +123,7 @@ jobs:
         run: test "$SHARDS_RESULT" = "success"
 
   mixed-test-core-shard:
-    runs-on: blacksmith-2vcpu-bmi-node
+    runs-on: blacksmith-4vcpu-bmi-node
     strategy:
       fail-fast: false
       matrix:
