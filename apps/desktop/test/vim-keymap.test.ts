@@ -769,6 +769,17 @@ test('Vim mode leaves keys to Settings → Shortcuts while it records them, and 
   assert.equal(gateKey(press('Shift'), env), 'leave');
   assert.equal(gateKey(press('n', {metaKey: true}), env), 'leave');
   assert.equal(gateKey(press('f', {ctrlKey: true}), env), 'read');
+
+  // While push-to-talk listens, Space is its key, not the start of the Space menu; other keys are still read.
+  const talking = {...env, pushToTalk: true};
+  const space = {code: 'Space'};
+  assert.equal(gateKey(press(' ', space), env), 'read');
+  assert.equal(gateKey(press(' ', space), talking), 'theirs');
+  assert.equal(
+    gateKey(press(' ', {...space, shiftKey: true}), talking),
+    'theirs',
+  );
+  assert.equal(gateKey(press('j', {code: 'KeyJ'}), talking), 'read');
 });
 
 test("the app's own shortcuts end what Vim mode had under way, whether or not their listener ran first", () => {

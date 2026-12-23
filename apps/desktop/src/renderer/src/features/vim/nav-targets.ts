@@ -14,6 +14,9 @@ export const panelTarget = (dock: 'bottom' | 'right') =>
 /** A row of the sidebar that `j` and `k` move between. */
 export const ROW_TARGET = {'data-nav-row': true} as const;
 
+/** Set on the document's root while voice is on in push-to-talk mode, when holding Space talks. */
+export const PUSH_TO_TALK = 'data-voice-ptt';
+
 /** A card waiting for an answer, whose keys (`a`, `A`, `r`) answer it while the keyboard is on it. */
 export const CARD_TARGET = {'data-nav-card': true} as const;
 
@@ -47,4 +50,6 @@ export const NAV = {
   pane: (id: string) => `[data-pane-content="${CSS.escape(id)}"]`,
   /** A menu open over the window (`components/app-context-menu.tsx` leaves the keyboard where it was). */
   openMenu: '[role="menu"]',
+  /** On the root while voice is on in push-to-talk mode (`features/voice/use-voice-control.ts`), whose Space wins. */
+  pushToTalk: '[data-voice-ptt]',
 } as const;

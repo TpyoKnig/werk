@@ -110,12 +110,15 @@ export interface KeyGateEnv extends ShortcutEnv {
   recording: boolean;
   /** A menu is open over the window. */
   menuOpen: boolean;
+  /** Voice is on in push-to-talk mode, so holding its key (Space) talks. */
+  pushToTalk?: boolean;
 }
 
 /**
  * Whether a key is Vim mode's to read. It's someone else's while Settings → Shortcuts records keys, while a menu is
  * open over the window, whose keys are its own even where it left the keyboard behind it (the app's context menu),
- * and when it's one of the app's shortcuts, whether or not its listener took it first.
+ * and when it's one of the app's shortcuts, whether or not its listener took it first, push-to-talk's Space included
+ * while voice listens for it.
  */
 export function gateKey(
   e: KeyLike &
@@ -127,6 +130,8 @@ export function gateKey(
   // A key an input method is still composing with, or the one that ends it (code 229, without isComposing).
   if (e.isComposing || e.keyCode === 229) return 'leave';
   if (e.defaultPrevented || env.menuOpen || isAppChord(e, env)) return 'theirs';
+  // Push-to-talk listens for its key on the window, after Vim mode would have taken it as the start of `Space a n`.
+  if (env.pushToTalk && matchesShortcut('voice-ptt', e, env)) return 'theirs';
   if (!keyToken(e)) return 'leave';
 
   return 'read';

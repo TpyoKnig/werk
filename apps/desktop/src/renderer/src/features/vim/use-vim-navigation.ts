@@ -427,6 +427,7 @@ export function useVimNavigation(enabled: boolean, actions: VimActions): void {
         local: Boolean(local()),
         recording: isShortcutsCaptureActive(),
         menuOpen: Boolean(document.querySelector(NAV.openMenu)),
+        pushToTalk: document.documentElement.matches(NAV.pushToTalk),
       });
 
       if (gate !== 'read') {
