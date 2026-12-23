@@ -497,6 +497,17 @@ const busy: RunningWork = {
   queued: 0,
 };
 
+test('restarts at once when no agent is working, without announcing a wait', async () => {
+  const {handlers, states} = await readyUpdater(() => ({
+    ...NO_WORK,
+    commands: 1,
+  }));
+
+  await handlers.updateInstall('idle');
+  assert.equal(fakeUpdater.quitCalls, 1);
+  assert.ok(states.every(s => !s.restart));
+});
+
 test('a restart that waits goes ahead once agents have been done for a while', async t => {
   t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: 1_000_000});
   let work: RunningWork = busy;

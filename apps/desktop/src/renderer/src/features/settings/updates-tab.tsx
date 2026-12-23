@@ -2,7 +2,6 @@ import type {ReleaseInfo, UpdateState} from '@n8n-werk/protocol/host-api/ipc';
 import {ChevronRightIcon} from 'lucide-react';
 import {useEffect, useState} from 'react';
 
-import {restartToUpdate} from '@/app/update-restart';
 import {Markdown} from '@/components/markdown';
 import {
   SettingsCard,
@@ -50,7 +49,7 @@ function describe(s: UpdateState): string {
     case 'downloading':
       return `Downloading ${s.next ?? 'update'}… ${s.percent ?? 0}%`;
     case 'ready':
-      return `Version ${s.next} is ready. It installs when you restart.`;
+      return `Version ${s.next} is ready. Restarting waits for running agents to finish.`;
     case 'installing':
       return `Installing ${s.next ?? 'the update'}… the app will reopen.`;
     case 'error':
@@ -199,9 +198,7 @@ export function UpdatesTab({blurb}: {blurb: string}) {
             {state?.status === 'ready' && (
               <Button
                 onClick={() =>
-                  void (state.restart
-                    ? local?.updateInstall('now')
-                    : restartToUpdate())
+                  void local?.updateInstall(state.restart ? 'now' : 'idle')
                 }
               >
                 {state.restart ? 'Restart now' : 'Restart to update'}

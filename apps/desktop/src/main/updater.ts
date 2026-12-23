@@ -12,11 +12,7 @@ import {getMainTelemetry} from './telemetry';
 
 type UpdateHandlers = Pick<
   Handlers,
-  | 'updateState'
-  | 'updateCheck'
-  | 'updateInstall'
-  | 'updateCancelRestart'
-  | 'updateRunningWork'
+  'updateState' | 'updateCheck' | 'updateInstall' | 'updateCancelRestart'
 >;
 
 /** How often a running app looks for a new release. */
@@ -259,22 +255,27 @@ export class Updater {
     }
   }
 
-  /** Restarts by itself once no agent is working and no message waits for its turn. */
-  private restartWhenIdle(): void {
+  /** Restarts once no agent is working and no message waits for its turn: at once when that's already so. */
+  private async restartWhenIdle(): Promise<void> {
     if (this.state.status !== 'ready' || this.state.restart) return;
-    this.set({restart: {work: null}});
-    void this.lookIfIdle();
+    // Told to the windows only if there's something to wait for, so an idle app just restarts.
+    this.state = {...this.state, restart: {work: null}};
+    await this.lookIfIdle(true);
   }
 
   private cancelRestart(): void {
-    clearTimeout(this.idleTimer);
-    this.idleTimer = undefined;
     if (!this.state.restart) return;
-    delete this.state.restart;
+    this.stopWaiting();
     this.set({});
   }
 
-  private async lookIfIdle(): Promise<void> {
+  private stopWaiting(): void {
+    clearTimeout(this.idleTimer);
+    this.idleTimer = undefined;
+    delete this.state.restart;
+  }
+
+  private async lookIfIdle(first = false): Promise<void> {
     const waiting = this.state.restart;
     const work = await this.runningWork().catch(() => null);
     // Called off, or restarted by hand, meanwhile.
@@ -287,7 +288,8 @@ export class Updater {
       !work.agents.length &&
       !work.queued;
 
-    const at = idle ? (waiting.at ?? Date.now() + IDLE_GRACE_MS) : undefined;
+    const grace = first ? 0 : IDLE_GRACE_MS;
+    const at = idle ? (waiting.at ?? Date.now() + grace) : undefined;
 
     if (at !== undefined && Date.now() >= at) {
       await this.install();
@@ -296,7 +298,7 @@ export class Updater {
     }
 
     const next = {work, ...(at !== undefined && {at})};
-    if (JSON.stringify(next) !== JSON.stringify(waiting))
+    if (first || JSON.stringify(next) !== JSON.stringify(waiting))
       this.set({restart: next});
     this.idleTimer = setTimeout(
       () => void this.lookIfIdle(),
@@ -309,7 +311,7 @@ export class Updater {
   /** Stops the app and restarts it into the downloaded update. */
   private async install(): Promise<void> {
     if (this.state.status !== 'ready' || !this.updater) return;
-    this.cancelRestart();
+    this.stopWaiting();
     const nextVersion = this.readyVersion ?? this.state.next;
 
     const appImageUpdate = this.appImageUpdate;
@@ -378,7 +380,6 @@ export class Updater {
       updateInstall: when =>
         when === 'idle' ? this.restartWhenIdle() : this.install(),
       updateCancelRestart: () => this.cancelRestart(),
-      updateRunningWork: () => this.runningWork(),
     };
   }
 }

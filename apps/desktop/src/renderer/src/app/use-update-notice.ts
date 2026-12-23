@@ -5,8 +5,6 @@ import {useLatest} from '@/lib/hooks';
 import {dismissNotice, showNotice} from '@/lib/notify';
 import {restartProgress} from '@/lib/restart-copy';
 
-import {restartToUpdate} from './update-restart';
-
 const NOTICE = 'update-ready';
 
 /** The version whose update notice was shown, so it shows once. */
@@ -70,7 +68,9 @@ export function useUpdateNotice(
 
       if (following) {
         following = undefined;
-        dismissNotice(NOTICE);
+        // Called off: the offer comes back in its place, unless the user had closed the notice.
+        if (s.status === 'ready' && !hidden) updateOffered = undefined;
+        else dismissNotice(NOTICE);
       }
 
       if (s.status !== 'ready' || s.next === updateOffered) return;
@@ -80,12 +80,12 @@ export function useUpdateNotice(
         sticky: true,
         tone: 'info',
         title: `n8n Werk ${s.next} is ready`,
-        lines: ['Restart to install the update.'],
+        lines: ['Running agents finish before it restarts.'],
         actions: [
           {
             label: 'Restart',
             primary: true,
-            onClick: () => void restartToUpdate(),
+            onClick: () => void local.updateInstall('idle'),
           },
           // The notice stays, so Restart is still there after reading them.
           {label: 'Release notes', onClick: () => releaseNotes.current()},

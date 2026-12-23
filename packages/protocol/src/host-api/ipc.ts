@@ -1484,14 +1484,12 @@ export const invokes = {
   /** Looks for a newer release now; one that's found downloads in the background. */
   updateCheck: returns<UpdateState>()(none),
   /**
-   * Restarts into a downloaded update: at once, or (`idle`) by itself once no agent is working. Agents cut off by a
+   * Restarts into a downloaded update: at once, or (`idle`) as soon as no agent is working. Agents cut off by a
    * restart continue in the new version.
    */
   updateInstall: returns()(z.tuple([z.enum(['now', 'idle']).optional()])),
   /** Takes back a restart that waits for agents to finish; the update stays ready. */
   updateCancelRestart: returns()(none),
-  /** What restarting now would cut short; null when the host can't say. */
-  updateRunningWork: returns<RunningWork | null>()(none),
   /** macOS only: whether the app currently has Full Disk Access (checked without triggering a TCC prompt). */
   fullDiskAccessStatus: returns<boolean>()(none),
   /** macOS only: opens System Settings to Privacy & Security > Full Disk Access. */
