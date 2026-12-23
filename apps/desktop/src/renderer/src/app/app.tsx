@@ -193,6 +193,7 @@ import {
   requestNewWorktree,
   Sidebar,
   SidebarResizeHandle,
+  sideNeed,
   ThreadStatusMark,
   useSidebarOpen,
   useSidebarSection,
@@ -300,7 +301,7 @@ import {AppLoading} from './app-loading';
 import {AppRail, type RailView} from './app-rail';
 import {buildStripItems} from './build-strip-items';
 import {MainPage, type MainPageKind, NewArtifact} from './main-page';
-import {threadAfter, threadOfStop, threadStop} from './open-threads';
+import {cycleStops, threadAfter, threadOfStop} from './open-threads';
 import type {PanelShortcut} from './panel-shortcut';
 import {
   BAR_POSITIONS,
@@ -3115,6 +3116,14 @@ export function App() {
   const chatTitle =
     openBotOf || orchestratorGroup ? 'Chat' : (thread?.title ?? 'New thread');
 
+  /** Shows another open thread from its tab: on its chat, which the tab stands for, whatever it was left on. */
+  const showThreadChat = (id: string) => {
+    lastTab.current.set(id, null);
+    const review = openReviews.current.get(id);
+    if (review) openReviews.current.set(id, {...review, behind: true});
+    void host.openThread(id);
+  };
+
   /**
    * Closes a thread's tab; the thread itself stays in the sidebar, and goes on with what it's doing. The one on screen
    * gives way to its neighbour, or to a new thread when it's the only one.
@@ -3123,7 +3132,7 @@ export function App() {
     const next = threadAfter(threadTabs, id);
     if (id) openThreads.close([id]);
     if (id !== threadId) return;
-    if (next) void host.openThread(next);
+    if (next) showThreadChat(next);
     else if (id) newThread();
   };
 
@@ -3965,15 +3974,11 @@ export function App() {
     );
   };
 
-  /** A pane's strip from left to right: the chat where it has it, its tabs, then its open pages. */
+  /** What the thread on screen has in a pane, from left to right: the chat where it's there, tabs, then open pages. */
   const stopsOf = (pane: ShownPane | undefined) =>
     pane
       ? [
-          ...(pane.tabs.includes(CHAT)
-            ? threadTabs.map(id =>
-                id === null || id === threadId ? CHAT : threadStop(id),
-              )
-            : []),
+          ...(pane.tabs.includes(CHAT) ? [CHAT] : []),
           ...tabsOf(pane),
           ...pagesOf(pane).map(p => p.id),
         ]
@@ -3981,9 +3986,14 @@ export function App() {
 
   // The strip of the pane with the focus: closing its stop in front goes back to one of these.
   const stops = stopsOf(panes.panes.find(p => p.id === panes.focus));
-  // Every pane's strip, one after another as the panes are laid out, for the keys that step along the tabs
-  // (Ctrl+Tab / Cmd+Shift+[ / ] continue from a pane's last tab to the next pane's first).
-  const everyStop = panes.panes.flatMap(stopsOf);
+  // Every pane's strip, one after another as the panes are laid out, then the next thread, for the keys that step
+  // along the tabs (Ctrl+Tab / Cmd+Shift+[ / ] continue from a pane's last tab to the next pane's first).
+  const everyStop = cycleStops(
+    threadTabs,
+    threadId,
+    panes.panes.flatMap(stopsOf),
+    CHAT,
+  );
 
   const frontStop =
     showingTab && activeTabId ? activeTabId : (shownPage?.id ?? CHAT);
@@ -4025,13 +4035,13 @@ export function App() {
     }
 
     if (stop === CHAT) toChat();
-    else if (otherThread) void host.openThread(otherThread);
+    else if (otherThread) showThreadChat(otherThread);
     else if (page) page.show();
     else selectTab(stop);
   };
 
-  // The strip shows in every thread, with just Chat and + until something else opens. A bot's conversation is a chat
-  // and only gets it once something (a page it showed, a file) opens beside it.
+  // The strip shows in every thread, with just the open threads and + until something else opens. A bot's conversation
+  // is a chat and only gets it once something (a page it showed, a file) opens beside it.
   const showingStrip =
     Boolean(place) &&
     showingThreadArea &&
@@ -5795,9 +5805,10 @@ export function App() {
       color: (current ? marks.of(CHAT) : id ? marks.ofKey(id, CHAT) : undefined)
         ?.color,
       status: t && hasMark(t) ? <ThreadStatusMark thread={t} /> : undefined,
+      need: t && sideNeed([t])?.label,
       show: () => {
         if (current) toChat();
-        else if (id) void host.openThread(id);
+        else if (id) showThreadChat(id);
       },
       // Not a bot's or an Orchestrator's conversation, nor a new thread's page when it's all there is.
       close:

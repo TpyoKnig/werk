@@ -55,6 +55,26 @@ export function threadAfter(
   return shown[at + 1] ?? shown[at - 1] ?? null;
 }
 
+/**
+ * What the keys step along (Ctrl+Tab): the open threads in the strip's order, with `own`, what the one on screen has
+ * open in every pane, right after its chat. Only the thread on screen has its tabs listed, so with them after all the
+ * threads instead, a step would leave for the next thread before reaching them, or go back and forth between two.
+ */
+export function cycleStops(
+  shown: readonly (string | null)[],
+  current: string | null,
+  own: readonly string[],
+  chat: string,
+): string[] {
+  // From the chat on, wherever its pane is, so a thread is entered at its chat and left once its tabs are through.
+  const at = Math.max(0, own.indexOf(chat));
+  const fromChat = [...own.slice(at), ...own.slice(0, at)];
+
+  return shown.flatMap(id =>
+    id === null || id === current ? fromChat : [threadStop(id)],
+  );
+}
+
 /** A thread's stop among the strip's tabs, when it isn't the one on screen (which goes by `CHAT`). */
 const STOP = 'thread:';
 export const threadStop = (id: string) => STOP + id;

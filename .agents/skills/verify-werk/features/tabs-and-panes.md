@@ -22,8 +22,10 @@
   <title>"`); Close others and Close to the right skip it.
 - Panes, pins and colours are kept per thread in `localStorage` (`rokura.panes`, `rokura.tabMarks`) and come back
   after `reload`. A tab that won't come back (a terminal after a relaunch) is dropped from them.
-- From the keyboard: Ctrl+Tab and Cmd+1 to 9 go along every pane's strip in turn; Shift+F10 on a focused tab opens
-  its menu.
+- Picking a thread's tab, by click or key, shows its chat, whatever it was left on; opening the thread from the sidebar
+  brings back the tab it was left on.
+- From the keyboard: Ctrl+Tab goes through what the thread on screen has open in every pane, then to the next thread's
+  chat; Shift+F10 on a focused tab opens its menu.
 - With two browser pages in view, the agent acts in the one last in front of the pane in focus.
 - Back and Forward step through the tabs picked, in whichever pane: the focus moving between panes adds no step.
 

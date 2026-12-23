@@ -63,6 +63,8 @@ export interface StripThread {
   hint?: string;
   /** What it's doing or needs, in place of its icon. */
   status?: ReactNode;
+  /** The same in words, for a screen reader. */
+  need?: string;
   /** The colour given to its tab. */
   color?: TabColor;
   show: () => void;
@@ -241,6 +243,7 @@ export function TabStrip({
                 {...look}
                 {...(t.current && dragging(CHAT))}
                 color={tabColorValue(t.color)}
+                aria-description={t.need}
                 title={t.title}
                 canCycle={canCycle}
                 hint={

@@ -4,6 +4,7 @@ import {test} from 'node:test';
 import type {ThreadSummary} from '@n8n-werk/protocol/host-api/types';
 
 import {
+  cycleStops,
   getsTab,
   shownThreads,
   threadAfter,
@@ -50,6 +51,61 @@ test('a stop tells a thread from any other tab', () => {
   assert.equal(threadOfStop(threadStop('a')), 'a');
   assert.equal(threadOfStop('chat'), null);
   assert.equal(threadOfStop('page:changes'), null);
+});
+
+/** Steps along the strip from thread `a`'s chat as the app does: the list is made again for each thread shown. */
+function walk(
+  tabs: Record<string, string[]>,
+  step: 1 | -1,
+  times: number,
+): string[] {
+  let thread = 'a';
+  let front = 'chat';
+
+  return Array.from({length: times}, () => {
+    const stops = cycleStops(Object.keys(tabs), thread, tabs[thread]!, 'chat');
+
+    const at = stops.indexOf(front);
+    const next = stops[(at + step + stops.length) % stops.length]!;
+    thread = threadOfStop(next) ?? thread;
+    front = threadOfStop(next) ? 'chat' : next;
+
+    return `${thread}:${front}`;
+  });
+}
+
+test('stepping along the tabs goes through what each thread has open, and never gets stuck between two', () => {
+  const tabs = {
+    a: ['chat', 'file:a'],
+    b: ['chat', 'file:b'],
+    c: ['chat'],
+  };
+
+  assert.deepEqual(walk(tabs, 1, 5), [
+    'a:file:a',
+    'b:chat',
+    'b:file:b',
+    'c:chat',
+    'a:chat',
+  ]);
+
+  // Backwards too: each thread is entered at its chat.
+  assert.deepEqual(walk(tabs, -1, 3), ['c:chat', 'b:chat', 'a:chat']);
+});
+
+test('a pane laid out before the chat is stepped to after it, before the next thread', () => {
+  assert.deepEqual(cycleStops(['a', 'b'], 'a', ['term', 'chat', 'f'], 'chat'), [
+    'chat',
+    'f',
+    'term',
+    threadStop('b'),
+  ]);
+
+  // A new thread's page among the others.
+  assert.deepEqual(cycleStops(['a', null], null, ['chat'], 'chat'), [
+    threadStop('a'),
+    'chat',
+  ]);
 });
 
 test("archived threads, bots' and Orchestrators' conversations and hidden threads get no tab", () => {

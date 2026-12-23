@@ -420,10 +420,13 @@ export function Composer({
     if (typed) input.current?.insertImages(fresh);
   }, [images]);
 
-  // Put a stopped message back, ahead of anything typed since, its `[Image n]` as chips again.
+  // Put a stopped message back, ahead of anything typed since, its `[Image n]` as chips again. Once each: the box can
+  // mount with one waiting for it, where StrictMode runs this twice.
   const {add} = attachments;
+  const taken = useRef<typeof restored>(null);
   useEffect(() => {
-    if (!restored) return;
+    if (!restored || taken.current === restored) return;
+    taken.current = restored;
     const keys = add(restored.files.map(a => a.file))
       .filter(isImage)
       .map(a => a.key);

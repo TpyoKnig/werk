@@ -31,9 +31,10 @@ import {
   type ProjectPageRequest,
 } from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
-import {showNotice} from '@/lib/notify';
+import {notify, showNotice} from '@/lib/notify';
 import {telemetry} from '@/lib/telemetry';
 
+import {messagePage} from './message-page';
 import {runningTurnPrompt} from './running-turn-prompt';
 import {SessionCache} from './session-cache';
 import {shareStructure} from './share-structure';
@@ -49,6 +50,8 @@ const OPEN_FALLBACK_MS = 3000;
 export interface Restored {
   text: string;
   files: PendingAttachment[];
+  /** The page it was written on (`messagePage`), when another one is open: it waits until that one is shown. */
+  page?: string;
 }
 
 interface Callbacks {
@@ -946,9 +949,9 @@ export function useAppState(callbacks: Callbacks) {
 
   /**
    * Sends a message. If the user stops it before a turn starts, the message is given back through `restored`; messages
-   * the app wrote (with an intent) are just dropped. With `threadId` it goes to that thread even if another one was
-   * opened since it was asked for, e.g. an agent commit that waited for git to stage its files. Resolves whether a
-   * turn started with it.
+   * the app wrote (with an intent) are just dropped. With `threadId` it goes to that thread, e.g. an agent commit that
+   * waited for git to stage its files; without, to the one open now, even if another is opened while its files are
+   * read. Resolves whether a turn started with it.
    */
   const send = useCallback(
     async (
@@ -960,9 +963,20 @@ export function useAppState(callbacks: Callbacks) {
       const attempt = {stopped: false};
       attemptRef.current = attempt;
       setSending(true);
+      const from = openThread.current;
+      const page = messagePage(from, lastWorkspace.current);
+
+      const hasLeft = () =>
+        messagePage(openThread.current, lastWorkspace.current) !== page;
+
+      // Once it's with the host, a new thread's page gives way to the thread it started, which isn't leaving it.
+      let handedOver = false;
 
       const giveBack = () => {
-        if (!intent) setRestored({text, files: attachments});
+        const away = !threadId && (from || !handedOver) && hasLeft();
+
+        if (!intent)
+          setRestored({text, files: attachments, ...(away && {page})});
 
         return false;
       };
@@ -972,13 +986,25 @@ export function useAppState(callbacks: Callbacks) {
       try {
         const inputs = await toAttachmentInputs(attachments);
         if (attempt.stopped) return giveBack();
+        const left = hasLeft();
+
+        if (left && !from && !threadId) {
+          notify(
+            'Message not sent: the new thread was left before its files were read. It’s back in that thread’s box.',
+            'error',
+          );
+
+          return giveBack();
+        }
+
+        const target = threadId ?? (left ? from : null);
 
         // A blank thread in the main checkout set to start in a new worktree asks the host to create it atomically on send.
         const ws = lastWorkspace.current;
         const projectId = ws?.activeProjectId;
         const placement = ws?.activePlacement ?? 'local';
         const wantFresh = Boolean(
-          !threadId &&
+          !target &&
           !intent &&
           ws &&
           projectId &&
@@ -994,8 +1020,10 @@ export function useAppState(callbacks: Callbacks) {
           ...(wantFresh ? {freshWorktree: true} : {}),
         };
 
-        const started = await (threadId
-          ? host.messageThread(threadId, input)
+        handedOver = true;
+
+        const started = await (target
+          ? host.messageThread(target, input)
           : host.sendMessage(input));
 
         if (started && wantFresh && projectId) {
@@ -1006,7 +1034,7 @@ export function useAppState(callbacks: Callbacks) {
 
         if (!intent) {
           telemetry.track('message_sent', {
-            is_new_thread: !threadId && !ws?.activeThreadId,
+            is_new_thread: !target && !ws?.activeThreadId,
             has_attachments: attachments.length > 0,
           });
         }
@@ -1037,7 +1065,8 @@ export function useAppState(callbacks: Callbacks) {
 
   /**
    * Queues a message for when the running turn finishes. Pass `mode: 'queue'` to always queue instead of following
-   * `messageWhileRunning`. Resolves whether the host took it.
+   * `messageWhileRunning`. It goes to `threadId`, or the thread open now, even if another is opened while its files are
+   * read. Resolves whether the host took it.
    */
   const queue = useCallback(
     async (
@@ -1047,13 +1076,15 @@ export function useAppState(callbacks: Callbacks) {
       mode?: MessageWhileRunning,
       threadId?: string | null,
     ): Promise<boolean> => {
+      const target = threadId ?? openThread.current;
+
       try {
         await host.queueMessage({
           text,
           attachments: await toAttachmentInputs(attachments),
           ...(intent ? {intent} : {}),
           ...(mode ? {mode} : {}),
-          ...(threadId ? {threadId} : {}),
+          ...(target ? {threadId: target} : {}),
         });
 
         return true;
@@ -1229,7 +1260,11 @@ export function useAppState(callbacks: Callbacks) {
     queued,
     botQueueState,
     sending,
-    restored,
+    restored:
+      restored?.page === undefined ||
+      restored.page === messagePage(session?.threadId ?? null, workspace)
+        ? restored
+        : null,
     clearRestored,
     draft,
     send,
