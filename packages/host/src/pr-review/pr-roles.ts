@@ -75,7 +75,7 @@ Report every problem you'd stand behind in a review, and no more: there is no qu
 
 /** The review's summary; only a reviewer with a shell is asked what it ran. */
 const prReply = (isFork: boolean) =>
-  `Your final message is the review's summary, shown above the findings: two to four sentences on whether the pull request does what its description says, its riskiest part, and what you checked (the files you read, the tests you looked at${isFork ? '' : ', anything you ran'}). Don't list the findings again.`;
+  `Your final message is the review's summary: two to four sentences on whether the pull request does what its description says, its riskiest part, and what you checked (the files you read, the tests you looked at${isFork ? '' : ', anything you ran'}). Don't list the findings again.`;
 
 /**
  * The reviewer's role for a pull request: it reads around the change before judging, goes through a checklist, grades
