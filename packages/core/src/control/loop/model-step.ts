@@ -444,22 +444,27 @@ export async function runModelStep(
 
           const input = part.totalUsage.inputTokens ?? 0;
           const output = part.totalUsage.outputTokens ?? 0;
+          const reasoning =
+            part.totalUsage.outputTokenDetails?.reasoningTokens ?? 0;
+
+          // Providers do not carry prior reasoning tokens into the next call's input, so only kept output joins context.
+          const keptOutput = Math.max(0, output - reasoning);
           usage.inputTokens += input;
           usage.outputTokens += output;
           ctx.state.lastCallAt = Date.now();
 
-          // Each call resends the whole conversation, so this call's input plus its reply is the context size.
+          // Each call resends the whole conversation, so this call's input plus its kept reply is the context size.
           if (input > 0) {
             measuredInput = input;
-            measuredOutput = output;
+            measuredOutput = keptOutput;
             ctx.emit({
               type: 'context.updated',
-              contextTokens: input + output,
+              contextTokens: input + keptOutput,
               breakdown: contextBreakdown(
                 ctx.promptSizes ?? {system: 0, rules: 0},
                 modelView(ctx.messages),
                 input,
-                output,
+                keptOutput,
               ),
               step: {
                 inputTokens: input,

@@ -146,6 +146,54 @@ test('runs an approved write and continues the loop until the model stops', asyn
   );
 });
 
+test('contextTokens and breakdown exclude reasoningTokens while preserving them in step usage', async () => {
+  const chunks: LanguageModelV4StreamPart[] = [
+    {type: 'reasoning-start', id: 'r1'},
+    {type: 'reasoning-delta', id: 'r1', delta: 'thinking '.repeat(100)},
+    {type: 'reasoning-end', id: 'r1'},
+    {type: 'text-start', id: 't1'},
+    {type: 'text-delta', id: 't1', delta: 'Done.'},
+    {type: 'text-end', id: 't1'},
+    {
+      type: 'finish',
+      usage: {
+        inputTokens: {
+          total: 1_000,
+          noCache: 1_000,
+          cacheRead: 0,
+          cacheWrite: 0,
+        },
+        outputTokens: {total: 500, text: 100, reasoning: 400},
+      },
+      finishReason: {unified: 'stop', raw: 'end_turn'},
+    },
+  ];
+
+  const {session, events} = setup(
+    [{stream: simulateReadableStream({chunks})}],
+    'approve',
+  );
+
+  await session.run('think hard');
+
+  const ctx = events.find(e => e.type === 'context.updated');
+  assert.ok(ctx && ctx.type === 'context.updated');
+  assert.equal(ctx.contextTokens, 1_100);
+  assert.equal(ctx.step?.outputTokens, 500);
+  assert.equal(ctx.step?.reasoningTokens, 400);
+  assert.ok(ctx.breakdown);
+  const {
+    system,
+    rules,
+    tools: toolsTok,
+    skills = 0,
+    mcp = 0,
+    conversation,
+  } = ctx.breakdown;
+
+  assert.equal(system + rules + toolsTok + skills + mcp + conversation, 1_100);
+});
+
 test("a rejected action is reported to the model with the user's note", async () => {
   const {dir, model, session} = setup(
     [

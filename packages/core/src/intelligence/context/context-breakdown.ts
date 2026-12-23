@@ -138,17 +138,63 @@ function allocate(total: number, weights: number[]): number[] {
   return floors;
 }
 
+function jsonLength(value: unknown): number {
+  if (value === undefined || value === null) return 0;
+  if (typeof value === 'string') return value.length;
+
+  return JSON.stringify(value).length;
+}
+
+/**
+ * Prompt characters of one content part, leaving out non-billed provider metadata: Anthropic thinking signatures and
+ * `anthropic.message_start` custom parts, OpenAI encrypted reasoning, and Gemini thought signatures.
+ */
+function partTextLength(part: unknown): number {
+  if (!part || typeof part !== 'object') return jsonLength(part);
+  const p = part as Record<string, unknown>;
+
+  switch (p.type) {
+    case 'text':
+      return typeof p.text === 'string' ? p.text.length : 0;
+    case 'reasoning':
+    case 'custom':
+      return 0;
+    case 'tool-call':
+      return (
+        (typeof p.toolName === 'string' ? p.toolName.length : 0) +
+        jsonLength(p.input)
+      );
+
+    case 'tool-result': {
+      const output = p.output as Record<string, unknown> | undefined;
+      const outLen =
+        output?.type === 'text' && typeof output.value === 'string'
+          ? output.value.length
+          : jsonLength(output);
+
+      return (typeof p.toolName === 'string' ? p.toolName.length : 0) + outLen;
+    }
+
+    case 'file':
+    case 'image':
+      return 0;
+
+    default: {
+      const {providerOptions: _po, providerMetadata: _pm, ...rest} = p;
+
+      return jsonLength(rest);
+    }
+  }
+}
+
 /** Characters a model is sent for these messages, counting each attachment as a typical image. */
 export function textLength(messages: readonly ModelMessage[]): number {
   const text = messages.reduce((n, message) => {
     const content = message.content;
+    if (typeof content === 'string') return n + content.length;
+    if (!Array.isArray(content)) return n + jsonLength(content);
 
-    return (
-      n +
-      (typeof content === 'string'
-        ? content.length
-        : JSON.stringify(content).length)
-    );
+    return n + content.reduce((sum, part) => sum + partTextLength(part), 0);
   }, 0);
 
   return text + countAttachmentRefs(messages) * IMAGE_CHARS;
