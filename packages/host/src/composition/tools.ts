@@ -219,13 +219,39 @@ function orchestratorMcpTool(tool: Tool): Tool {
 function orchestratorWorktreeTool(ctx: AppContext, threadId: string): Tool {
   const allowed: readonly string[] = ORCHESTRATOR_DENIED.worktreeActions;
   const {orchestration} = threadStarterHost(ctx, threadId);
+  const tool = worktreeAppTool(threadWorktreeHost(ctx, threadId), {
+    projects: true,
+  });
+
+  const {approval} = tool.policy;
+
+  // What it may read follows project membership, so a move widens its own access: the user sees every one on a card,
+  // whatever the thread's policy, a saved "always allow" rule or the setting that lets a thread move itself without
+  // asking.
+  const asking: Tool = {
+    ...tool,
+    policy: {
+      ...tool.policy,
+      ...(approval && {
+        async approval(input, policyCtx) {
+          const gate = await approval(input, policyCtx);
+
+          return (
+            gate && {
+              ...gate,
+              decision: 'ask',
+              needsUser: true,
+              noRemember: true,
+            }
+          );
+        },
+      }),
+    },
+  };
 
   return refusing(
-    worktreeAppTool(threadWorktreeHost(ctx, threadId), {
-      autoApprove: () => ctx.settings.autoWorktrees,
-      projects: true,
-    }),
-    "Moves a whole existing worktree into this project or out of it: action move_to_project with worktree (its name, branch or id, as project_brief lists them) and to (a project name or id in this workspace, or 'default' for No project). Only project membership changes: no Git, file or thread moves. The user approves it on a card, unless they chose to allow moves without asking. No other action is available here: to start work in a new worktree, start a child thread with werk_threads and a branch.",
+    asking,
+    "Moves a whole existing worktree into this project or out of it: action move_to_project with worktree (its name, branch or id, as project_brief lists them) and to (a project name or id in this workspace, or 'default' for No project). Only project membership changes: no Git, file or thread moves. The user approves each move on a card. No other action is available here: to start work in a new worktree, start a child thread with werk_threads and a branch.",
     ({action}) => {
       if (!orchestration?.())
         return 'This project orchestrator is no longer active.';

@@ -166,7 +166,7 @@ test('an Orchestrator researches, shows and writes to services itself', async t 
 });
 
 test('an Orchestrator keeps to its project, its own reminders and no setup', async t => {
-  const {own, orchestrator, normal, ctx} = await both(t);
+  const {own, orchestrator, normal, ctx, project} = await both(t);
   const threads = inCatalog(own, 'werk', 'werk_threads').spec.parse;
   const item = {title: 'Test', branch: 'test', prompt: 'Do it'};
   assert.ok(threads({action: 'plan', items: [item]}).ok);
@@ -278,6 +278,20 @@ test('an Orchestrator keeps to its project, its own reminders and no setup', asy
   assert.ok(
     worktree({action: 'move_to_project', worktree: 'api', to: 'Release'}).ok,
   );
+
+  // A move widens what it may read, so the user is asked even where threads move themselves without asking.
+  assert.equal(ctx.settings.autoWorktrees, true);
+  const tree = {id: 'api', name: 'api', repos: []};
+  ctx.store.project(project.id)!.worktrees = [tree as never];
+  const moving = inCatalog(own, 'werk', 'werk_worktree');
+  const asked = await moving.policy.approval!(
+    {action: 'move_to_project', worktree: 'api', to: 'Release'},
+    {} as never,
+  );
+
+  assert.equal(asked?.decision, 'ask');
+  assert.equal(asked?.needsUser, true);
+  assert.equal(asked?.noRemember, true);
 
   for (const action of ['show', 'create', 'switch']) {
     const refused = worktree({action, branch: 'x', to: 'main'});
