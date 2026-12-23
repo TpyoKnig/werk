@@ -25,7 +25,7 @@ import {shortcutHint} from '@/lib/shortcuts';
 import {moveTabFocus} from '@/lib/tab-keys';
 import {cn} from '@/lib/utils';
 
-import {tabColorValue} from './tab-marks';
+import {type TabColor, tabColorValue} from './tab-marks';
 import {type StripMenuTarget, type TabActions, WithTabMenu} from './tab-menu';
 import {RenameField} from './tab-path';
 
@@ -53,6 +53,22 @@ export interface StripPage {
   close: () => void;
 }
 
+/** An open thread. The one on screen is the chat of this strip's pane; picking another shows that one instead. */
+export interface StripThread {
+  /** Null for a new thread that hasn't started. */
+  id: string | null;
+  title: string;
+  current: boolean;
+  /** Its project, told in the tooltip, and in the tab when a thread of another project has the same title. */
+  hint?: string;
+  /** What it's doing or needs, in place of its icon. */
+  status?: ReactNode;
+  /** The colour given to its tab. */
+  color?: TabColor;
+  show: () => void;
+  close?: () => void;
+}
+
 /** The strip's bottom line, drawn by everything but the tab in front, which stays open to the page below. */
 const LINE = 'shadow-[inset_0_-1px_0_var(--color-hairline-soft)]';
 
@@ -67,22 +83,21 @@ const NEXT_TAB_KEY = shortcutHint('next-tab');
 const NEW_TAB_KEY = shortcutHint('new-tab');
 
 /**
- * What the thread has open, as tabs along the top of the page: the chat first, then everything else in the order it
- * was opened, and the pages of the conversation (Context, Code Review, …) that are open. Chat and + stay in view
- * however many tabs there are; the tabs between them scroll.
+ * The tabs along the top of the page: the open threads first, then what the one on screen has open in the order it
+ * was opened, and the pages of its conversation (Context, Code Review, …) that are open. The thread on screen and +
+ * stay in view however many tabs there are; the others scroll.
  *
- * With the thread area split there's one strip to a pane, each with the tabs of its pane: the chat and its pages are
- * in one of them.
+ * With the thread area split there's one strip to a pane, each with the tabs of its pane: the threads and the chat's
+ * pages are in one of them.
  */
 export function TabStrip({
   items,
   activeId,
   pages,
-  chat = true,
+  threads,
   focused,
   drag,
   actionsOf,
-  onChat,
   onSelect,
   onNewArtifact,
   onRename,
@@ -92,8 +107,8 @@ export function TabStrip({
   /** The tab in front, or null for the chat or the page. */
   activeId: string | null;
   pages: StripPage[];
-  /** Whether the chat is one of this strip's tabs. */
-  chat?: boolean;
+  /** The open threads, in the strip of the pane that has the chat. */
+  threads?: StripThread[];
   /** With the area split, whether this strip's pane has the focus: its tab in front is marked, the others' go quiet. */
   focused?: boolean;
   /** Lets the tabs be dragged to another pane, or to a pane's edge to split it. */
@@ -103,7 +118,6 @@ export function TabStrip({
    * was set on it; the chat goes by `CHAT`.
    */
   actionsOf?: (id: string) => TabActions | undefined;
-  onChat: () => void;
   onSelect: (id: string) => void;
   onNewArtifact: () => void;
   onRename: (id: string, title: string) => void;
@@ -112,9 +126,14 @@ export function TabStrip({
   const [renaming, setRenaming] = useState<string | null>(null);
   const stripId = useId();
   const tabId = (id: string) => stripId + '-' + encodeURIComponent(id);
-  const owned = [...items.filter(item => item.id !== renaming), ...pages].map(
-    item => tabId(item.id),
-  );
+  const chat = threads !== undefined;
+  const threadKey = (t: StripThread) => `thread:${t.id ?? 'new'}`;
+
+  const owned = [
+    ...(threads ?? []).map(threadKey),
+    ...items.filter(item => item.id !== renaming).map(i => i.id),
+    ...pages.map(p => p.id),
+  ].map(tabId);
 
   const scroller = useRef<HTMLDivElement>(null);
   const active = items.find(i => i.id === activeId) ?? null;
@@ -127,7 +146,7 @@ export function TabStrip({
 
   const look = {quiet: focused === false, marked: focused === true};
   const chatActions = actionsOf?.(CHAT);
-  const canCycle = (chat ? 1 : 0) + items.length + pages.length > 1;
+  const canCycle = (threads?.length ?? 0) + items.length + pages.length > 1;
 
   // The field takes the tab's place once the menu that asked for it has closed, so the menu's closing can't take
   // the keyboard from it and end the rename.
@@ -146,8 +165,17 @@ export function TabStrip({
 
   // The tab in front scrolls into view, e.g. one just opened past the strip's end.
   // Also when the tabs change (another thread) or the strip narrows.
-  const frontKey = active?.id ?? pageInFront?.id ?? null;
-  const order = items.map(i => i.id).join('\n');
+  const current = threads?.find(t => t.current);
+  const frontKey =
+    active?.id ??
+    pageInFront?.id ??
+    (chatInFront && current ? threadKey(current) : null);
+
+  const order = [
+    ...(threads ?? []).map(threadKey),
+    ...items.map(i => i.id),
+  ].join('\n');
+
   useEffect(() => {
     const box = scroller.current;
     if (!frontKey || !box) return;
@@ -157,7 +185,14 @@ export function TabStrip({
       if (!tab) return;
       const t = tab.getBoundingClientRect();
       const b = box.getBoundingClientRect();
-      if (t.left < b.left) box.scrollLeft -= b.left - t.left;
+      // The thread on screen sticks to the left edge, over the tabs that scroll past it.
+      const stuck = tab.closest('[data-stuck]')
+        ? 0
+        : (box.querySelector('[data-stuck]')?.getBoundingClientRect().width ??
+          0);
+
+      const left = b.left + stuck;
+      if (t.left < left) box.scrollLeft -= left - t.left;
       else if (t.right > b.right) box.scrollLeft += t.right - b.right;
     };
 
@@ -177,28 +212,9 @@ export function TabStrip({
       {/* The tab list owns the tabs in the scroller. Each close or pin button stays outside the list. */}
       <div
         role={chat || owned.length ? 'tablist' : undefined}
-        aria-label={chat || owned.length ? 'Open in this thread' : undefined}
+        aria-label={chat || owned.length ? 'Open tabs' : undefined}
         aria-owns={owned.join(' ') || undefined}
-        className="flex shrink-0 items-stretch"
-      >
-        {/* Padded so its icon lines up with the project's icon in the breadcrumb above (the bar's 8px inset, its 2px gap
-          and the crumb's 8px padding). */}
-        {chat && (
-          <WithTabMenu actions={chatActions}>
-            <Tab
-              className="px-4.5"
-              selected={chatInFront}
-              color={tabColorValue(chatActions?.color)}
-              title="Chat"
-              canCycle={canCycle}
-              icon={<MessageSquareIcon size={14} />}
-              onSelect={onChat}
-              {...look}
-              {...dragging(CHAT)}
-            />
-          </WithTabMenu>
-        )}
-      </div>
+      />
       <div
         ref={scroller}
         // A mouse wheel scrolls the tabs sideways.
@@ -208,6 +224,38 @@ export function TabStrip({
         }}
         className="flex min-w-0 items-stretch overflow-x-auto [scrollbar-width:none]"
       >
+        {threads?.map((t, i) => {
+          const actions = t.current ? chatActions : undefined;
+
+          return (
+            <WithTabMenu key={threadKey(t)} actions={actions} onClose={t.close}>
+              <Tab
+                id={tabId(threadKey(t))}
+                // The first is padded so its icon lines up with the project's icon in the breadcrumb above (the bar's
+                // 8px inset, its 2px gap and the crumb's 8px padding).
+                className={i === 0 ? 'pl-4.5' : undefined}
+                shrinks
+                wide
+                stuck={t.current}
+                selected={t.current && chatInFront}
+                {...look}
+                {...(t.current && dragging(CHAT))}
+                color={tabColorValue(t.color)}
+                title={t.title}
+                canCycle={canCycle}
+                hint={
+                  threads.some(o => o.title === t.title && o.hint !== t.hint)
+                    ? t.hint
+                    : undefined
+                }
+                note={t.hint}
+                icon={t.status ?? <MessageSquareIcon size={14} />}
+                onSelect={t.show}
+                onClose={t.close}
+              />
+            </WithTabMenu>
+          );
+        })}
         {items.map(i => {
           const actions = actionsOf?.(i.id);
           const pinned = Boolean(actions?.pinned);
@@ -318,6 +366,8 @@ export function TabStrip({
 function Tab({
   className,
   shrinks,
+  wide,
+  stuck,
   selected,
   tabbable,
   quiet,
@@ -338,6 +388,10 @@ function Tab({
   className?: string;
   /** Narrows, like a browser's tabs, before the strip has to scroll. */
   shrinks?: boolean;
+  /** Shrinks less, so a thread's title still reads. */
+  wide?: boolean;
+  /** Stays in view at the strip's edge while the other tabs scroll past under it. */
+  stuck?: boolean;
   selected: boolean;
   /** Fallback roving tabindex target when no tab in the strip is selected. */
   tabbable?: boolean;
@@ -368,13 +422,18 @@ function Tab({
   const head = cut ? title.slice(0, -TAIL) : title;
   const tail = cut ? title.slice(-TAIL) : '';
   const tinted = color !== undefined;
-  const subline = [hint, note, onUnpin && 'Pinned'].filter(Boolean).join(' · ');
+  const subline = [...new Set([hint, note, onUnpin && 'Pinned'])]
+    .filter(Boolean)
+    .join(' · ');
 
   return (
     <div
+      data-stuck={stuck || undefined}
       className={cn(
         'group/tab relative flex min-w-0',
         shrinks ? 'min-w-[96px]' : 'shrink-0',
+        wide && 'min-w-[150px]',
+        stuck && 'sticky inset-x-0 z-10 [background:var(--color-canvas)]',
       )}
     >
       <Tooltip>
@@ -466,6 +525,8 @@ function Tab({
                 <span className="truncate">{head}</span>
                 {tail && <span className="shrink-0">{tail}</span>}
               </span>
+              {/* Not drawn between flex items, but it keeps the text the same as the label. */}
+              {hint && ' '}
               {hint && (
                 <span className="max-w-[80px] min-w-0 shrink truncate font-normal text-muted-soft">
                   {hint}

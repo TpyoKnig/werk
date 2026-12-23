@@ -67,11 +67,19 @@ export function useTabMarks(key: string | null) {
     [setByKey],
   );
 
+  /** What was set on a tab of another thread, by that thread's key. */
+  const ofKey = useCallback(
+    (other: string, id: string): TabMark | undefined =>
+      byKey.get(other)?.find(m => m.id === id),
+    [byKey],
+  );
+
   /** The tabs with something set on them. */
   const ids = useMemo(() => [...marks.keys()], [marks]);
 
   return {
     of: (id: string): TabMark | undefined => marks.get(id),
+    ofKey,
     ids,
     set,
     forget,

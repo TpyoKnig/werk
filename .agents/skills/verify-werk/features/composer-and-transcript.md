@@ -97,7 +97,7 @@ Open a web link in n8n Werk's browser from its menu (same script):
 pnpm werkctl click link "release notes" --right --task t
 pnpm werkctl click menuitem "Open in browser" --task t
 pnpm werkctl call browserTabs --task t                       # a tab of the thread at the URL
-pnpm werkctl click tab Chat --task t
+pnpm werkctl click tab "<thread title>" --task t
 pnpm werkctl click link "release notes" --right --task t
 pnpm werkctl hover menuitem "Open in split" --task t          # opens the submenu; a click would close it
 pnpm werkctl click menuitem Right --task t

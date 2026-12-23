@@ -22,7 +22,8 @@ export {
   SidebarSection,
   SidebarTop,
 } from './sidebar-parts';
-export {NEED_DOT, sideNeed} from './thread-needs';
+export {hasMark, NEED_DOT, sideNeed} from './thread-needs';
+export {ThreadStatusMark} from './thread-row';
 export {useProjectSort} from './use-project-sort';
 export {useSidebarSection} from './use-sidebar-section';
 export {useSidebarOpen} from './use-sidebar-open';

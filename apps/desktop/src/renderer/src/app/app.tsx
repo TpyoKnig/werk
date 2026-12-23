@@ -187,11 +187,13 @@ import {
   canManageWorktrees,
   canNewWorktree,
   fitSidebarWidth,
+  hasMark,
   NEED_DOT,
   requestManageWorktrees,
   requestNewWorktree,
   Sidebar,
   SidebarResizeHandle,
+  ThreadStatusMark,
   useSidebarOpen,
   useSidebarSection,
   useSidebarWidth,
@@ -204,6 +206,7 @@ import {
   type PaneAction,
   pinnedFirst,
   type StripPage,
+  type StripThread,
   type TabActions,
   TabPath,
   TabStrip,
@@ -297,6 +300,7 @@ import {AppLoading} from './app-loading';
 import {AppRail, type RailView} from './app-rail';
 import {buildStripItems} from './build-strip-items';
 import {MainPage, type MainPageKind, NewArtifact} from './main-page';
+import {threadAfter, threadOfStop, threadStop} from './open-threads';
 import type {PanelShortcut} from './panel-shortcut';
 import {
   BAR_POSITIONS,
@@ -330,6 +334,7 @@ import {
   type NavLocation,
   type useNavHistory,
 } from './use-nav-history';
+import {useOpenThreads} from './use-open-threads';
 import {usePlace} from './use-place';
 import {useRightPanel} from './use-right-panel';
 import {useScrollFade} from './use-scroll-fade';
@@ -878,6 +883,13 @@ export function App() {
       : undefined;
 
   const orchestratorId = orchestratorGroup ? thread?.id : undefined;
+
+  const openThreads = useOpenThreads(
+    workspace?.threads,
+    session?.threadId ?? null,
+    botProjectIds,
+  );
+
   const rawGroupPage = useGroupPage(currentProject?.id);
   const groupPage = projectsOn ? rawGroupPage : null;
 
@@ -3096,6 +3108,25 @@ export function App() {
 
   const editProject = () => project && openProject(project);
 
+  // A bot's conversation and an Orchestrator's have only their own chat in the strip.
+  const threadTabs =
+    openBotOf || orchestratorGroup ? [threadId] : openThreads.shown;
+
+  const chatTitle =
+    openBotOf || orchestratorGroup ? 'Chat' : (thread?.title ?? 'New thread');
+
+  /**
+   * Closes a thread's tab; the thread itself stays in the sidebar, and goes on with what it's doing. The one on screen
+   * gives way to its neighbour, or to a new thread when it's the only one.
+   */
+  const closeThreadTab = (id: string | null) => {
+    const next = threadAfter(threadTabs, id);
+    if (id) openThreads.close([id]);
+    if (id !== threadId) return;
+    if (next) void host.openThread(next);
+    else if (id) newThread();
+  };
+
   keys.current = {
     // Ctrl+` flips between the conversation and a terminal.
     toggleTerminal: () => {
@@ -3104,8 +3135,9 @@ export function App() {
       else tabs.showTerminal();
     },
     // As in a browser, Cmd+W closes the tab in front (except pinned tabs, which are unpinned first or closed from
-    // their menu). With a thread's chat in front in a single pane it goes to a new thread in the project; in a split
-    // workspace or on a new thread's page it does nothing so it can't wipe out open panes or quit the window.
+    // their menu). With a thread's chat in front in a single pane it closes the thread's tab, for the one beside it or
+    // else a new thread in the project; in a split workspace, or on a new thread's page with no other thread open, it
+    // does nothing so it can't wipe out open panes or quit the window.
     close: () => {
       if (showingTab && activeTabId) {
         if (!isPinned(activeTabId)) closeStripTab(activeTabId);
@@ -3113,11 +3145,10 @@ export function App() {
       else if (
         !split &&
         showingStrip &&
-        session.threadId &&
         project &&
         !botProjectIds.has(project.id)
       )
-        newThread();
+        closeThreadTab(threadId);
     },
     // Cmd+N starts a new thread in the open one's project, on its branch or worktree, from wherever the user is.
     newThread: () => {
@@ -3938,7 +3969,11 @@ export function App() {
   const stopsOf = (pane: ShownPane | undefined) =>
     pane
       ? [
-          ...(pane.tabs.includes(CHAT) ? [CHAT] : []),
+          ...(pane.tabs.includes(CHAT)
+            ? threadTabs.map(id =>
+                id === null || id === threadId ? CHAT : threadStop(id),
+              )
+            : []),
           ...tabsOf(pane),
           ...pagesOf(pane).map(p => p.id),
         ]
@@ -3979,9 +4014,10 @@ export function App() {
 
   const goToStop = (stop: string) => {
     const page = threadPages.find(p => p.id === stop);
+    const otherThread = threadOfStop(stop);
 
     if (
-      (stop === CHAT || page) &&
+      (stop === CHAT || page || otherThread) &&
       document.activeElement instanceof HTMLElement &&
       document.activeElement.closest('.xterm')
     ) {
@@ -3989,6 +4025,7 @@ export function App() {
     }
 
     if (stop === CHAT) toChat();
+    else if (otherThread) void host.openThread(otherThread);
     else if (page) page.show();
     else selectTab(stop);
   };
@@ -5665,7 +5702,9 @@ export function App() {
     const others = panes.panes.filter(p => p.id !== pane.id);
 
     const titles = others.map(p =>
-      p.front === CHAT ? 'Chat' : (stripItems.get(p.front)?.title ?? 'its tab'),
+      p.front === CHAT
+        ? chatTitle
+        : (stripItems.get(p.front)?.title ?? 'its tab'),
     );
 
     return [
@@ -5698,6 +5737,18 @@ export function App() {
     (id: string): TabActions => {
       const mark = marks.of(id);
       const file = fileTabs.tabs.find(t => t.id === id);
+      // The thread on screen closes the other threads' tabs along with its own; any other tab leaves the threads be.
+      const threadsBeside =
+        id === CHAT
+          ? threadTabs.filter((t): t is string => t !== null && t !== threadId)
+          : [];
+
+      const threadsRight =
+        id === CHAT
+          ? threadTabs
+              .slice(threadTabs.indexOf(threadId) + 1)
+              .filter(t => t !== null)
+          : [];
 
       return {
         moves: movesOf(pane, id),
@@ -5715,17 +5766,48 @@ export function App() {
         color: mark?.color,
         onColor: color => marks.set(id, {color}),
         onCloseOthers:
-          othersOf(pane, id).length > 0
-            ? () => closeOthers(pane, id)
+          othersOf(pane, id).length + threadsBeside.length > 0
+            ? () => {
+                openThreads.close(threadsBeside);
+                closeOthers(pane, id);
+              }
             : undefined,
         onCloseToRight:
-          rightOf(pane, id).length > 0
-            ? () => closeToRight(pane, id)
+          rightOf(pane, id).length + threadsRight.length > 0
+            ? () => {
+                openThreads.close(threadsRight);
+                closeToRight(pane, id);
+              }
             : undefined,
       };
     };
 
-  /** A pane's tab strip: its tabs, and the chat and the chat's pages in the pane that has them. */
+  /** The open threads' tabs, the one on screen among them. */
+  const stripThreads = threadTabs.map((id): StripThread => {
+    const t = id ? workspace.threads.find(x => x.id === id) : undefined;
+    const current = id === threadId;
+
+    return {
+      id,
+      title: current ? chatTitle : (t?.title ?? 'Thread'),
+      current,
+      hint: workspace.projects.find(p => p.id === t?.projectId)?.name,
+      color: (current ? marks.of(CHAT) : id ? marks.ofKey(id, CHAT) : undefined)
+        ?.color,
+      status: t && hasMark(t) ? <ThreadStatusMark thread={t} /> : undefined,
+      show: () => {
+        if (current) toChat();
+        else if (id) void host.openThread(id);
+      },
+      // Not a bot's or an Orchestrator's conversation, nor a new thread's page when it's all there is.
+      close:
+        openBotOf || orchestratorGroup || (!id && threadTabs.length === 1)
+          ? undefined
+          : () => closeThreadTab(id),
+    };
+  });
+
+  /** A pane's tab strip: its tabs, and the threads and the chat's pages in the pane that has the chat. */
   const paneStrip = (pane: ShownPane, drag: TabDrag | undefined) => {
     const hasChat = pane.tabs.includes(CHAT);
     const paneHasNewArtifact =
@@ -5739,7 +5821,7 @@ export function App() {
             paneHasNewArtifact || pane.front === CHAT ? null : pane.front
           }
           pages={pagesOf(pane)}
-          chat={hasChat}
+          threads={hasChat ? stripThreads : undefined}
           focused={
             split
               ? showingNewArtifact && newArtifactInOtherPane && !showingTab
@@ -5749,7 +5831,6 @@ export function App() {
           }
           drag={isMobile ? undefined : drag}
           actionsOf={tabActionsOf(pane)}
-          onChat={toChat}
           onSelect={selectTab}
           onNewArtifact={() => newArtifactIn(pane.id)}
           onRename={(id, title) =>
