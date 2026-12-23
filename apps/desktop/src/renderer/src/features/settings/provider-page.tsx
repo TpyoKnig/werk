@@ -54,6 +54,30 @@ import {ModelControls} from './model-controls';
 import type {CredentialActions, ModelActions, Run} from './models-tab';
 import {ProviderAvatar} from './provider-avatar';
 
+/** What the Models list says while it asks a provider for its models, and when that fails or finds none. */
+const DISCOVERY = {
+  subscription: {
+    querying: 'Querying Claude Code for models available on your plan.',
+    failed: 'Could not load models from Claude Code',
+    empty: 'Add a custom model with the ID your endpoint expects.',
+  },
+  bifrost: {
+    querying:
+      'Querying your Bifrost gateway for models allowed by this virtual key.',
+    failed: 'Could not load models from Bifrost',
+    empty:
+      'No chat models were returned by your Bifrost gateway. You can still add one by ID.',
+  },
+  endpoint: {
+    querying: 'Asking your endpoint for the models it serves.',
+    failed: 'Could not load models from this endpoint',
+    empty:
+      'Your endpoint listed no chat models. You can still add one by its ID.',
+    untested: 'Test lists this endpoint’s models and checks the key.',
+  },
+  manual: {untested: 'Add a custom model to check this key.'},
+};
+
 /** The connection and model settings for one provider. */
 export function ProviderPage({
   credential: c,
@@ -97,8 +121,20 @@ export function ProviderPage({
   const canDiscoverSubscription =
     c.authKind === 'claude-subscription' && c.hasKey && Boolean(local());
 
+  // A custom endpoint that speaks the OpenAI API lists its own models.
+  const isEndpoint =
+    c.providerId === 'custom' &&
+    (c.adapter === 'openai-compatible' || c.adapter === 'openai') &&
+    Boolean(c.baseURL);
+
+  const discovers = isBifrost || canDiscoverSubscription || isEndpoint;
+  let discoveryKind: 'subscription' | 'bifrost' | 'endpoint' = 'bifrost';
+  if (canDiscoverSubscription) discoveryKind = 'subscription';
+  else if (isEndpoint) discoveryKind = 'endpoint';
+
   const [discovering, setDiscovering] = useState(
-    (isBifrost && c.hasKey && !!c.baseURL) || canDiscoverSubscription,
+    ((isBifrost || isEndpoint) && c.hasKey && !!c.baseURL) ||
+      canDiscoverSubscription,
   );
 
   const [discoveryError, setDiscoveryError] = useState<string | null>(null);
@@ -110,8 +146,8 @@ export function ProviderPage({
   useEffect(() => {
     let cancelled = false;
 
-    if (isBifrost || canDiscoverSubscription) {
-      if (isBifrost && (!c.hasKey || !c.baseURL)) return;
+    if (discovers) {
+      if ((isBifrost || isEndpoint) && (!c.hasKey || !c.baseURL)) return;
 
       void (async () => {
         await Promise.resolve();
@@ -151,14 +187,16 @@ export function ProviderPage({
     c.baseURL,
     c.hasKey,
     isBifrost,
+    isEndpoint,
     canDiscoverSubscription,
+    discovers,
   ]);
 
   const refresh = () => {
     if (refreshing || discovering) return;
     setRefreshing(true);
 
-    if (isBifrost || canDiscoverSubscription) {
+    if (discovers) {
       setDiscoveryError(null);
       void host
         .discoverCredentialModels(c.id)
@@ -186,10 +224,13 @@ export function ProviderPage({
       isSubscriptionCredential(o) === isSubscriptionCredential(c),
   );
 
-  const catalogModelId = (id: string) =>
-    isSubscriptionCredential(c)
+  const catalogModelId = (id: string) => {
+    if (c.providerId === 'custom') return `custom/${c.id}/${id}`;
+
+    return isSubscriptionCredential(c)
       ? `${c.authKind}/${id}`
       : `${c.providerId}/${id}`;
+  };
 
   // Show the credential picker when more than one saved credential in the same billing family can serve this model.
   const hasCredentialChoice = (m: ModelSummary) => {
@@ -448,7 +489,7 @@ export function ProviderPage({
                 c.status === 'untested' &&
                 c.modelCount === 0 &&
                 c.providerId === 'custom'
-                  ? 'Add a custom model to check this key.'
+                  ? DISCOVERY[isEndpoint ? 'endpoint' : 'manual'].untested
                   : credentialStatus(c).label
               }
             >
@@ -524,7 +565,7 @@ export function ProviderPage({
         title="Models"
         actions={
           <>
-            {(catalog.length > 0 || isBifrost || canDiscoverSubscription) && (
+            {(catalog.length > 0 || discovers) && (
               <>
                 {catalog.length > 0 && (
                   <div className="relative flex-1">
@@ -692,33 +733,39 @@ export function ProviderPage({
           {discovering && total === 0 && (
             <SettingsRow
               title="Discovering models…"
-              description={
-                canDiscoverSubscription
-                  ? 'Querying Claude Code for models available on your plan.'
-                  : 'Querying your Bifrost gateway for models allowed by this virtual key.'
-              }
+              description={DISCOVERY[discoveryKind].querying}
             />
           )}
           {!discovering && discoveryError && total === 0 && (
             <SettingsRow
-              title={
-                canDiscoverSubscription
-                  ? 'Could not load models from Claude Code'
-                  : 'Could not load models from Bifrost'
+              title={DISCOVERY[discoveryKind].failed}
+              description={
+                isEndpoint && !discoveryError.endsWith('by its ID.')
+                  ? `${discoveryError} You can still add a model by its ID.`
+                  : discoveryError
               }
-              description={discoveryError}
             >
               <Button size="sm" variant="outline" onClick={refresh}>
                 Retry
               </Button>
+              {isEndpoint && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setAdding(true)}
+                >
+                  <PlusIcon size={13} />
+                  Add by ID
+                </Button>
+              )}
             </SettingsRow>
           )}
           {!discovering && !discoveryError && total === 0 && (
             <SettingsRow
               title="No models yet"
               description={
-                isBifrost
-                  ? 'No chat models were returned by your Bifrost gateway. You can still add one by ID.'
+                discovers && !canDiscoverSubscription
+                  ? DISCOVERY[discoveryKind].empty
                   : 'Add a custom model with the ID your endpoint expects.'
               }
             />

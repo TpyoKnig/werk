@@ -890,12 +890,12 @@ export class SettingsStore {
       for (const id of this.catalogIds(c)) {
         const fullId = this.catalogModelIdForCredential(c, id);
         if (models.has(fullId)) continue;
-        const config =
-          c.providerId === BIFROST_PROVIDER_ID
-            ? configFromBifrostModel(id, this.catalog)
-            : c.providerId === 'custom'
-              ? configFromEndpointModel(c.id, c.adapter, id, this.catalog)
-              : configFromCatalog(this.catalog, c.providerId, id);
+        let config: ModelConfig | undefined;
+        if (c.providerId === BIFROST_PROVIDER_ID)
+          config = configFromBifrostModel(id, this.catalog);
+        else if (c.providerId === 'custom')
+          config = configFromEndpointModel(c.id, c.adapter, id, this.catalog);
+        else config = configFromCatalog(this.catalog, c.providerId, id);
 
         if (config)
           models.set(fullId, {...config, id: fullId, credentialId: c.id});
