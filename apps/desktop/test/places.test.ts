@@ -16,7 +16,7 @@ import {
   groupThreadWorktree,
   isPlainProject,
   showMainPlaceHeader,
-  sidebarThreads,
+  splitPinned,
 } from '../src/renderer/src/features/sidebar/project-places.ts';
 import {
   usesLocalCheckout,
@@ -26,7 +26,6 @@ import {
   newThreadKey,
   parseNewThreadKey,
   openPlace,
-  rememberOrchestrator,
   rememberPlaceView,
   returnToPlace,
   returnToProject,
@@ -84,19 +83,33 @@ test('worktrees and parents already determine the page, even in a named project'
   );
 });
 
-test('a project orchestrator is not a main checkout conversation', () => {
-  const main = t('main', 1);
-  const orchestrator = t('orchestrator', 2, {orchestratorGroupId: 'group'});
-  const threads = [main, orchestrator];
-  assert.equal(usesLocalCheckout(main), true);
-  assert.equal(usesLocalCheckout(orchestrator), false);
+test('a cloud thread has no checkout on this computer', () => {
+  assert.equal(usesLocalCheckout(t('main', 1)), true);
   assert.equal(usesLocalCheckout(t('cloud', 3, {placement: 'cloud'})), false);
+  assert.equal(usesLocalCheckout(undefined), false);
+});
 
-  assert.deepEqual(sidebarThreads(threads, 'p'), [main]);
-  assert.equal(
-    latestThreadIn(threads, {projectId: 'p', worktreeId: null}),
-    main,
+test('pinned threads are listed apart from the rest, newest first', () => {
+  const threads = [
+    t('old-pin', 1, {pinned: true}),
+    t('loose', 5),
+    t('new-pin', 9, {pinned: true, worktreeId: 'w'}),
+    t('in-worktree', 3, {worktreeId: 'w'}),
+  ];
+
+  const {pinned, rest} = splitPinned(threads);
+  assert.deepEqual(
+    pinned.map(x => x.id),
+    ['new-pin', 'old-pin'],
   );
+
+  // The rest keep their order, and no thread is in both.
+  assert.deepEqual(
+    rest.map(x => x.id),
+    ['loose', 'in-worktree'],
+  );
+
+  assert.deepEqual(splitPinned([]), {pinned: [], rest: []});
 });
 
 test('the latest thread is the newest one the sidebar lists there', () => {
@@ -192,39 +205,6 @@ test('opening a place goes to its latest thread, or starts one there', async () 
   ]);
 });
 
-test('workspace return restores project chat without replacing the checkout selection', async () => {
-  const selected: string[] = [];
-  (globalThis as {window?: unknown}).window = {
-    dispatchEvent: () => true,
-    n8nWerk: {
-      openThread: async (id: string) => void selected.push(id),
-      setViewState: async () => {},
-    },
-  };
-
-  const main = {projectId: 'p', worktreeId: null};
-  const threads = [
-    t('regular', 1),
-    t('chat', 2, {orchestratorGroupId: 'group'}),
-  ];
-
-  rememberPlaceView(main, 'regular');
-  rememberOrchestrator('p', 'chat');
-  await returnToProject(threads, 'p', true);
-  await returnToProject(threads, 'p', false);
-  await returnToPlace(threads, main);
-  await returnToProject([threads[0]!], 'p', true);
-  rememberPlaceView(main, 'regular');
-  await returnToProject(threads, 'p', true);
-  assert.deepEqual(selected, [
-    'chat',
-    'regular',
-    'regular',
-    'regular',
-    'regular',
-  ]);
-});
-
 test('returning to a removed worktree falls back to the main checkout, while openPlace still rejects', async () => {
   const calls: unknown[][] = [];
   (globalThis as {window?: unknown}).window = {
@@ -245,7 +225,7 @@ test('returning to a removed worktree falls back to the main checkout, while ope
 
   const gone = {projectId: 'p', worktreeId: 'wt-gone'};
   rememberPlaceView(gone, null);
-  await returnToProject([], 'p', false);
+  await returnToProject([], 'p');
   await returnToPlace([], gone);
   await assert.rejects(() => openPlace([], gone), /Worktree not found/);
 

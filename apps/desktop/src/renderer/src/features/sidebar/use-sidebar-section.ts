@@ -1,7 +1,6 @@
 import type {Workspace} from '@n8n-werk/protocol/host-api/types';
 import {useCallback, useEffect, useState} from 'react';
 
-import {useFeatureFlag} from '@/features/feature-flags';
 import {type Place, returnToProject} from '@/lib/places';
 import {getRailBots} from '@/lib/rail-bots';
 
@@ -171,7 +170,6 @@ export function useSidebarSection(
   };
 
   const threads = workspace?.threads;
-  const projectsOn = useFeatureFlag('projects');
 
   /** Shows the project and goes back to it as it was left: its last place, at its last thread. */
   const openProject = useCallback(
@@ -179,9 +177,9 @@ export function useSidebarSection(
       save(false);
       setBots(false);
       setProjectId(id);
-      if (threads) void returnToProject(threads, id, projectsOn);
+      if (threads) void returnToProject(threads, id);
     },
-    [threads, setBots, projectsOn],
+    [threads, setBots],
   );
 
   const openHome = useCallback(() => {

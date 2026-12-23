@@ -85,7 +85,7 @@ export function QueueBar({
           )}
         >
           <BotQueueHeader
-            // A project orchestrator's messages and its children's reports wait here too, and no bot sent those.
+            // The reports of threads this one started wait here too, and no bot sent those.
             label={
               botQueued.some(m => m.intent?.kind !== 'thread')
                 ? 'Bot queue'
@@ -139,7 +139,7 @@ export function QueueBar({
 }
 
 /**
- * How many threads an Orchestrator's held reports still wait for: its children at work (not waiting on the user), or
+ * How many threads the held reports still wait for: the thread's children at work (not waiting on the user), or
  * with a message from it queued. The host decides when they go; this only says it to the user.
  */
 function busyChildren(
@@ -439,14 +439,19 @@ function QueueRow({
         {from && (
           <span className="text-muted-ink">
             From{' '}
-            <button
-              type="button"
-              title="Open the thread at the card where it sent this"
-              onClick={e => revealIn(from.threadId, sent, e.currentTarget)}
-              className="cursor-pointer text-ink underline-offset-2 hover:underline"
-            >
-              {from.title}
-            </button>
+            {from.threadId ? (
+              <button
+                type="button"
+                title="Open the thread at the card where it sent this"
+                onClick={e => revealIn(from.threadId, sent, e.currentTarget)}
+                className="cursor-pointer text-ink underline-offset-2 hover:underline"
+              >
+                {from.title}
+              </button>
+            ) : (
+              // Several threads' reports as one: there's no one thread to open.
+              <span className="text-ink">{from.title}</span>
+            )}
             {' · '}
           </span>
         )}

@@ -13,11 +13,9 @@ export interface Place {
   placement?: Placement;
 }
 
-/** Project chats have no checkout even when synced with local placement. */
+/** Whether the thread works in a checkout on the user's computer. */
 export function usesLocalCheckout(thread: ThreadSummary | undefined): boolean {
-  return (
-    !!thread && !thread.orchestratorGroupId && thread.placement !== 'cloud'
-  );
+  return !!thread && thread.placement !== 'cloud';
 }
 
 /** A checkout's key, e.g. for the conflicts page: its worktree, or the main checkout. */
@@ -83,14 +81,7 @@ export function latestThreadIn(
   let latest: ThreadSummary | null = null;
 
   for (const t of threads) {
-    if (
-      t.orchestratorGroupId ||
-      t.archivedAt ||
-      t.automationId ||
-      t.reviewOf ||
-      t.privateTo
-    )
-      continue;
+    if (t.archivedAt || t.automationId || t.reviewOf || t.privateTo) continue;
     if (
       !samePlace(
         {
@@ -169,17 +160,6 @@ const lastViews = (): Record<string, string | null> => kept(VIEWS_KEY);
 /** The place each project was last in, so going back to a project lands in its checkout as it was left. */
 const lastPlaces = (): Record<string, Place> => kept(PROJECT_PLACES_KEY);
 
-/** Project chat has no checkout. Preserve the last place as a fallback if the chat is removed. */
-const orchestratorKey = (projectId: string) => 'lastOrchestrator.' + projectId;
-
-export function rememberOrchestrator(
-  projectId: string,
-  threadId: string | undefined,
-): void {
-  const key = orchestratorKey(projectId);
-  if (viewState.get(key) !== threadId) viewState.set(key, threadId);
-}
-
 async function findThread(
   threads: readonly ThreadSummary[],
   projectId: string,
@@ -211,7 +191,6 @@ async function findThread(
 
 /** Notes what a place shows now (a thread, or null for its new thread view), so going back to it returns there. */
 export function rememberPlaceView(place: Place, threadId: string | null): void {
-  rememberOrchestrator(place.projectId, undefined);
   const key = viewKey(place);
   const views = lastViews();
   const places = lastPlaces();
@@ -240,27 +219,7 @@ export function rememberPlaceView(place: Place, threadId: string | null): void {
 export async function returnToProject(
   threads: readonly ThreadSummary[],
   projectId: string,
-  projectsOn: boolean,
 ): Promise<void> {
-  const id = projectsOn && viewState.get(orchestratorKey(projectId));
-
-  if (typeof id === 'string') {
-    const chat = await findThread(threads, projectId, id);
-
-    if (
-      chat?.projectId === projectId &&
-      chat.orchestratorGroupId &&
-      !chat.archivedAt &&
-      !chat.privateTo &&
-      !chat.automationId &&
-      !chat.reviewOf
-    ) {
-      await host.openThread(chat.id);
-
-      return;
-    }
-  }
-
   const last = lastPlaces()[projectId];
 
   if (last) {
@@ -276,8 +235,7 @@ export async function returnToProject(
   let latest: ThreadSummary | null = null;
 
   for (const t of threads) {
-    if (t.projectId !== projectId || (!projectsOn && t.orchestratorGroupId))
-      continue;
+    if (t.projectId !== projectId) continue;
     if (t.archivedAt || t.automationId || t.reviewOf || t.privateTo) continue;
     if (!latest || t.updatedAt > latest.updatedAt) latest = t;
   }
@@ -320,7 +278,6 @@ export async function returnToPlace(
 
   if (
     thread &&
-    !thread.orchestratorGroupId &&
     !thread.archivedAt &&
     samePlace(
       {

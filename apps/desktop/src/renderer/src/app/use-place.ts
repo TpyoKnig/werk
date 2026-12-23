@@ -2,12 +2,7 @@ import type {SessionInfo, Workspace} from '@n8n-werk/protocol/host-api/types';
 import {useEffect, useMemo} from 'react';
 
 import {useConflicts} from '@/features/conflicts';
-import {
-  placeKey,
-  rememberOrchestrator,
-  rememberPlaceView,
-  usesLocalCheckout,
-} from '@/lib/places';
+import {placeKey, rememberPlaceView, usesLocalCheckout} from '@/lib/places';
 
 /**
  * Where the open thread works (its worktree or Local, on this computer or in the cloud), the git jobs waiting there,
@@ -90,9 +85,6 @@ export function usePlace(
     )
       return;
 
-    if (open.orchestratorGroupId)
-      return rememberOrchestrator(open.projectId, open.id);
-
     rememberPlaceView(
       {
         projectId: open.projectId,
@@ -104,18 +96,17 @@ export function usePlace(
   }, [workspace]);
 
   // Git changes waiting in the open thread's place, and the threads there (and in any other place a job waits on).
-  const checkoutProjectId = thread?.orchestratorGroupId ? null : projectId;
   const gitJobs = useMemo(
     () =>
       (workspace?.gitJobs ?? []).filter(
         j =>
-          j.projectId === checkoutProjectId &&
+          j.projectId === projectId &&
           ((j.worktreeId === worktreeId &&
             (worktreeId !== null || j.placement === placement)) ||
             (j.also?.includes(worktreeId) &&
               (worktreeId !== null || j.placement === placement))),
       ),
-    [workspace?.gitJobs, checkoutProjectId, worktreeId, placement],
+    [workspace?.gitJobs, projectId, worktreeId, placement],
   );
 
   const gitThreads = useMemo(() => {
@@ -130,7 +121,6 @@ export function usePlace(
     return (workspace?.threads ?? []).filter(
       t =>
         t.projectId === projectId &&
-        !t.orchestratorGroupId &&
         ids.has(t.worktreeId ?? null) &&
         (t.worktreeId !== null || t.placement === placement),
     );
@@ -139,7 +129,7 @@ export function usePlace(
 
   // Another non-archived thread actively running or waiting for input in the same checkout.
   const activeOtherThread = useMemo(() => {
-    if (!checkoutProjectId) return null;
+    if (!projectId) return null;
 
     return (
       (workspace?.threads ?? []).find(
@@ -147,13 +137,12 @@ export function usePlace(
           t.id !== threadId &&
           t.archivedAt === null &&
           t.status !== 'idle' &&
-          !t.orchestratorGroupId &&
-          t.projectId === checkoutProjectId &&
+          t.projectId === projectId &&
           (t.worktreeId ?? null) === worktreeId &&
           (worktreeId !== null || t.placement === placement),
       ) ?? null
     );
-  }, [workspace?.threads, threadId, checkoutProjectId, worktreeId, placement]);
+  }, [workspace?.threads, threadId, projectId, worktreeId, placement]);
 
   // One object per checkout, so effects keyed on it run when it changes, not on every render.
   const place = useMemo(
@@ -161,7 +150,7 @@ export function usePlace(
     [projectId, worktreeId, placement],
   );
 
-  const validProjectId = project ? checkoutProjectId : null;
+  const validProjectId = project ? projectId : null;
   const conflictPlace = useMemo(
     () =>
       validProjectId && !localOnCloud

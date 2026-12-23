@@ -9,7 +9,6 @@ import {
   MessageSquarePlusIcon,
   PlusIcon,
   Trash2Icon,
-  WorkflowIcon,
 } from 'lucide-react';
 import {
   type ReactNode,
@@ -23,7 +22,6 @@ import {MoreIcon} from '@/components/icons';
 import {
   ContextMenu,
   ContextMenuContent,
-  ContextMenuItem,
   ContextMenuTrigger,
 } from '@/components/ui/context-menu';
 import {
@@ -34,7 +32,6 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import {DeleteProject} from '@/features/workspace-groups/delete-project';
-import {NewConversation} from '@/features/workspace-groups/new-conversation';
 import {
   defaultGroup,
   openGroupPage,
@@ -46,6 +43,7 @@ import {showNotice} from '@/lib/notify';
 import {cn} from '@/lib/utils';
 
 import {requestNewWorktree} from './new-worktree-request';
+import {PinnedThreads} from './pinned-threads';
 import {ProjectDropTarget} from './project-drag';
 import {ProjectDropZone} from './project-drop-zone';
 import type {groupPlaces} from './project-places';
@@ -68,7 +66,7 @@ export function ProjectFolders({
   project,
   sections,
   folders,
-  orchestratorGroupId,
+  activeThreadId,
   onOpenThread,
   worktrees = false,
   canWorktree = false,
@@ -79,7 +77,8 @@ export function ProjectFolders({
   project: Project;
   sections: FolderSection[];
   folders: FolderState;
-  orchestratorGroupId?: string | null;
+  /** The open thread, lit among a project's pinned ones. */
+  activeThreadId: string | null;
   onOpenThread?: () => void;
   /** A Git workspace: its projects hold worktrees, so + offers one beside a thread. */
   worktrees?: boolean;
@@ -108,7 +107,7 @@ export function ProjectFolders({
             key={id}
             project={project}
             section={section}
-            orchestrating={orchestratorGroupId === id}
+            activeThreadId={activeThreadId}
             onOpenThread={onOpenThread}
             open={open}
             onNewProject={folders.newProject}
@@ -132,7 +131,7 @@ function ProjectFolder({
   onNewThread,
   project,
   section,
-  orchestrating,
+  activeThreadId,
   onOpenThread,
   open,
   onToggle,
@@ -146,7 +145,7 @@ function ProjectFolder({
   onNewThread?: (group: WorkspaceGroup) => void;
   section: FolderSection;
   onNewProject: () => void;
-  orchestrating: boolean;
+  activeThreadId: string | null;
   onOpenThread?: () => void;
   open: boolean;
   onToggle: () => void;
@@ -157,7 +156,6 @@ function ProjectFolder({
   children: ReactNode;
 }): ReactNode {
   const [deleting, setDeleting] = useState(false);
-  const [restarting, setRestarting] = useState(false);
   const skipMenuFocus = useRef(false);
 
   const menuFinalFocus = () => {
@@ -170,16 +168,14 @@ function ProjectFolder({
   const {group, visibleWorktrees, visibleThreads} = section;
   const count = worktrees ? visibleWorktrees.length : visibleThreads.length;
 
-  const openOrchestrator = () => {
-    onOpenThread?.();
-    void host.openProjectOrchestrator(project.id, group.id).catch(err => {
-      showNotice({
-        tone: 'error',
-        title: "Couldn't open the orchestrator",
-        lines: [ipcErrorMessage(err)],
-      });
-    });
-  };
+  const pinned = open && (
+    <PinnedThreads
+      project={project}
+      threads={visibleThreads}
+      activeThreadId={activeThreadId}
+      onOpenThread={onOpenThread}
+    />
+  );
 
   const details = () => {
     onReveal();
@@ -393,63 +389,24 @@ function ProjectFolder({
         </ContextMenu>
       )}
       <div hidden={!open} className="project-tree">
-        {open && group.id !== 'default' && (
-          <div className="group/orch relative mt-0.5 mb-1.5 ml-[7px]">
-            <ContextMenu>
-              <ContextMenuTrigger
-                render={
-                  <button
-                    type="button"
-                    data-thread-row=""
-                    aria-current={orchestrating ? 'page' : undefined}
-                    onClick={openOrchestrator}
-                    className={cn(
-                      'flex h-[26px] w-full cursor-pointer items-center gap-2 rounded-(--radius-sm) pr-7 pl-0.5 type-caption font-[450] transition-colors duration-(--duration-fast) focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-focus-ring/50',
-                      orchestrating
-                        ? 'bg-selected text-ink'
-                        : 'text-body-strong hover:bg-floor-hover hover:text-ink',
-                    )}
-                  />
-                }
-              >
-                <WorkflowIcon size={14} className="text-attention-ink" />
-                Orchestrator
-              </ContextMenuTrigger>
-              <ContextMenuContent>
-                <ContextMenuItem onClick={() => setRestarting(true)}>
-                  <MessageSquarePlusIcon size={13} />
-                  New conversation
-                </ContextMenuItem>
-              </ContextMenuContent>
-            </ContextMenu>
-            <SidebarAction
-              title="New conversation"
-              aria-label={'New Orchestrator conversation in ' + name}
-              className="absolute top-px right-1 opacity-0 group-hover/orch:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
-              onClick={() => setRestarting(true)}
+        {/* In a Git project they line up with its worktrees' icons; elsewhere with the thread list. */}
+        {worktrees ? <div>{pinned}</div> : pinned}
+        {/* Only in a project with nothing in it: under pinned threads or beside a Threads group it reads as theirs. */}
+        {count === 0 &&
+          visibleThreads.length === 0 &&
+          group.id !== 'default' &&
+          !creating &&
+          canCreate && (
+            <button
+              type="button"
+              onClick={newWorktree}
+              className="h-[26px] cursor-pointer rounded-(--radius-sm) px-1 text-left type-caption text-muted-soft transition-colors duration-(--duration-fast) hover:bg-floor-hover hover:text-ink"
             >
-              <PlusIcon size={14} />
-            </SidebarAction>
-          </div>
-        )}
-        {count === 0 && group.id !== 'default' && !creating && canCreate && (
-          <button
-            type="button"
-            onClick={newWorktree}
-            className="h-[26px] cursor-pointer rounded-(--radius-sm) px-1 text-left type-caption text-muted-soft transition-colors duration-(--duration-fast) hover:bg-floor-hover hover:text-ink"
-          >
-            Drop a worktree or create one
-          </button>
-        )}
+              Drop a worktree or create one
+            </button>
+          )}
         {children}
       </div>
-      {restarting && (
-        <NewConversation
-          projectId={project.id}
-          groupId={group.id}
-          onClose={() => setRestarting(false)}
-        />
-      )}
       {deleting && (
         <DeleteProject
           projectId={project.id}
@@ -492,6 +449,13 @@ export function NewProjectRow({
       );
 
       onClose();
+      // A new project starts with one empty pinned thread: open it, ready for the first message.
+      const first = (await host.getWorkspace()).threads.find(
+        t =>
+          t.projectId === project.id && t.workspaceGroupId === id && t.pinned,
+      );
+
+      if (first) void host.openThread(first.id);
       requestAnimationFrame(() =>
         document
           .querySelector('[data-project-group="' + id + '"]')

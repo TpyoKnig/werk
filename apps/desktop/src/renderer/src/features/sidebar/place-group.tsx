@@ -81,7 +81,9 @@ export function PlaceGroup({
     else folded = defaultFolded ? !openedHere : folds.has(key);
   }
 
-  const own = [...threads].sort(byRecent);
+  // A pinned thread is listed at the top of its project instead; it still counts as the place's, so the place
+  // doesn't read as empty.
+  const own = threads.filter(t => !t.pinned).sort(byRecent);
   const activeThread =
     activeThreadId !== null
       ? (own.find(t => t.id === activeThreadId) ?? null)
@@ -249,7 +251,7 @@ export function PlaceGroup({
             </ul>
           )}
           {/* Open with nothing under it, it says so and offers a quiet inline trigger to start the first thread here. */}
-          {own.length === 0 && !hasDraft && (
+          {threads.length === 0 && !hasDraft && (
             <p className="mb-1 flex items-center gap-1 px-2 py-1 type-caption text-muted-soft">
               <span>No threads yet ·</span>
               <button

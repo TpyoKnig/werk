@@ -6,6 +6,8 @@ import {
   Link2OffIcon,
   LinkIcon,
   PencilIcon,
+  PinIcon,
+  PinOffIcon,
 } from 'lucide-react';
 import {memo, type ReactNode, useContext, useRef, useState} from 'react';
 
@@ -289,6 +291,16 @@ export const ThreadListRow = memo(function ThreadListRow({
               </ContextMenuSubContent>
             </ContextMenuSub>
           )}
+          <ContextMenuItem
+            onClick={() =>
+              void host
+                .pinThread(thread.id, !thread.pinned)
+                .catch((err: unknown) => notify(ipcErrorMessage(err), 'error'))
+            }
+          >
+            {thread.pinned ? <PinOffIcon size={13} /> : <PinIcon size={13} />}
+            {thread.pinned ? 'Unpin thread' : 'Pin thread'}
+          </ContextMenuItem>
           <ContextMenuItem onClick={() => setRenaming(true)}>
             <PencilIcon size={13} />
             Rename

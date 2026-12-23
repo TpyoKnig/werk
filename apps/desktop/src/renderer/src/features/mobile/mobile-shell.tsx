@@ -127,7 +127,6 @@ export function MobileShell({
   changesCount,
   conflictsCount,
   panelAllowed,
-  orchestratorPanel,
   shownPanelTabs,
   activePanelTab,
   onPanelTab,
@@ -195,7 +194,6 @@ export function MobileShell({
   changesCount: number;
   conflictsCount: number;
   panelAllowed: boolean;
-  orchestratorPanel: ReactNode;
   shownPanelTabs: readonly PanelTab[];
   activePanelTab: PanelTab;
   onPanelTab: (tab: PanelTab) => void;
@@ -250,9 +248,8 @@ export function MobileShell({
   const showingArtifactsTab =
     toolsTabOverride === 'artifacts' && artifactList.length > 0;
 
-  const hasToolsSheet = orchestratorPanel
-    ? panelAllowed
-    : (panelAllowed && shownPanelTabs.length > 0) || artifactList.length > 0;
+  const hasToolsSheet =
+    (panelAllowed && shownPanelTabs.length > 0) || artifactList.length > 0;
 
   // Preserve scroll position of each root tab when navigating away & back.
   const rootScrollRef = useRef<HTMLDivElement>(null);
@@ -1043,11 +1040,7 @@ export function MobileShell({
 
                     setToolsSheetOpen(true);
                   }}
-                  aria-label={
-                    orchestratorPanel
-                      ? 'Project orchestrator'
-                      : 'Workspace tools & artifacts'
-                  }
+                  aria-label="Workspace tools & artifacts"
                   className="relative flex h-9 min-w-9 items-center justify-center gap-1 rounded-full bg-floor px-2.5 text-[12px] font-medium text-muted-ink transition-colors hover:bg-floor-hover hover:text-ink"
                 >
                   <LayersIcon size={15} />
@@ -1179,7 +1172,7 @@ export function MobileShell({
         <MobileSheet
           open={toolsSheetOpen}
           onClose={() => setToolsSheetOpen(false)}
-          title={orchestratorPanel ? 'Project orchestrator' : 'Workspace'}
+          title="Workspace"
           subtitle={
             project
               ? `${project.name}${placeLabel ? ` · ${placeLabel}` : ''}`
@@ -1243,7 +1236,6 @@ export function MobileShell({
               className="flex min-h-0 flex-1 flex-col overflow-hidden"
               onClick={e => {
                 if (
-                  !orchestratorPanel &&
                   !showingArtifactsTab &&
                   activePanelTab === 'files' &&
                   (e.target as HTMLElement).closest('button[data-file-path]')
@@ -1310,7 +1302,7 @@ export function MobileShell({
                   })}
                 </div>
               ) : (
-                (orchestratorPanel ?? panels[activePanelTab])
+                panels[activePanelTab]
               )}
             </div>
           )}

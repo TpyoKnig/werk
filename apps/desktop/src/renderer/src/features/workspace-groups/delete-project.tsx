@@ -80,19 +80,20 @@ export function DeleteProject({
         </DialogHeader>
         {impact && (
           <div className="space-y-3 text-sm">
-            <p>
-              <strong>
-                {impact.worktrees > 0 &&
-                  count(impact.worktrees, 'worktree') + ' and '}
-                {count(impact.threads, 'thread')}
-              </strong>{' '}
-              will move to “No project”.
-            </p>
+            {/* An unused project holds nothing to move: its empty pinned thread goes with it. */}
+            {impact.worktrees + impact.threads > 0 && (
+              <p>
+                <strong>
+                  {impact.worktrees > 0 &&
+                    count(impact.worktrees, 'worktree') + ' and '}
+                  {count(impact.threads, 'thread')}
+                </strong>{' '}
+                will move to “No project”.
+              </p>
+            )}
             <p>
               Werk will remove {count(impact.links, 'task or project link')} and
               all project notes.
-              {impact.hasOrchestrator &&
-                ' Its Orchestrator conversations will be archived.'}
             </p>
             {impact.memories > 0 && (
               <p>

@@ -21,11 +21,23 @@ export const sidebarThreads = (
     t =>
       t.projectId === projectId &&
       !t.archivedAt &&
-      !t.orchestratorGroupId &&
       !t.automationId &&
       !t.reviewOf &&
       !t.privateTo,
   );
+
+/** A project's pinned threads, newest first, apart from the rest: they are listed once, at its top. */
+export function splitPinned(threads: readonly ThreadSummary[]): {
+  pinned: ThreadSummary[];
+  rest: ThreadSummary[];
+} {
+  return {
+    pinned: threads
+      .filter(t => t.pinned)
+      .sort((a, b) => b.updatedAt - a.updatedAt),
+    rest: threads.filter(t => !t.pinned),
+  };
+}
 
 /** Filter only what the column lists. Git operations and workspace pages still use the complete project. */
 export function groupPlaces(

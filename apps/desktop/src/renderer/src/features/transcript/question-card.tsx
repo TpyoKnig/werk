@@ -3,11 +3,7 @@ import {
   type Question,
   type QuestionAnswer,
 } from '@n8n-werk/protocol';
-import {
-  GitBranchIcon,
-  MessageCircleQuestionIcon,
-  SearchIcon,
-} from 'lucide-react';
+import {MessageCircleQuestionIcon, SearchIcon} from 'lucide-react';
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -34,8 +30,8 @@ import type {ApprovalItem} from './group-items';
 import {type Draft, type Row, rowsOf} from './question-rows';
 import type {Answer} from './transcript-reducer';
 
-const initialDraft = (q: Question, plan: boolean): Draft => ({
-  choices: plan ? (q.options?.map(o => o.label) ?? []) : [],
+const initialDraft = (q: Question): Draft => ({
+  choices: [],
   text: q.type === 'text' ? (q.default ?? '') : '',
 });
 
@@ -107,15 +103,8 @@ function Pending({
   questions: Question[];
   onAnswer: Answer;
 }) {
-  const [first] = questions;
-  const plan =
-    questions.length === 1 &&
-    first?.type === 'choice' &&
-    !!first.multiple &&
-    !!first.threadPlan;
-
   const [drafts, setDrafts] = useState<Draft[]>(() =>
-    questions.map(q => initialDraft(q, plan)),
+    questions.map(initialDraft),
   );
 
   const [step, setStep] = useState(0);
@@ -219,8 +208,7 @@ function Pending({
   const at = Math.min(cursor, Math.max(0, rows.length - 1));
   const count = d.choices.length + (d.text.trim() ? 1 : 0);
   const submitLabel = multi ? 'Send' : 'Answer';
-  let nextLabel = last ? submitLabel : 'Next';
-  if (plan) nextLabel = `Start ${count} thread${count === 1 ? '' : 's'}`;
+  const nextLabel = last ? submitLabel : 'Next';
 
   const moveCursor = (nextAt: number, fieldset: HTMLElement | null) => {
     setCursor(nextAt);
@@ -276,7 +264,7 @@ function Pending({
         )}
         <h2 className="min-w-0 flex-1 type-body text-pretty whitespace-pre-wrap text-ink">
           {q.prompt}
-          {many && !plan && (
+          {many && (
             <span className="ml-2 type-small text-muted-soft">Pick any</span>
           )}
         </h2>
@@ -296,31 +284,25 @@ function Pending({
           onKeyDown={e => e.stopPropagation()}
           className="max-h-64 min-h-8 shrink-[100] overflow-y-auto px-4 pt-1 pb-2 type-small text-muted-ink [&_:is(h1,h2,h3,h4)]:mt-3 [&_:is(h1,h2,h3,h4)]:mb-1 [&_:is(h1,h2,h3,h4)]:type-small [&_:is(h1,h2,h3,h4)]:font-semibold [&_li]:my-0.5 [&_ol]:mb-2 [&_p]:mb-2 [&_ul]:mb-2"
         >
-          {q.threadPlan ? (
-            <div className="whitespace-pre-wrap wrap-anywhere">{q.details}</div>
-          ) : (
-            <Markdown text={keepLineBreaks(q.details)} />
-          )}
+          <Markdown text={keepLineBreaks(q.details)} />
         </div>
       )}
 
       <span className="sr-only" role="status">
         {rows[at] && `${rows[at].value}, ${at + 1} of ${rows.length}`}
       </span>
-      {!plan && (
-        <QuestionInput
-          question={q}
-          value={q.type === 'text' ? d.text : query}
-          disabled={busy}
-          onChange={value => {
-            if (q.type === 'text') update(step, {text: value});
-            else {
-              setQuery(value);
-              setCursor(0);
-            }
-          }}
-        />
-      )}
+      <QuestionInput
+        question={q}
+        value={q.type === 'text' ? d.text : query}
+        disabled={busy}
+        onChange={value => {
+          if (q.type === 'text') update(step, {text: value});
+          else {
+            setQuery(value);
+            setCursor(0);
+          }
+        }}
+      />
 
       {rows.length > 0 && (
         <fieldset
@@ -333,7 +315,6 @@ function Pending({
               key={`${row.kind}:${row.value}`}
               row={row}
               round={!many}
-              threadPlan={plan}
               current={n === at}
               onHover={() => setCursor(n)}
               onPick={() => choose(row)}
@@ -343,9 +324,9 @@ function Pending({
       )}
 
       <div className="flex h-10 shrink-0 items-center gap-3 border-t border-hairline-soft bg-surface-soft pr-2 pl-4 type-caption text-muted-soft">
-        {!plan && <Hints question={q} nextLabel={nextLabel} />}
+        <Hints question={q} nextLabel={nextLabel} />
         <span className="ml-auto flex items-center gap-2.5">
-          {many && !plan && (
+          {many && (
             <span className="tabular-nums">
               {count ? `${count} picked` : 'None picked'}
             </span>
@@ -357,7 +338,7 @@ function Pending({
             onClick={skipOne}
             disabled={busy}
           >
-            {plan ? 'Cancel' : 'Skip'}
+            Skip
           </Button>
           {/* Picking one answer moves on by itself, so only pick-any and typed answers need the button, and the
               last of several questions, to send what was answered after going back. */}
@@ -452,14 +433,12 @@ function QuestionInput({
 function MenuRow({
   row,
   round,
-  threadPlan,
   current,
   onHover,
   onPick,
 }: {
   row: Row;
   round: boolean;
-  threadPlan?: boolean;
   current: boolean;
   onHover: () => void;
   onPick: () => void;
@@ -469,9 +448,7 @@ function MenuRow({
   return (
     <button
       type="button"
-      role={threadPlan ? 'checkbox' : undefined}
-      aria-checked={threadPlan ? row.selected : undefined}
-      aria-pressed={own || threadPlan ? undefined : row.selected}
+      aria-pressed={own ? undefined : row.selected}
       title={row.description}
       onFocus={onHover}
       onMouseMove={onHover}
@@ -484,53 +461,27 @@ function MenuRow({
       <span className="flex h-lh shrink-0 items-center">
         <Mark selected={row.selected} round={round} dashed={own} />
       </span>
-      {threadPlan ? (
-        <ThreadBrief row={row} />
-      ) : (
-        <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2.5">
-          <span
-            className={cn(
-              'min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere',
-              own ? 'text-muted-ink' : 'text-ink',
-            )}
-          >
-            {row.label}
-          </span>
-          <span
-            className={cn(
-              'text-muted-soft',
-              current && row.description
-                ? 'mt-0.5 w-full whitespace-pre-wrap wrap-anywhere'
-                : 'ml-auto shrink-0',
-            )}
-          >
-            {rowMeta(row, current)}
-          </span>
+      <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2.5">
+        <span
+          className={cn(
+            'min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere',
+            own ? 'text-muted-ink' : 'text-ink',
+          )}
+        >
+          {row.label}
         </span>
-      )}
-    </button>
-  );
-}
-
-function ThreadBrief({row}: {row: Row}) {
-  // The numbered label stays intact in the answer. The place line ("In a new worktree on <branch>" or
-  // "In <default branch> (no worktree)") ends at the first colon: Git branch names cannot contain one.
-  const description = row.description ?? '';
-  const separator = description.indexOf(': ');
-  const place = separator < 0 ? '' : description.slice(0, separator);
-  const prompt = separator < 0 ? description : description.slice(separator + 2);
-
-  return (
-    <span className="flex min-w-0 flex-1 flex-col gap-1 wrap-anywhere">
-      <strong className="font-semibold text-ink">
-        {row.label.replace(/^\d+\. /, '')}
-      </strong>
-      <span className="whitespace-pre-wrap text-muted-ink">{prompt}</span>
-      <span className="flex items-center gap-1 font-mono type-caption text-muted-soft">
-        <GitBranchIcon size={12} className="shrink-0" aria-hidden />
-        {place}
+        <span
+          className={cn(
+            'text-muted-soft',
+            current && row.description
+              ? 'mt-0.5 w-full whitespace-pre-wrap wrap-anywhere'
+              : 'ml-auto shrink-0',
+          )}
+        >
+          {rowMeta(row, current)}
+        </span>
       </span>
-    </span>
+    </button>
   );
 }
 
@@ -712,13 +663,7 @@ function AnsweredRow({
           {q.details && (
             <AnsweredSection label="Details">
               <div className="type-small text-muted-ink [&_:is(h1,h2,h3,h4)]:mt-3 [&_:is(h1,h2,h3,h4)]:mb-1 [&_:is(h1,h2,h3,h4)]:type-small [&_:is(h1,h2,h3,h4)]:font-semibold [&_li]:my-0.5 [&_ol]:mb-0 [&_p]:mb-2 [&_ul]:mb-0">
-                {q.threadPlan ? (
-                  <div className="whitespace-pre-wrap wrap-anywhere">
-                    {q.details}
-                  </div>
-                ) : (
-                  <Markdown text={keepLineBreaks(q.details)} />
-                )}
+                <Markdown text={keepLineBreaks(q.details)} />
               </div>
             </AnsweredSection>
           )}

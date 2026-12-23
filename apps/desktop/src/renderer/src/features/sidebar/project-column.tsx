@@ -88,6 +88,7 @@ import {
   requestManageWorktrees,
   requestNewWorktree,
 } from './new-worktree-request';
+import {PinnedThreads} from './pinned-threads';
 import {usePlaceFolds} from './place-folds';
 import {worktreeFinished} from './place-format';
 import {
@@ -103,6 +104,7 @@ import {
   isPlainProject,
   placesSignature,
   sidebarThreads,
+  splitPinned,
 } from './project-places';
 import {ProjectMenu} from './project-section';
 import {ProjectThreads} from './project-threads';
@@ -396,13 +398,19 @@ export const ProjectColumn = memo(function ProjectColumn({
   const order = useMemo(() => {
     return sections.flatMap(({group, visibleThreads, visibleWorktrees}) => {
       if (projectsOn && folds.has('group:' + group.id)) return [];
-      const sorted = [...visibleThreads].sort(byRecent);
-      if (plain) return sorted;
+      // As listed: the project's pinned threads first, then the rest by place.
+      const {pinned, rest} = splitPinned(visibleThreads);
+      const sorted = rest.sort(byRecent);
+      if (plain) return [...pinned, ...sorted];
       if (home !== 'cloud')
-        return byPlace(visibleWorktrees, sorted, activePlacement);
-      if (project.cloud?.state !== 'ready') return sorted;
+        return [
+          ...pinned,
+          ...byPlace(visibleWorktrees, sorted, activePlacement),
+        ];
+      if (project.cloud?.state !== 'ready') return [...pinned, ...sorted];
 
       return [
+        ...pinned,
         ...byPlace(visibleWorktrees, sorted, 'cloud'),
         ...cloudFallbackThreads(project, sorted, true),
       ];
@@ -470,9 +478,7 @@ export const ProjectColumn = memo(function ProjectColumn({
       : undefined;
 
   const owner = activeThread
-    ? (activeThread.orchestratorGroupId ??
-      activeThread.workspaceGroupId ??
-      'default')
+    ? (activeThread.workspaceGroupId ?? 'default')
     : plain && projectsOn && drafting
       ? (workspace.activeDraftGroupId ??
         (workspace.activeDraftParentId &&
@@ -534,7 +540,8 @@ export const ProjectColumn = memo(function ProjectColumn({
 
   const renderPlain = ({group: target, visibleThreads}: FolderSection) => {
     const selected = !projectsOn || target.id === owner;
-    const sorted = [...visibleThreads].sort(byRecent);
+    const {pinned, rest} = splitPinned(visibleThreads);
+    const sorted = rest.sort(byRecent);
 
     return effectiveGroupBy === 'status' ? (
       <PlainStatusGroupedList
@@ -553,6 +560,7 @@ export const ProjectColumn = memo(function ProjectColumn({
         project={project}
         workspace={workspace}
         own={sorted}
+        hasPinned={pinned.length > 0}
         drafting={selected && drafting}
         placement={activePlacement}
         groupId={target.id}
@@ -785,6 +793,19 @@ export const ProjectColumn = memo(function ProjectColumn({
             />
           </div>
         )}
+        {/* Without projects, pinned threads lead the whole list. */}
+        {!projectsOn && (
+          <PinnedThreads
+            project={project}
+            threads={threads}
+            activeThreadId={
+              workspace.activeProjectId === project.id
+                ? workspace.activeThreadId
+                : null
+            }
+            onOpenThread={onOpenThread}
+          />
+        )}
         {!plain && (
           <ProjectThreads
             {...places}
@@ -806,11 +827,7 @@ export const ProjectColumn = memo(function ProjectColumn({
                 project={project}
                 sections={sections}
                 folders={{folds, setFolded, reveal, newProject}}
-                orchestratorGroupId={
-                  activeThread?.archivedAt
-                    ? null
-                    : activeThread?.orchestratorGroupId
-                }
+                activeThreadId={activeThread?.id ?? null}
                 onOpenThread={onOpenThread}
                 onNewThread={startThread}
               >
@@ -831,6 +848,7 @@ function PlainThreadList({
   project,
   workspace,
   own,
+  hasPinned,
   placement,
   groupId,
   drafting,
@@ -840,6 +858,8 @@ function PlainThreadList({
   project: Project;
   workspace: Workspace;
   own: ThreadSummary[];
+  /** The project has threads pinned at its top, so it isn't empty with none listed here. */
+  hasPinned: boolean;
   placement: Placement;
   groupId: string;
   drafting: boolean;
@@ -880,7 +900,7 @@ function PlainThreadList({
           onOpen={onOpenThread}
         />
       </ul>
-      {own.length === 0 && !hasDraft && (
+      {own.length === 0 && !hasPinned && !hasDraft && (
         <p className="mb-1 flex items-center gap-1 px-2 py-1 type-caption text-muted-soft">
           <span>No threads yet ·</span>
           <button
