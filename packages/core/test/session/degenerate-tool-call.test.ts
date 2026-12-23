@@ -279,6 +279,7 @@ test('a fenced example inside a list item completes without a retry', async () =
   const model = new MockLanguageModelV4({
     doStream: async () => textStream(text),
   });
+
   const {session, events} = makeSession(model);
   const result = await session.run('go');
   assert.equal(result.status, 'completed');

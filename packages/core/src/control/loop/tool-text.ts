@@ -46,12 +46,14 @@ export class ToolTextGuard {
   // A fence may open on a list item's marker line. Its closer may then sit
   // at the item's content indent, plus the usual three spaces.
   private openFence(line: string): void {
-    const match =
-      /^( {0,3}((?:[-+*]|\d{1,9}[.)])[ \t]{1,4})?)(`{3,}|~{3,})/.exec(line);
-    if (!match) return;
+    const [, prefix = '', marker, fence] =
+      /^( {0,3}((?:[-+*]|\d{1,9}[.)])[ \t]{1,4})?)(`{3,}|~{3,})/.exec(line) ??
+      [];
 
-    this.fence = match[3]!;
-    this.fenceIndent = match[2] ? match[1]!.length + 3 : 3;
+    if (!fence) return;
+
+    this.fence = fence;
+    this.fenceIndent = marker ? prefix.length + 3 : 3;
     this.resetClose();
   }
 
