@@ -32,6 +32,9 @@ const MAX_EVENT_OUTPUT = 50_000;
 /** Most calls from one model reply that run at the same time. */
 const MAX_PARALLEL_CALLS = 8;
 
+/** Window to coalesce rapid parallel tool checkpoints before flushing to disk/DB. */
+const CHECKPOINT_COALESCE_MS = 250;
+
 const CASE_INSENSITIVE_FS =
   process.platform === 'darwin' || process.platform === 'win32';
 
@@ -100,11 +103,11 @@ export class ToolRunner {
   ): Promise<ReadonlyMap<string, ToolResultMeta>> {
     const metas = new Map<string, ToolResultMeta>();
 
-    const runOne = async (call: PendingCall) => {
+    const runOne = async (call: PendingCall, onDone: () => void) => {
       const {part, meta} = await this.runTool(call, signal, usage);
       if (meta) metas.set(call.toolCallId, meta);
       pending.push(part);
-      this.host.checkpoint(pending);
+      onDone();
     };
 
     let i = 0;
@@ -143,12 +146,47 @@ export class ToolRunner {
       }
 
       if (end === i) {
-        await runOne(calls[i]!);
+        await runOne(calls[i]!, () => this.host.checkpoint(pending));
         i++;
         continue;
       }
 
-      const settled = await Promise.allSettled(calls.slice(i, end).map(runOne));
+      // Coalesce rapid completions within a parallel batch to avoid O(K^2) checkpoint
+      // serialization and per-tool fsync/DB transactions while preserving crash recovery
+      // for long-running sibling tools.
+      let dirty = false;
+      let coalesceTimer: ReturnType<typeof setTimeout> | undefined;
+
+      const flushCheckpoint = () => {
+        if (coalesceTimer) {
+          clearTimeout(coalesceTimer);
+          coalesceTimer = undefined;
+        }
+
+        if (!dirty) return;
+        dirty = false;
+        this.host.checkpoint(pending);
+      };
+
+      const scheduleCheckpoint = () => {
+        dirty = true;
+
+        if (!coalesceTimer) {
+          coalesceTimer = setTimeout(flushCheckpoint, CHECKPOINT_COALESCE_MS);
+          coalesceTimer.unref?.();
+        }
+      };
+
+      let settled: PromiseSettledResult<void>[];
+
+      try {
+        settled = await Promise.allSettled(
+          calls.slice(i, end).map(call => runOne(call, scheduleCheckpoint)),
+        );
+      } finally {
+        flushCheckpoint();
+      }
+
       const failed = settled.find(
         (s): s is PromiseRejectedResult => s.status === 'rejected',
       );

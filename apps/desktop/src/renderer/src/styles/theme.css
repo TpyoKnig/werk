@@ -346,7 +346,10 @@
   transform-box: fill-box;
   transform-origin: center;
 }
-.bot-eyes[data-move='blink'] {
+/* Idle bots stay still at rest so N idle bots don't keep the GPU compositor awake 24/7;
+   they still blink on hover/focus, and working/waiting bots stay animated while visible. */
+:is(button, a, [role='button'], [data-bot-row]):is(:hover, :focus-visible)
+  .bot-eyes[data-move='blink'] {
   animation: bot-blink 6s var(--blink-delay, 0s) infinite;
 }
 .bot-eyes[data-move='glance'] {
@@ -410,6 +413,13 @@
   .bot-eyes {
     animation: none !important;
   }
+}
+
+/* Pause all CSS animations (including SpinnerIcon's .animate-spinner) while the Electron window is hidden/minimized. */
+html[data-window-hidden] *,
+html[data-window-hidden] *::before,
+html[data-window-hidden] *::after {
+  animation-play-state: paused !important;
 }
 
 /*

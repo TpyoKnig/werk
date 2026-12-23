@@ -345,7 +345,9 @@ function JobStatus({job}: {job: JobInfo}) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!running) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
+    const timer = setInterval(() => {
+      if (!document.hidden) setNow(Date.now());
+    }, 1000);
 
     return () => clearInterval(timer);
   }, [running]);
@@ -404,6 +406,31 @@ function JobStatus({job}: {job: JobInfo}) {
   );
 }
 
+// One shared 250ms ticker for all visible RunningIndicator rows instead of N independent 100ms intervals.
+const runningClockListeners = new Set<(now: number) => void>();
+let runningClockTimer: ReturnType<typeof setInterval> | null = null;
+
+function subscribeRunningClock(fn: (now: number) => void): () => void {
+  runningClockListeners.add(fn);
+
+  if (!runningClockTimer) {
+    runningClockTimer = setInterval(() => {
+      if (document.hidden) return;
+      const now = Date.now();
+      for (const listener of runningClockListeners) listener(now);
+    }, 250);
+  }
+
+  return () => {
+    runningClockListeners.delete(fn);
+
+    if (runningClockListeners.size === 0 && runningClockTimer) {
+      clearInterval(runningClockTimer);
+      runningClockTimer = null;
+    }
+  };
+}
+
 /** A running call's spinner and elapsed seconds since it started, at the row's right end. */
 function RunningIndicator({startedAt}: {startedAt?: number}) {
   const reduced = useReducedMotion();
@@ -412,9 +439,8 @@ function RunningIndicator({startedAt}: {startedAt?: number}) {
   const [now, setNow] = useState(fallbackStart);
   useEffect(() => {
     if (reduced) return;
-    const timer = setInterval(() => setNow(Date.now()), 100);
 
-    return () => clearInterval(timer);
+    return subscribeRunningClock(setNow);
   }, [reduced]);
 
   return (

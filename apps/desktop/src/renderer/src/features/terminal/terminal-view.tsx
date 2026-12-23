@@ -63,6 +63,9 @@ export function TerminalView({
   const frame = useRef<HTMLDivElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const term = useRef<Terminal | null>(null);
+  const activeRef = useRef(active);
+  const hiddenBuf = useRef<string[]>([]);
+  const hiddenLen = useRef(0);
   const {openFile} = useArtifacts();
   const openFileRef = useRef(openFile);
   useLayoutEffect(() => {
@@ -181,8 +184,25 @@ export function TerminalView({
 
     const offData = api.onTerminalData(e => {
       if (e.id !== id) return;
-      if (live) t.write(e.data);
-      else early.push(e);
+
+      if (!live) {
+        early.push(e);
+
+        return;
+      }
+
+      if (!activeRef.current) {
+        hiddenBuf.current.push(e.data);
+        hiddenLen.current += e.data.length;
+
+        while (hiddenLen.current > 512 * 1024 && hiddenBuf.current.length > 1) {
+          hiddenLen.current -= hiddenBuf.current.shift()!.length;
+        }
+
+        return;
+      }
+
+      t.write(e.data);
     });
 
     const offExit = api.onTerminalExit(e => {
@@ -310,6 +330,17 @@ export function TerminalView({
       term.current = null;
     };
   }, [id]);
+
+  useEffect(() => {
+    activeRef.current = active;
+
+    if (active && hiddenBuf.current.length > 0 && term.current) {
+      const data = hiddenBuf.current.join('');
+      hiddenBuf.current = [];
+      hiddenLen.current = 0;
+      term.current.write(data);
+    }
+  }, [active]);
 
   useEffect(() => {
     if (focused) term.current?.focus();

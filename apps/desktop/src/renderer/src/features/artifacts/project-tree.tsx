@@ -378,7 +378,7 @@ export function ProjectTree({
   useEffect(() => {
     if ((files && watch !== 'off') || !active || searching) return;
     const id = setInterval(() => {
-      if (editing) return;
+      if (editing || document.hidden) return;
       load(rootDir);
       for (const dir of expanded) load(dir);
     }, POLL_MS);

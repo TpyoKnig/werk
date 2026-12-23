@@ -18,6 +18,16 @@ import {AppErrorBoundary, StartupError} from './app/app-error-boundary';
 import './styles/index.css';
 
 document.body.dataset.platform = host.platform;
+
+const syncVisibility = () => {
+  document.documentElement.toggleAttribute(
+    'data-window-hidden',
+    document.hidden,
+  );
+};
+
+syncVisibility();
+document.addEventListener('visibilitychange', syncVisibility);
 // macOS hides the traffic lights in full screen, so the bar drops the space it keeps for them.
 local()?.onFullscreenChanged(on => {
   document.body.toggleAttribute('data-fullscreen', on);

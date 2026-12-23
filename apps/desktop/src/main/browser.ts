@@ -130,8 +130,22 @@ export class AppBrowser {
     this.tabs.set(id, tab);
     this.current.set(threadId, id);
     tab.push();
+    this.pruneHiddenTabs(threadId);
 
     return tab.info();
+  }
+
+  /** Caps idle hidden Chromium views across background threads so memory/CPU don't grow unbounded. */
+  private pruneHiddenTabs(keepThreadId: string): void {
+    const MAX_HIDDEN_TABS = 4;
+    const hidden = [...this.tabs.values()].filter(
+      t => t.threadId !== keepThreadId && !t.placed(),
+    );
+
+    while (hidden.length > MAX_HIDDEN_TABS) {
+      const oldest = hidden.shift();
+      if (oldest) this.close(oldest.id);
+    }
   }
 
   close(id: string): void {
@@ -811,6 +825,7 @@ class BrowserTabView {
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
+        backgroundThrottling: true,
       },
     });
 

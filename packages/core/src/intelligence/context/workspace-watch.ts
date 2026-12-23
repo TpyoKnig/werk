@@ -161,7 +161,28 @@ export function workspaceWatch(
   };
 }
 
-async function folderState(
+/** Deduplicates simultaneous git status + rev-parse scans on the same directory across concurrent threads. */
+const inFlightFolderScans = new Map<string, Promise<FolderState | undefined>>();
+
+function folderState(
+  sandbox: WorkspaceView,
+  dir: string,
+): Promise<FolderState | undefined> {
+  const existing = inFlightFolderScans.get(dir);
+  if (existing) return existing;
+
+  const scanPromise = computeFolderState(sandbox, dir).finally(() => {
+    if (inFlightFolderScans.get(dir) === scanPromise) {
+      inFlightFolderScans.delete(dir);
+    }
+  });
+
+  inFlightFolderScans.set(dir, scanPromise);
+
+  return scanPromise;
+}
+
+async function computeFolderState(
   sandbox: WorkspaceView,
   dir: string,
 ): Promise<FolderState | undefined> {
