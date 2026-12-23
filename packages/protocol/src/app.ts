@@ -178,6 +178,10 @@ export const AppProposal = z.discriminatedUnion('domain', [
       existing: z.boolean().optional(),
       /** switch: the worktree, or null for the main checkout. */
       worktreeId: z.string().nullable().optional(),
+      /** create: the workspace project (group) the new worktree goes to, 'default' for none; absent while projects are off. */
+      groupId: z.string().min(1).max(200).optional(),
+      /** create: that project's name, for the card; absent for none. */
+      groupName: z.string().max(200).optional(),
       /** Where the thread works now and where it would go, as the user knows them, e.g. "Local" or a worktree's name. */
       from: z.string().max(200),
       to: z.string().max(200),

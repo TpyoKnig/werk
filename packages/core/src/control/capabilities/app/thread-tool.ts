@@ -14,6 +14,11 @@ import {appTool} from './app-tool.ts';
 type Proposal = Extract<AppProposal, {domain: 'thread'}> & {
   /** Host-only binding retained when the approval card revises the title. */
   orchestratorGroupId?: string;
+  /**
+   * Host-only, start: the project (group) of `projectId` the agent asked for, 'default' for none. Absent, the child
+   * stays in the starting thread's project. Unlike `orchestratorGroupId` it links the child to nothing.
+   */
+  groupId?: string;
 };
 
 /** What a new thread would be, worked out by the host before the user is asked. */
@@ -32,6 +37,8 @@ export interface ThreadStarterHost {
     branch?: string;
     from?: string;
     existing?: boolean;
+    /** A project of the target workspace by name or id, or 'default'; this thread's own when absent. */
+    inProject?: string;
     /** An enabled model, by name or id; this thread's when absent. */
     model?: string;
     /** A reasoning level `model` offers; this thread's when it offers that one, else the model's setting. */
@@ -124,13 +131,14 @@ const Input = z.object({
         title: z.string().trim().min(1).max(190),
         branch: z.string().trim().min(1).max(200).optional(),
         prompt: z.string().trim().min(1).max(500),
+        in_project: z.string().trim().min(1).max(200).optional(),
       }),
     )
     .min(1)
     .max(5)
     .optional()
     .describe(
-      'plan: up to five independent tasks, each with a self-contained brief. In a Git workspace, a task with a new branch starts in a new worktree; without branch it starts in the main checkout. Keep branch and prompt together under 470 characters.',
+      'plan: up to five independent tasks, each with a self-contained brief. In a Git workspace, a task with a new branch starts in a new worktree; without branch it starts in the main checkout. Keep branch and prompt together under 470 characters. Every task starts in your own project; in_project may only name that one.',
     ),
   title: z
     .string()
@@ -153,6 +161,15 @@ const Input = z.object({
       "start, list: the workspace to run in or list from, by name; this thread's workspace when absent. The user can change it on the card.",
     ),
   project: z.string().optional().describe('Deprecated alias for workspace.'),
+  in_project: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .optional()
+    .describe(
+      "start: the project of the target workspace the new thread, or its new worktree, goes in, by name or id, or 'default' for No project. Omit to keep it in the project this thread is in (when it starts in this workspace). werk_worktree show lists projects and ids.",
+    ),
   branch: z
     .string()
     .max(200)
@@ -237,7 +254,10 @@ const Input = z.object({
 });
 
 /** What the tool takes while workspace projects are off: no plans. */
-const InputWithoutProjects = Input.omit({items: true}).extend({
+const InputWithoutProjects = Input.omit({
+  items: true,
+  in_project: true,
+}).extend({
   action: Input.shape.action.exclude(['plan']),
 }) as unknown as typeof Input;
 
@@ -247,7 +267,7 @@ const PROJECT_MESSAGES =
 const description = (
   projects: boolean,
 ) => `Starts a new thread that works on its own, alongside this one, as if the user had sent it a first message; lists, messages, or updates existing threads; and checks on the threads this one started.
-- start: proposes a new thread with title and prompt, in this thread's place, or with branch in a new worktree made for it. It runs on this thread's model, effort and context limit unless the user asked for others: then pass model, effort or context_limit (the enabled models are listed by werk_settings show). The user approves it on a card, and may pick another workspace or worktree for it there, unless they chose to start threads without asking; you get the outcome once they answer. The new thread runs in the background, shows in the sidebar like any thread, and can do everything a thread can, including asking the user. It doesn't report back here${projects ? ' except in project orchestration mode' : ''}.
+- start: proposes a new thread with title and prompt, in this thread's place, or with branch in a new worktree made for it. It runs on this thread's model, effort and context limit unless the user asked for others: then pass model, effort or context_limit (the enabled models are listed by werk_settings show). The user approves it on a card, and may pick another workspace or worktree for it there, unless they chose to start threads without asking; you get the outcome once they answer. The new thread runs in the background, shows in the sidebar like any thread, and can do everything a thread can, including asking the user. It doesn't report back here${projects ? " except in project orchestration mode. A thread started in this workspace, or the new worktree made for it, stays in the project this thread is in; pass in_project to put it in another one, or 'default' for No project (werk_worktree show lists projects and ids). One started in an existing worktree keeps that worktree's project" : ''}.
 - list: the user's recent threads, with their ids, in workspace when given. Runs right away.
 - message: proposes sending message to an existing thread, by its id in thread, as its next turn (it waits for a turn running there). ${projects ? PROJECT_MESSAGES : "The user approves it on a card. It doesn't report back here."}
 - update: proposes renaming or archiving/unarchiving this thread (or another thread named in \`thread\`). Shown to the user as a card before saving.
@@ -446,6 +466,7 @@ export function threadAppTool(
           ...(branch && {branch}),
           ...(from && {from}),
           ...(input.existing && {existing: true}),
+          ...(input.in_project && {inProject: input.in_project}),
           ...(model && {model}),
           ...(effort && {effort}),
           ...(input.context_limit !== undefined && {
@@ -480,7 +501,7 @@ export function threadAppTool(
         throw new Error("That isn't a worktree this thread can start in.");
 
       // Else only another of the places offered, which drops the new worktree.
-      const {newWorktree: _, ...rest} = proposed;
+      const {newWorktree: _, ...rest}: Proposal = proposed;
       const place = proposed.places.find(
         p =>
           p.projectId === revised.projectId &&
@@ -489,6 +510,8 @@ export function threadAppTool(
       );
 
       if (!place) throw new Error("That isn't a place this thread can run.");
+      // The project asked for is one of the proposed workspace; in another workspace it means nothing.
+      if (place.projectId !== proposed.projectId) delete rest.groupId;
 
       return {
         ...rest,
@@ -686,8 +709,14 @@ async function runPlan(
     option: {label: string; description: string};
   }[] = [];
 
-  for (const {title, branch, prompt} of items) {
-    const plan = await host.plan({title, branch, prompt});
+  for (const {title, branch, prompt, in_project} of items) {
+    const plan = await host.plan({
+      title,
+      branch,
+      prompt,
+      ...(in_project && {inProject: in_project}),
+    });
+
     if (
       plan.orchestratorGroupId !== group.groupId ||
       !matchesDelegation(plan, group.sharedFolder)

@@ -160,6 +160,7 @@ export function WorktreeProposalCard({
               !proposal.existing &&
               proposal.base &&
               `, new from ${proposal.base}`}
+            {creating && proposal.groupName && `, in ${proposal.groupName}`}
           </p>
         )}
         {proposal.reason && (

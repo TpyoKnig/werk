@@ -1627,3 +1627,140 @@ test('a deleted project cannot be restored through a stale thread update', async
   assert.ok(store.thread(parent.id)?.archivedAt);
   assert.equal(store.thread(parent.id)?.title, 'Coordinate');
 });
+
+const RELEASE = {
+  id: 'release',
+  name: 'Release',
+  description: '',
+  notes: '',
+  worktreeIds: [],
+  issueIds: [],
+  linearProjectIds: [],
+};
+
+/** The project a thread is in: its worktree's, else its own mark. */
+function projectOf(store: WorkspaceStore, threadId: string) {
+  const t = store.thread(threadId)!;
+  if (!t.worktreeId) return t.workspaceGroupId;
+
+  return store
+    .project(t.projectId)!
+    .groups?.find(g => g.worktreeIds.includes(t.worktreeId!))?.id;
+}
+
+test('a thread in a named project starts its children there, unless in_project says otherwise', async () => {
+  const {host, ctx, store, app, docs, parent} = await setup();
+  store.saveWorkspaceGroup(app.id, RELEASE);
+  store.saveWorkspaceGroup(app.id, {...RELEASE, id: 'spike', name: 'Spike'});
+  store.saveWorkspaceGroup(docs.id, {...RELEASE, id: 'guides', name: 'Guides'});
+  store.moveThreadToGroup(app.id, 'release', parent.id);
+  const input = {title: 'Child', prompt: 'Go.'};
+
+  const start = async (extra: Partial<Parameters<typeof host.plan>[0]>) => {
+    const plan = await host.plan({...input, ...extra});
+    // Never the Orchestrator's link: a normal thread's child doesn't report to it.
+    assert.equal(plan.orchestratorGroupId, undefined);
+    const text = await host.start({domain: 'thread', ...plan});
+
+    return {plan, text, id: plan.threadId};
+  };
+
+  // Inherited: a new worktree joins the project; without one the thread is marked with it.
+  const branched = await start({branch: 'feat/a'});
+  assert.equal(branched.plan.groupId, undefined);
+  assert.equal(projectOf(store, branched.id), 'release');
+  assert.match(branched.text, /in the project Release/);
+  const plain = await start({});
+  assert.equal(projectOf(store, plain.id), 'release');
+  assert.equal(store.thread(plain.id)!.orchestratorGroupId, undefined);
+
+  // Asked for: by name or id, and 'default' for No project.
+  const named = await start({branch: 'feat/b', inProject: 'spike'});
+  assert.equal(named.plan.groupId, 'spike');
+  assert.equal(projectOf(store, named.id), 'spike');
+  assert.match(named.text, /in the project Spike/);
+  assert.equal(
+    projectOf(store, (await start({inProject: 'Spike'})).id),
+    'spike',
+  );
+
+  const none = await start({branch: 'feat/c', inProject: 'default'});
+  assert.equal(projectOf(store, none.id), undefined);
+  assert.doesNotMatch(none.text, /in the project/);
+  assert.equal(
+    projectOf(store, (await start({inProject: 'default'})).id),
+    undefined,
+  );
+
+  await assert.rejects(
+    async () => host.plan({...input, inProject: 'Nope'}),
+    /No project matches "Nope"/,
+  );
+
+  // Another workspace: nothing is inherited, and in_project names one of its projects.
+  assert.equal(
+    projectOf(store, (await start({project: 'Docs'})).id),
+    undefined,
+  );
+
+  await assert.rejects(
+    async () => host.plan({...input, project: 'Docs', inProject: 'Release'}),
+    /No project matches/,
+  );
+
+  assert.equal(
+    projectOf(store, (await start({project: 'Docs', inProject: 'Guides'})).id),
+    'guides',
+  );
+
+  // A child in this thread's worktree keeps that worktree's project; from there a new worktree still inherits.
+  const inTree = threadStarterHost(ctx, branched.id);
+  await assert.rejects(
+    async () => inTree.plan({...input, inProject: 'Spike'}),
+    /which is in Release/,
+  );
+
+  const sibling = await inTree.plan({...input, branch: 'feat/d'});
+  await inTree.start({domain: 'thread', ...sibling});
+  assert.equal(projectOf(store, sibling.threadId), 'release');
+
+  // A project deleted after the plan leaves the child in No project, and says so.
+  const late = await host.plan({
+    ...input,
+    branch: 'feat/e',
+    inProject: 'Spike',
+  });
+
+  store.deleteWorkspaceGroup(app.id, 'spike');
+  const text = await host.start({domain: 'thread', ...late});
+  assert.equal(projectOf(store, late.threadId), undefined);
+  assert.match(text, /is gone, so it is in No project/);
+});
+
+test("a bot's thread in a user workspace joins no project unless asked", async () => {
+  const {host, store, app} = await setup({asBot: true});
+  store.saveWorkspaceGroup(app.id, RELEASE);
+  const input = {title: 'Task', prompt: 'Go.', project: 'App'};
+  const plan = await host.plan(input);
+  await host.start({domain: 'thread', ...plan});
+  assert.equal(projectOf(store, plan.threadId), undefined);
+  const asked = await host.plan({...input, inProject: 'Release'});
+  await host.start({domain: 'thread', ...asked});
+  assert.equal(projectOf(store, asked.threadId), 'release');
+});
+
+test("an Orchestrator's children stay in its project whatever in_project says", async () => {
+  const {host, store, app, group} = await coordinator();
+  store.saveWorkspaceGroup(app.id, {...RELEASE, id: 'spike', name: 'Spike'});
+  const input = {title: 'Check', prompt: 'Run checks.', branch: 'check/a'};
+  await assert.rejects(
+    async () => host.plan({...input, inProject: 'Spike'}),
+    /own project/,
+  );
+
+  const plan = await host.plan({...input, inProject: 'Release'});
+  assert.equal(plan.orchestratorGroupId, group.id);
+  assert.equal(plan.groupId, undefined);
+  await host.start({domain: 'thread', ...plan});
+  assert.equal(projectOf(store, plan.threadId), group.id);
+});
