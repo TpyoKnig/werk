@@ -32,7 +32,8 @@ export const BundleRepo = z.object({
   commit: z.string().nullable(),
   /**
    * Its `origin` remote, canonicalised (e.g. `github.com/acme/api`), so the importer can pick their checkout of the same
-   * repository. Absent without a remote on a server, and in bundles from before it was recorded.
+   * repository. Only on `$project`, the folder an import matches. Absent without a remote on a server, and in bundles
+   * from before it was recorded.
    */
   remote: z.string().optional(),
 });
@@ -177,6 +178,8 @@ export interface ThreadExportSummary {
   personal: {kind: string; where: string; value: string; snippet: string}[];
   missing: string[];
   running: boolean;
+  /** The remote recorded for its first folder's repository (see `BundleRepo`), shown so the user knows it goes in. */
+  remote?: string;
 }
 
 /** A bundle picked for import, before it's added: what it is and where it would run. */

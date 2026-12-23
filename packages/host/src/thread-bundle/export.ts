@@ -95,7 +95,8 @@ export async function buildThreadExport(
           folder: i === 0 ? '$project' : `$project${i + 1}`,
           branch: state?.branch ?? null,
           commit: state?.commit ?? null,
-          ...(state?.remote && {remote: state.remote}),
+          // Only their `$project`'s: an import matches that one, and it's the one the user sees before saving.
+          ...(i === 0 && state?.remote && {remote: state.remote}),
         })),
     ),
   );
@@ -242,6 +243,7 @@ export async function buildThreadExport(
       personal: scrub.personal,
       missing,
       running,
+      ...(repos[0]?.remote && {remote: repos[0].remote}),
     },
   };
 

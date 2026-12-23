@@ -105,4 +105,12 @@ test('remotes match whatever the case of owner and repository', () => {
     ),
     'a',
   );
+
+  assert.equal(
+    matchingProject(
+      [workspace('a', 'github.com/acme/api')],
+      theirs('github.com/Acme/API'),
+    ),
+    'a',
+  );
 });

@@ -3,6 +3,7 @@ import {
   BugIcon,
   CheckIcon,
   CircleAlertIcon,
+  GitBranchIcon,
   TriangleAlertIcon,
 } from 'lucide-react';
 import {useEffect, useState} from 'react';
@@ -159,6 +160,13 @@ function ExportContent({threadId}: {threadId: string}) {
                     meta={formatBytes(p.bytes)}
                   />
                 ))}
+                {summary.remote && (
+                  <Row
+                    icon={<GitBranchIcon />}
+                    title={`Repository: ${summary.remote}`}
+                    note="Only its address, so whoever opens the file can run it on their checkout."
+                  />
+                )}
                 {summary.missing.map(m => (
                   <Row
                     key={m}

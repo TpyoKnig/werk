@@ -47,10 +47,14 @@ test('only a remote on a server names the same repository on another machine', (
     'file:///srv/api',
     'C:\\repos\\api',
     'gcrypt::https://bob:tok3n@github.com/acme/api',
+    'gcrypt::git@github.com:acme/api',
     'hg::https://alice:tok3n@hg.example.com/api',
     'gcrypt::/home/alice/private.git',
     'codecommit::us-east-1://api',
     'ext::ssh -i /home/alice/key git@github.com %S acme/api',
+    'git@github.com:acme/my api',
+    'git@github.com:acme/api@v2',
+    'git@github.com:acme/api:v2',
   ]) {
     assert.equal(serverRemote(url), null, url);
   }
