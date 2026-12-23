@@ -99,8 +99,36 @@ test('a fence after a list marker keeps its example visible until its closer', (
     checkChunks(ordinary);
 
   const leak = 'to=functions.show_view {"view":"table"}';
-  for (const example of ['- ```\n  {}\n  ```\n', '10. ```\n    {}\n    ```\n'])
+  for (const example of [
+    '- ```\n  {}\n  ```\n',
+    '10. ```\n    {}\n    ```\n',
+    '- ```\n  {}\n     ```\n',
+  ])
     checkChunks(example + leak, example);
+
+  // Four spaces past the item's content is fence content, not a closer.
+  checkChunks('- ```\n  {}\n      ```\n' + leak);
+});
+
+test('a backtick run with more backticks after it on the line is not a fence', () => {
+  const leak = 'to=functions.show_view {"view":"table"}';
+  for (const inline of [
+    '```js`\n',
+    '```code``` and more prose\n',
+    '``` see `x` here\n',
+    '- ```a``` b\n',
+  ])
+    checkChunks(inline + leak, inline);
+
+  // A tilde fence may carry backticks after it.
+  checkChunks('~~~js `x`\n' + leak + '\n~~~\nDone.');
+
+  // The backtick can arrive after the opener line has already streamed.
+  const guard = new ToolTextGuard();
+  assert.equal(guard.push('```js and more'), '```js and more');
+  assert.equal(guard.push(' `x`\n'), ' `x`\n');
+  assert.equal(guard.push(leak), '');
+  assert.equal(guard.leaked, true);
 });
 
 test('chunking leaves prose, near misses and code examples untouched', () => {
@@ -260,6 +288,24 @@ test('seeding prior text restores open fence and mid-line state without re-emitt
 
   assert.equal(splitOpener.leaked, true);
   assert.equal(afterOpener, '\nto=functions.echo commentary {}\n```\n');
+
+  // A fence opened after a list marker stays open across a retry.
+  const inListFence = new ToolTextGuard('Steps:\n\n- ```json\n');
+  const listExample = '  to=functions.show_view {"view":"table"}\n  ```\n';
+  assert.equal(
+    inListFence.push(listExample) + inListFence.finish(),
+    listExample,
+  );
+  assert.equal(inListFence.leaked, false);
+
+  // A backtick after the seeded opener line means it never opened a fence.
+  const inlineOpener = new ToolTextGuard('```js and more');
+  assert.equal(
+    inlineOpener.push(' `x`\nto=functions.show_view {"view":"table"}'),
+    ' `x`\n',
+  );
+
+  assert.equal(inlineOpener.leaked, true);
 
   // An ambiguous seeded line prefix still catches a tool header completed on retry.
   const splitLeak = new ToolTextGuard('Qqqfunction ');
