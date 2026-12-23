@@ -173,17 +173,22 @@ const inFlightFolderScans = new Map<string, Promise<FolderState | undefined>>();
 function folderState(
   sandbox: WorkspaceView,
   dir: string,
+  gitConfig: HarnessGitConfig,
 ): Promise<FolderState | undefined> {
-  const existing = inFlightFolderScans.get(dir);
+  // A scan with other git config (a PR review's hardened one) isn't the same scan.
+  const key = [dir, ...gitConfig].join('\0');
+  const existing = inFlightFolderScans.get(key);
   if (existing) return existing;
 
-  const scanPromise = computeFolderState(sandbox, dir).finally(() => {
-    if (inFlightFolderScans.get(dir) === scanPromise) {
-      inFlightFolderScans.delete(dir);
-    }
-  });
+  const scanPromise = computeFolderState(sandbox, dir, gitConfig).finally(
+    () => {
+      if (inFlightFolderScans.get(key) === scanPromise) {
+        inFlightFolderScans.delete(key);
+      }
+    },
+  );
 
-  inFlightFolderScans.set(dir, scanPromise);
+  inFlightFolderScans.set(key, scanPromise);
 
   return scanPromise;
 }
