@@ -58,7 +58,8 @@ test('chunking catches a bare header, or another channel word, before a payload'
     'to=functions.show_view:json{}',
     'to=functions.show_view\tanalysis\t{}',
     'Qqqfunction to=functions.show_view {}',
-    '𐐀'.repeat(32) +
+    '   ' +
+      '𐐀'.repeat(32) +
       '    to=functions.' +
       'x'.repeat(64) +
       '    ' +
@@ -147,6 +148,32 @@ const header = fc
       'commentary',
   );
 
+const bareHeader = fc
+  .record({
+    indent: fc.integer({min: 0, max: 3}),
+    tool: fc.stringMatching(/^[a-zA-Z0-9_.-]{1,64}$/),
+    channel: fc.option(
+      fc.tuple(
+        fc.oneof(gap, fc.constant(':')),
+        fc.string({
+          unit: fc.constantFrom('a', '까', '𐐀', 'ण', '്', '_', '8'),
+          minLength: 1,
+          maxLength: 32,
+        }),
+      ),
+    ),
+    space: fc.stringMatching(/^[ \t]{0,4}$/),
+  })
+  .map(
+    ({indent, tool, channel, space}) =>
+      ' '.repeat(indent) +
+      'to=functions.' +
+      tool +
+      (channel?.join('') ?? '') +
+      space +
+      '{',
+  );
+
 // Cut anywhere, including inside a surrogate pair. Let fast-check shrink both
 // the reply and the set of cuts if a chunking changes what gets through.
 function chunked(replies: fc.Arbitrary<{text: string; expected: string}>) {
@@ -164,7 +191,7 @@ function chunked(replies: fc.Arbitrary<{text: string; expected: string}>) {
 
 test('arbitrary partitions discard the entire leaked line and everything after it', () => {
   const replies = fc
-    .tuple(prose, header, fc.string({unit: 'binary'}))
+    .tuple(prose, fc.oneof(header, bareHeader), fc.string({unit: 'binary'}))
     .map(([intro, call, payload]) => {
       const expected = intro ? 'Intro: ' + intro + '\n\n' : '';
 

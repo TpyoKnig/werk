@@ -1,7 +1,9 @@
-// Both observed failures start a line with an optional stray word, then
-// the recipient and channel. Do not match a tool name or a script alone.
+// Observed failures start a line with an optional stray word, then the
+// recipient, then either the commentary channel or, with or without another
+// channel word, a payload's `{` on the same line. Do not match a tool name or
+// a script alone.
 const TOOL_HEADER =
-  /^ {0,3}(?:[\p{L}\p{M}\p{N}_]{1,32}[ \t]{1,4})?to=functions\.[\w.-]{1,64}(?::|[ \t]{1,4})commentary\s/u;
+  /^ {0,3}(?:[\p{L}\p{M}\p{N}_]{1,32}[ \t]{1,4})?to=functions\.[\w.-]{1,64}(?:(?::|[ \t]{1,4})commentary\s|(?:(?::|[ \t]{1,4})[\p{L}\p{M}\p{N}_]{1,32})?[ \t]{0,4}\{)/u;
 
 function fenceOpener(line: string): string | undefined {
   return /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
@@ -10,7 +12,7 @@ function fenceOpener(line: string): string | undefined {
 // A first word could be the stray token. Once the second word isn't
 // starting a recipient, ordinary prose can stream without delay.
 function ambiguous(line: string): boolean {
-  if (line.length > 162) return false; // Longest header, including a 32-code-point stray word.
+  if (line.length > 220) return false; // Longest header but one char, with 32-code-point stray and channel words.
 
   return (
     line.includes('to=') ||
