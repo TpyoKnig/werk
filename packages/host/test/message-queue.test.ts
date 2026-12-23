@@ -821,3 +821,40 @@ test('held reports move to the conversation that replaces their thread', () => {
   assert.match(state.started[0]!.text, /A is done\./);
   queue.dispose();
 });
+
+test('reports the user paused by hand stay paused when they move to a new conversation', () => {
+  const {state, queue, report} = reportSetup();
+  report('a', 'A is done.');
+  queue.setBotQueuePaused(T, true);
+  state.open = false;
+  queue.moveReports(T, 'fresh');
+  assert.equal(state.started.length, 0);
+  assert.deepEqual(queue.botQueueState('fresh'), {
+    paused: true,
+    reason: 'manual',
+  });
+
+  queue.setBotQueuePaused('fresh', false);
+  assert.match(state.started[0]!.text, /A is done\./);
+  queue.dispose();
+});
+
+test('clearing a queue that held messages says so, and an empty one stays silent', () => {
+  const changed: [string, number][] = [];
+  const queue = new MessageQueue({
+    running: () => true,
+    held: () => false,
+    start: () => {},
+    steer: () => false,
+    unsteer: () => false,
+    cancel: () => {},
+    onChanged: (id, queued) => changed.push([id, queued.length]),
+  });
+
+  queue.clear(T);
+  assert.deepEqual(changed, []);
+  queue.add(T, {text: 'one', attachments: []});
+  queue.clear(T);
+  assert.deepEqual(changed.at(-1), [T, 0]);
+  queue.dispose();
+});

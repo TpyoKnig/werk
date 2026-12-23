@@ -135,18 +135,34 @@ const sentByOrchestrator =
 
 type RoundContext = Pick<
   AppContext,
-  'store' | 'threads' | 'queue' | 'isStartingTurn'
+  'store' | 'threads' | 'queue' | 'isStartingTurn' | 'cloudHidden'
 >;
 
-/** The Orchestrator's live children that are in a turn it asked for, each with whether that turn waits on the user. */
+/** The Orchestrator's children that still report to it: live, and not moved out of its project. */
+function reportingChildren(ctx: RoundContext, orchestrator: ThreadMeta) {
+  const group = ctx.store
+    .project(orchestrator.projectId)
+    ?.groups?.find(g => g.id === orchestrator.orchestratorGroupId);
+
+  if (!group) return [];
+  const scope = {
+    projectId: orchestrator.projectId,
+    groupId: group.id,
+    worktreeIds: new Set(group.worktreeIds),
+  };
+
+  return ctx.store.threads.filter(
+    t => t.startedBy === orchestrator.id && isProjectMember(ctx, t, scope),
+  );
+}
+
+/** The Orchestrator's children that are in a turn it asked for, each with whether that turn waits on the user. */
 function childrenAtWork(ctx: RoundContext, orchestrator: ThreadMeta) {
   const asked = sentByOrchestrator(ctx, orchestrator);
 
-  return ctx.store.threads
+  return reportingChildren(ctx, orchestrator)
     .filter(
       t =>
-        t.startedBy === orchestrator.id &&
-        !t.archivedAt &&
         ctx.threads.running(t.id) &&
         // The user's own turn there is theirs: it reports nothing, so nothing waits for it.
         asked(workStart(ctx.threads.cachedEvents(t.id))?.intent),
@@ -160,8 +176,9 @@ function childrenAtWork(ctx: RoundContext, orchestrator: ThreadMeta) {
 /**
  * Whether a round of child reports to this Orchestrator is still open: one of its children is working on a turn it
  * asked for, is about to start a turn, or has a message from it queued that will go out by itself. Reports are held
- * until it closes, so they arrive as one turn. A child waiting on the user (an approval or a question in its own chat)
- * or with its queue paused by hand does not keep it open: nothing happens there until the user acts.
+ * until it closes, so they arrive as one turn. A child waiting on the user (an approval or a question in its own chat),
+ * out of context, or with its queue paused by hand does not keep it open, whatever is queued for it: nothing happens
+ * there until the user acts.
  */
 export function reportRoundOpen(ctx: RoundContext, id: string): boolean {
   const orchestrator = ctx.store.thread(id);
@@ -169,13 +186,14 @@ export function reportRoundOpen(ctx: RoundContext, id: string): boolean {
   if (childrenAtWork(ctx, orchestrator).some(c => !c.waiting)) return true;
   const asked = sentByOrchestrator(ctx, orchestrator);
 
-  return ctx.store.threads.some(
+  return reportingChildren(ctx, orchestrator).some(
     t =>
-      t.startedBy === id &&
-      !t.archivedAt &&
-      (ctx.isStartingTurn(t.id) ||
-        (ctx.queue.botQueueState(t.id).reason !== 'manual' &&
-          ctx.queue.list(t.id).some(m => asked(m.intent)))),
+      ctx.isStartingTurn(t.id) ||
+      (ctx.queue.botQueueState(t.id).reason !== 'manual' &&
+        ctx.threads.status(t.id) !== 'waiting' &&
+        // The queue keeps automated messages from a thread whose context is full.
+        ctx.threads.lastTurnStatus(t.id) !== 'context-full' &&
+        ctx.queue.list(t.id).some(m => asked(m.intent))),
   );
 }
 

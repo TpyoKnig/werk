@@ -369,6 +369,8 @@ export function projectHandlers(ctx: AppContext): ProjectHandlers {
       requireProjects(ctx);
       if (deleting.has(id)) throw new Error('A project is being deleted.');
       store.moveThreadToGroup(id, groupId, threadId);
+      // A child that left its project no longer holds its Orchestrator's reports.
+      ctx.recheckReports();
       ctx.broadcastWorkspace();
     },
 
@@ -376,6 +378,7 @@ export function projectHandlers(ctx: AppContext): ProjectHandlers {
       requireProjects(ctx);
       if (deleting.has(id)) throw new Error('A project is being deleted.');
       store.moveWorktreesToGroup(id, groupId, worktreeIds);
+      ctx.recheckReports();
       ctx.broadcastWorkspace();
     },
     openProjectOrchestrator: openOrchestrator,

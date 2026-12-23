@@ -1078,8 +1078,7 @@ export class AppContext {
           // A thread going quiet may be the last one a git change waits for.
           this.gitQueue.check();
           // Or the last child a round of reports waits for, when it now waits on the user.
-          for (const q of this.queue.allBotQueues())
-            this.queue.recheckReports(q.threadId);
+          this.recheckReports();
           this.broadcastWorkspace();
         });
       },
@@ -1313,6 +1312,12 @@ export class AppContext {
       return this.cloud.repos(meta.projectId, threadId).catch(() => []);
 
     return localThreadRepos(this.store, threadId);
+  }
+
+  /** Looks again at every round of held reports: a child's status or its place in a project changed. */
+  recheckReports(): void {
+    for (const q of this.queue.allBotQueues())
+      this.queue.recheckReports(q.threadId);
   }
 
   /** A child's turn or queue changed: reports its Orchestrator holds for the round may now go. */

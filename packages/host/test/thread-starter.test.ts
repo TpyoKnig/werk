@@ -1587,6 +1587,8 @@ async function round() {
   const sent: {threadId: string; text: string}[] = [];
   const running = new Set<string>();
   const waiting = new Set<string>();
+  /** How a child's last turn ended, where the test says. */
+  const lastStatus = new Map<string, string>();
 
   /** The child is in a turn the Orchestrator asked for, or with `asked` false one the user started there. */
   const work = (id: string, asked = true) => {
@@ -1628,6 +1630,7 @@ async function round() {
     threads: {
       ...ctx.threads,
       running: (id: string) => running.has(id),
+      lastTurnStatus: (id: string) => lastStatus.get(id),
       status: (id: string) =>
         waiting.has(id) ? 'waiting' : running.has(id) ? 'running' : 'idle',
     },
@@ -1657,6 +1660,7 @@ async function round() {
     sent,
     running,
     waiting,
+    lastStatus,
     work,
     start,
     finish,
@@ -1789,6 +1793,74 @@ test('a child waiting on the user, a private turn or a hand-paused queue does no
   assert.equal(reportRoundOpen(ctx, parent.id), false);
   assert.equal(toParent().length, 3);
   assert.match(toParent()[2]!.text, /Docs again\./);
+  queue.dispose();
+});
+
+test('a queued message for a child that cannot take it, or that is archived or moved out, does not hold the round', async () => {
+  const {
+    host,
+    ctx,
+    store,
+    app,
+    parent,
+    queue,
+    waiting,
+    lastStatus,
+    work,
+    start,
+    finish,
+    toParent,
+  } = await round();
+
+  const [a, b] = [await start('Parser'), await start('Tests')];
+
+  /** Tests reports while a message from the Orchestrator waits in Parser's queue, and the report is held for it. */
+  const held = async (n: number) => {
+    await host.message!(a, 'Also handle tabs.');
+    work(b);
+    await finish(b, `Tests done ${n}.`);
+    assert.equal(reportRoundOpen(ctx, parent.id), true);
+    assert.equal(toParent().length, n - 1);
+  };
+
+  // Parser's turn asks the user something: the message queued behind it no longer holds Tests' report.
+  await finish(b, 'Tests done 0.');
+  assert.equal(toParent().length, 0);
+  await held(1);
+  waiting.add(a);
+  assert.equal(reportRoundOpen(ctx, parent.id), false);
+  queue.recheckReports(parent.id);
+  assert.equal(toParent().length, 1);
+  assert.match(
+    toParent()[0]!.text,
+    /Tests done 1\.[\s\S]*Still out: the thread "Parser"/,
+  );
+
+  // Parser ran out of context, so the queue keeps the message from it.
+  await finish(a, 'Parser done.');
+  queue.clear(a);
+  queue.setComposing(a, true);
+  const before = toParent().length;
+  await held(before + 1);
+  lastStatus.set(a, 'context-full');
+  assert.equal(reportRoundOpen(ctx, parent.id), false);
+  queue.recheckReports(parent.id);
+  assert.equal(toParent().length, before + 1);
+  lastStatus.clear();
+
+  // Parser is archived with the message still queued: clearing its queue lets the report go.
+  await held(before + 2);
+  queue.clear(a);
+  store.updateThread(a, {archivedAt: Date.now()});
+  assert.equal(toParent().length, before + 2);
+
+  // Moved out of the project while at work, Tests holds nothing either.
+  const c = await start('Docs');
+  work(b);
+  await finish(c, 'Docs done.');
+  assert.equal(toParent().length, before + 2);
+  store.moveThreadToGroup(app.id, 'default', b);
+  assert.equal(reportRoundOpen(ctx, parent.id), false);
   queue.dispose();
 });
 

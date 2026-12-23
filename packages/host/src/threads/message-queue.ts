@@ -385,7 +385,10 @@ export class MessageQueue {
 
     if (!q || reports.length === 0) return;
     q.messages = q.messages.filter(m => !reports.includes(m));
-    this.queue(to).messages.push(...reports);
+    const target = this.queue(to);
+    target.messages.push(...reports);
+    // Paused by the user, they stay paused: moving is not a reason to send.
+    if (q.botManualPaused === true) target.botManualPaused = true;
     this.changed(from);
     this.recheckReports(to);
   }
@@ -510,6 +513,8 @@ export class MessageQueue {
     const q = this.threads.get(threadId);
     if (q) this.clearStallTimer(q);
     this.threads.delete(threadId);
+    // What waited on a message queued here (a round of reports, the card that sent it) hears that it is gone.
+    if (q?.messages.length) this.changed(threadId);
   }
 
   dispose(): void {
