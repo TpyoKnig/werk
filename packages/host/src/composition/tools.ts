@@ -9,7 +9,10 @@ import {
   subagentLimits,
   threadAppTool,
   type SubagentModelRequest,
+  type Tool,
+  type ToolNamespace,
   type ToolProvider,
+  type Tools,
 } from '@n8n-werk/core';
 import {mcpAppTool} from '@n8n-werk/mcp';
 import {APP_TOOLS} from '@n8n-werk/protocol';
@@ -29,7 +32,6 @@ import {isPgStorage} from '../data/pg/pg-storage';
 import {projectOrchestratorContext} from '../issues/orchestrator-context';
 import {orchestratorFileTools} from '../issues/orchestrator-files';
 import {orchestratorHistoryTools} from '../issues/orchestrator-history';
-import {orchestratorMcpTools} from '../issues/orchestrator-mcp';
 import {projectBriefTools} from '../issues/project-brief';
 import {projectsEnabled, requireProjects} from '../issues/projects-flag';
 import {
@@ -77,61 +79,160 @@ const UNATTENDED: ToolProvider = {
   ],
 };
 
-/** Keep the regular thread tool's approval flow, but don't expose arbitrary starts, messages, edits or schedules. */
-async function orchestratorTools(
-  ctx: AppContext,
-  projectId: string,
-  threadId: string,
-): Promise<ToolProvider> {
-  const host = threadStarterHost(ctx, threadId);
-  const coordination = threadAppTool(host);
-  const {parse} = coordination.spec;
-  coordination.spec = {
-    ...coordination.spec,
-    description:
-      'Plan up to five child threads (plan with items), start one (start with title and prompt; include a fresh branch only in Git workspaces), check status (check with a project thread id, or omit for direct children), or message an existing project thread by id. Only direct children can report back automatically.',
-    parse(raw) {
-      const result = parse(raw);
-      if (!result.ok) return result;
-      const {action, thread} = result.input as {
-        action: string;
-        thread?: string;
-      };
+/**
+ * What a project Orchestrator does NOT get of a normal thread's tools. It is built by the same code as any thread
+ * (`sessionTools`), so a tool added there reaches it unless it is named here. Besides these, it has no core file,
+ * command or read_history tools (`omitBuiltins` here; `tools` and `loadThreadHistory` in thread-registry.ts), and
+ * werk_threads and werk_mcp are narrowed to the actions below.
+ */
+export const ORCHESTRATOR_DENIED = {
+  /** Files and shell (its sandbox refuses both), memory across projects, and writing learned skills. */
+  tools: ['run_script', APP_TOOLS.memory, 'query_memory', 'skill'],
+  /** Org memory and other threads' history; and no MCP server may stand in for a namespace of the host's. */
+  namespaces: ['mem'],
+  /**
+   * Setup of the app, the workspace and the thread's checkout; and the board, which takes any workspace or thread id
+   * and so could start, move and remove threads outside the project.
+   */
+  werk: [
+    APP_TOOLS.settings,
+    APP_TOOLS.project,
+    APP_TOOLS.worktree,
+    APP_TOOLS.bot,
+    APP_TOOLS.board,
+    'werk_mods',
+  ],
+  /** A code guide reads the checkout, which it doesn't have, so the tool could only fail. */
+  display: ['show_code_guide'],
+  /** Of werk_threads and werk_mcp, every action but these is refused. */
+  threadActions: ['plan', 'start', 'check', 'message'],
+  ownScheduleActions: ['schedule', 'schedules', 'unschedule'],
+  mcpActions: ['status', 'sign_in', 'events', 'follow', 'follows', 'unfollow'],
+} as const;
 
-      if (!host.orchestration?.())
-        return {
-          ok: false,
-          error: 'This project orchestrator is no longer active.',
-        };
-      if (action === 'plan' || action === 'start' || action === 'check')
-        return result;
-      // The host validates live membership at both proposal and delivery.
-      if (action === 'message' && thread) return result;
+/** The host's own catalog namespaces, which no MCP server of the same name may replace for an Orchestrator. */
+const HOST_NAMESPACES = /^(werk|mem)$/i;
 
-      return {
-        ok: false,
-        error:
-          'Only plan, start, check and message within the project are available.',
-      };
+/** A tool that refuses a call its `allow` gives a reason against, before approval or anything else. */
+function refusing(
+  tool: Tool,
+  description: string,
+  allow: (input: {action: string; thread?: string}) => string | undefined,
+): Tool {
+  const {parse} = tool.spec;
+
+  return {
+    ...tool,
+    spec: {
+      ...tool.spec,
+      description,
+      parse(raw) {
+        const result = parse(raw);
+        if (!result.ok) return result;
+        const error = allow(result.input as {action: string; thread?: string});
+
+        return error ? {ok: false, error} : result;
+      },
     },
   };
+}
 
+/** Keep the regular thread tool's approval flow, but don't expose arbitrary starts, messages, edits or schedules. */
+function orchestratorThreadTool(ctx: AppContext, threadId: string): Tool {
+  const host = threadStarterHost(ctx, threadId);
+  const allowed: readonly string[] = ORCHESTRATOR_DENIED.threadActions;
+  const own: readonly string[] = ORCHESTRATOR_DENIED.ownScheduleActions;
+
+  return refusing(
+    threadAppTool(host),
+    'Plan up to five child threads (plan with items), start one (start with title and prompt; include a fresh branch only in Git workspaces), check status (check with a project thread id, or omit for direct children), or message an existing project thread by id. Only direct children can report back automatically. To come back to something later, put a reminder on this conversation: schedule with prompt and schedule, schedules to list them, unschedule with schedule_id; leave thread out.',
+    ({action, thread}) => {
+      if (!host.orchestration?.())
+        return 'This project orchestrator is no longer active.';
+      if (allowed.includes(action) && (action !== 'message' || thread)) return;
+      // A reminder for itself only: another thread's schedules are that thread's.
+      if (
+        own.includes(action) &&
+        (!thread?.trim() || thread.trim() === threadId)
+      )
+        return;
+
+      return 'Only plan, start, check and message within the project are available, and schedules on this conversation itself (leave thread out).';
+    },
+  );
+}
+
+/** Checking a server, signing in again and following its events, but no change to the app's MCP setup. */
+function orchestratorMcpTool(tool: Tool): Tool {
+  const allowed: readonly string[] = ORCHESTRATOR_DENIED.mcpActions;
+
+  return refusing(
+    tool,
+    `${tool.spec.description}\nProject orchestrator: only ${allowed.join(', ')} are available here. Adding, changing or removing servers is done in a regular thread or in Settings.`,
+    ({action}) =>
+      allowed.includes(action)
+        ? undefined
+        : `Only ${allowed.join(', ')} are available to a project orchestrator. Server setup is changed in a regular thread or in Settings.`,
+  );
+}
+
+/** Applies `ORCHESTRATOR_DENIED` to the tools a normal thread would get. */
+function withoutDenied(
+  provider: ToolProvider,
+  ctx: AppContext,
+  threadId: string,
+): ToolProvider {
+  const names: readonly string[] = ORCHESTRATOR_DENIED.tools;
+  const namespaces: readonly string[] = ORCHESTRATOR_DENIED.namespaces;
+  const setup: readonly string[] = ORCHESTRATOR_DENIED.werk;
+  const display: readonly string[] = ORCHESTRATOR_DENIED.display;
+
+  const without = (tools: Tools, denied: readonly string[]): Tools =>
+    Object.fromEntries(
+      Object.entries(tools).filter(([name]) => !denied.includes(name)),
+    );
+
+  return {
+    ...provider,
+    omitBuiltins: true,
+    tools: without(provider.tools, names),
+    deferred: (provider.deferred ?? []).flatMap(ns => {
+      if (namespaces.includes(ns.name)) return [];
+      if (ns.name === DISPLAY_NAMESPACE)
+        return [{...ns, tools: without(ns.tools, display)}];
+      if (ns.name !== 'werk') return [ns];
+      const tools = without(ns.tools, setup);
+
+      tools[APP_TOOLS.thread] = orchestratorThreadTool(ctx, threadId);
+      const mcp = tools[APP_TOOLS.mcp];
+      if (mcp) tools[APP_TOOLS.mcp] = orchestratorMcpTool(mcp);
+
+      return [{...ns, tools}];
+    }),
+  };
+}
+
+/** The connected services without any that took the name of one of the host's own namespaces. */
+function withoutHostNamespaces(mcp: ToolProvider): ToolProvider {
+  const others = (list: readonly ToolNamespace[]) =>
+    list.filter(ns => !HOST_NAMESPACES.test(ns.name));
+
+  const {liveDeferred} = mcp;
+
+  return {
+    ...mcp,
+    ...(mcp.deferred && {deferred: others(mcp.deferred)}),
+    ...(liveDeferred && {liveDeferred: () => others(liveDeferred())}),
+  };
+}
+
+/** What only an Orchestrator has: readers that stay inside its project, and the project's status in its context. */
+function orchestratorProject(ctx: AppContext, threadId: string): ToolProvider {
   return mergeProviders(
-    askUserTools(),
     orchestratorHistoryTools(ctx, threadId),
     orchestratorFileTools(ctx, threadId),
-    projectBriefTools(ctx, projectId, threadId),
-    await orchestratorMcpTools(ctx, threadId),
     {
       tools: {},
-      omitBuiltins: true,
-      deferred: [
-        {
-          name: 'werk',
-          summary: 'Coordinate project threads',
-          tools: {[APP_TOOLS.thread]: coordination},
-        },
-      ],
       sections: [
         {
           slot: 'app',
@@ -152,11 +253,10 @@ export function sessionTools(ctx: AppContext): ExtraTools {
   const {store, settings, env} = ctx;
 
   return async (projectId, threadId, sessionSandbox, opts) => {
-    if (store.thread(threadId)?.orchestratorGroupId) {
-      requireProjects(ctx);
-
-      return orchestratorTools(ctx, projectId, threadId);
-    }
+    // A project's Orchestrator gets what any thread gets, less ORCHESTRATOR_DENIED: each `!orchestrator` below leaves
+    // out one entry of that list, and nothing but orchestratorProject is offered to it by name.
+    const orchestrator = Boolean(store.thread(threadId)?.orchestratorGroupId);
+    if (orchestrator) requireProjects(ctx);
 
     // An agent review reads, runs and reports findings; it has nobody to ask and nothing to show, and keeps no memory.
     const reviewer = !!store.thread(threadId)?.reviewOf;
@@ -179,8 +279,11 @@ export function sessionTools(ctx: AppContext): ExtraTools {
       (headless &&
         (store.thread(threadId)?.policy ?? settings.policy) === 'read-only');
 
+    // An Orchestrator writes no code, so it has no skills of its own to learn.
     const learned =
-      reviewer || headless ? undefined : ctx.learnedFor(projectId);
+      reviewer || headless || orchestrator
+        ? undefined
+        : ctx.learnedFor(projectId);
 
     // Use the same home as the Linux sandbox's global skill discovery.
     const home = process.platform === 'linux' ? env.homeDir : undefined;
@@ -226,9 +329,11 @@ export function sessionTools(ctx: AppContext): ExtraTools {
         ? ctx.follows?.forThread(threadId)
         : undefined;
 
-    const scriptMode = settings.featureFlag('scriptMode');
+    // run_script is built around fs and sh, which an Orchestrator's sandbox refuses: it calls services through the
+    // tool catalog instead.
+    const scriptMode = settings.featureFlag('scriptMode') && !orchestrator;
 
-    const [mcp, memory] = await Promise.all([
+    const [services, memory] = await Promise.all([
       // A bot's conversation gets only the apps it was given.
       ctx.mcp.forSession(
         store.thread(threadId)?.mcpServers,
@@ -236,7 +341,8 @@ export function sessionTools(ctx: AppContext): ExtraTools {
         follows?.beforeCall ?? ctx.botEvents?.beforeCall(threadId),
         mcpProject,
       ),
-      memoryOn(store, projectId) && !reviewer
+      // Memory and past threads cross projects; an Orchestrator has project-scoped readers (orchestratorProject).
+      memoryOn(store, projectId) && !reviewer && !orchestrator
         ? memoryTools({
             store: ctx.memory,
             threadId,
@@ -277,6 +383,8 @@ export function sessionTools(ctx: AppContext): ExtraTools {
         : undefined,
     ]);
 
+    const mcp = orchestrator ? withoutHostNamespaces(services) : services;
+
     // Subagents run on the model and effort picked for them, else the thread's, and save their progress with the
     // thread so they can be resumed.
     const runtime = ctx.runtime(projectId, threadId);
@@ -307,9 +415,11 @@ export function sessionTools(ctx: AppContext): ExtraTools {
         custom_model: customModel || Boolean(custom),
       });
 
-    const attribution = !reviewer
-      ? ctx.commitAttributionFor(threadId)
-      : undefined;
+    // An Orchestrator makes no commits.
+    const attribution =
+      !reviewer && !orchestrator
+        ? ctx.commitAttributionFor(threadId)
+        : undefined;
 
     const attributionNotes = attribution ? [attribution.noteSource()] : [];
 
@@ -424,30 +534,41 @@ export function sessionTools(ctx: AppContext): ExtraTools {
           )
         : undefined;
 
+    // An Orchestrator coordinates through werk_threads wherever it runs.
     const appProvider =
-      headless || env.appTools === false || !ctx.mcpService
+      headless || (!orchestrator && (env.appTools === false || !ctx.mcpService))
         ? {tools: {}}
         : appTools({
-            mcp: mcpAppTool({
-              service: ctx.mcpService,
-              project: mcpProject,
-              onChanged,
-              follows,
+            ...(ctx.mcpService && {
+              mcp: mcpAppTool({
+                service: ctx.mcpService,
+                project: mcpProject,
+                onChanged,
+                follows,
+              }),
             }),
-            settings: {host: ctx.settingsHost, threadId},
-            worktree: threadWorktreeHost(ctx, threadId),
+            // An Orchestrator has no setup of its own to change, and no checkout to move.
+            ...(!orchestrator && {
+              settings: {host: ctx.settingsHost, threadId},
+              worktree: threadWorktreeHost(ctx, threadId),
+            }),
             // Offering a project change waits on a card, which nobody answers while a bot works through a routine; and a
-            // bot's conversation stays in its own place.
-            ...(!ctx.bots.ofThread(threadId) && {
-              project: threadProjectHost(ctx, threadId),
-            }),
+            // bot's conversation stays in its own place, as an Orchestrator stays in its project.
+            ...(!isBot &&
+              !orchestrator && {
+                project: threadProjectHost(ctx, threadId),
+              }),
             threads: threadStarterHost(ctx, threadId),
-            ...(settings.featureFlag('mods') && {
-              mods: modAppTool(ctx.mods, {bot: isBot}),
-            }),
+            ...(settings.featureFlag('mods') &&
+              !orchestrator && {
+                mods: modAppTool(ctx.mods, {bot: isBot}),
+              }),
             ...(!isBot && {
-              bots: botSettings.tools.werk_bots,
-              ...(boardTool && {board: boardTool.tools.werk_board}),
+              // Nor the board, which reaches threads in any workspace.
+              ...(!orchestrator && {
+                bots: botSettings.tools.werk_bots,
+                ...(boardTool && {board: boardTool.tools.werk_board}),
+              }),
             }),
             // A bot hands long work to a thread, which reports back to it; it starts without a card, since a routine may
             // run while nobody watches, and the thread asks the user itself before anything risky.
@@ -473,8 +594,12 @@ export function sessionTools(ctx: AppContext): ExtraTools {
         contextWindow,
         chooseModel,
         sandbox,
-        // A change rebuilds the session, so it applies from the thread's next message.
-        fullAgents: !readOnlyHeadless && settings.subagentAccess === 'thread',
+        // A change rebuilds the session, so it applies from the thread's next message. An Orchestrator's subagents
+        // read connected services; like it, they have no checkout to work in.
+        fullAgents:
+          !readOnlyHeadless &&
+          !orchestrator &&
+          settings.subagentAccess === 'thread',
         limits: settings,
         store: store.agentStore(threadId),
         parentId: threadId,
@@ -512,7 +637,7 @@ export function sessionTools(ctx: AppContext): ExtraTools {
       );
     }
 
-    return mergeProviders(
+    const tools = mergeProviders(
       harness,
       ...(attribution
         ? [{tools: {}, notes: attributionNotes} as ToolProvider]
@@ -577,20 +702,23 @@ export function sessionTools(ctx: AppContext): ExtraTools {
           ctx.telemetry.track('scratchpad_used', {action, source: 'agent'}),
       }),
       displayTools({
-        guide: codeGuideTools({
-          threadId,
-          threadDir: store.attachmentsDir(threadId),
-          designDir: project.dirs[0],
-          projectKey: project.id,
-          choices: ctx.themeChoices,
-          blobs: ctx.storage.blobs,
-          deferred: true,
-          onShown: () =>
-            ctx.telemetry.track('artifact_shown', {
-              kind: 'code_guide',
-              source: 'agent',
+        // A code guide reads the checkout, which an Orchestrator doesn't have.
+        guide: orchestrator
+          ? {tools: {}}
+          : codeGuideTools({
+              threadId,
+              threadDir: store.attachmentsDir(threadId),
+              designDir: project.dirs[0],
+              projectKey: project.id,
+              choices: ctx.themeChoices,
+              blobs: ctx.storage.blobs,
+              deferred: true,
+              onShown: () =>
+                ctx.telemetry.track('artifact_shown', {
+                  kind: 'code_guide',
+                  source: 'agent',
+                }),
             }),
-        }),
         view: viewTools({
           deferred: !ctx.bots.ofThread(threadId),
           onShown: () =>
@@ -638,7 +766,10 @@ export function sessionTools(ctx: AppContext): ExtraTools {
             ]
           : []),
       appProvider,
-      ...(!isBot && !reviewer && env.appTools !== false && projectsEnabled(ctx)
+      ...(!isBot &&
+      !reviewer &&
+      (orchestrator || env.appTools !== false) &&
+      projectsEnabled(ctx)
         ? [projectBriefTools(ctx, projectId, threadId)]
         : []),
       ...(memory ? [memory] : []),
@@ -673,6 +804,13 @@ export function sessionTools(ctx: AppContext): ExtraTools {
             ]
         : []),
     );
+
+    return orchestrator
+      ? mergeProviders(
+          withoutDenied(tools, ctx, threadId),
+          orchestratorProject(ctx, threadId),
+        )
+      : tools;
   };
 }
 
@@ -701,14 +839,21 @@ export function displayTools({
     ...page.tools,
   };
 
+  // Only what is offered: a thread without a checkout has no code guides.
+  const kinds = [
+    ...(directView ? [] : ['native info cards (show_view)']),
+    'interactive HTML pages and prototypes (show_page)',
+    ...(Object.keys(guide.tools).length
+      ? ['guided code walkthroughs (show_code_guide)']
+      : []),
+  ];
+
   return {
     tools: directView ? {...view.tools} : {},
     deferred: [
       {
         name: DISPLAY_NAMESPACE,
-        summary: directView
-          ? 'Rich display artifacts shown in the chat: interactive HTML pages and prototypes (show_page) and guided code walkthroughs (show_code_guide)'
-          : 'Rich display artifacts shown in the chat: native info cards (show_view), interactive HTML pages and prototypes (show_page), and guided code walkthroughs (show_code_guide)',
+        summary: `Rich display artifacts shown in the chat: ${kinds.length > 2 ? `${kinds.slice(0, -1).join(', ')}, and ${kinds.at(-1)}` : kinds.join(' and ')}`,
         tools: deferredTools,
       },
     ],
