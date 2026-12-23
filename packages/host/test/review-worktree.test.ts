@@ -617,10 +617,22 @@ test('existingSources skips paths that are not tidy, so one of them costs the re
 test('existingSources gives up when git takes too long', async () => {
   const {clone, prSha} = repoWithPr(6);
   await fetchPrHead(clone, 6, null, localRepos);
-  await assert.rejects(
-    existingSources(clone, prSha, ['a.txt'], 1),
-    /took too long/,
-  );
+  // A git that never answers: a real one can finish before even a 1ms timer fires on a fast machine.
+  const bin = mkdtempSync(path.join(tmpdir(), 'slow-git-'));
+  writeFileSync(path.join(bin, 'git'), '#!/bin/sh\nexec sleep 30\n');
+  chmodSync(path.join(bin, 'git'), 0o755);
+  const realPath = process.env.PATH;
+  process.env.PATH = `${bin}${path.delimiter}${realPath ?? ''}`;
+
+  try {
+    await assert.rejects(
+      existingSources(clone, prSha, ['a.txt'], 50),
+      /took too long/,
+    );
+  } finally {
+    process.env.PATH = realPath;
+    rmSync(bin, {recursive: true, force: true});
+  }
 });
 
 test('existingSources counts only files: a folder is not a source', async () => {

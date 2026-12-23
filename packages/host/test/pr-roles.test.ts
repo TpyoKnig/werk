@@ -5,11 +5,15 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
 
-import {type AskApproval, tools, type Tools} from '@n8n-werk/core';
+import {
+  ApprovalFlow,
+  type AskApproval,
+  tools,
+  type Tools,
+} from '@n8n-werk/core';
 import {isDiagramV2} from '@n8n-werk/protocol/host-api/pr-diagram';
 import type {ReviewState} from '@n8n-werk/protocol/host-api/review';
 
-import {ApprovalFlow} from '../../core/src/control/policy/approval-flow.ts';
 import type {AppContext} from '../src/app-context.ts';
 import {
   denyRulesOnly,
