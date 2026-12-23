@@ -4,8 +4,8 @@ import {useCallback, useEffect, useState} from 'react';
 
 import {local} from '@/lib/host';
 
-import {joinDrafts} from './join-drafts';
-import {keptDrafts, onResetDraft} from './kept-drafts';
+import {joinDrafts, joinFiles} from './join-drafts';
+import {keptDrafts, onResetDraft, resetNewThread} from './kept-drafts';
 
 export interface PendingAttachment {
   key: string;
@@ -85,25 +85,32 @@ export function useAttachments(draftKey: string) {
 
   const clear = useCallback(() => update(() => []), [update]);
 
-  /** Takes this page's unsent text and files to another new thread's page, for a thread that changes where it starts. */
+  /**
+   * Takes this page's unsent text and files to another new thread's page, for a thread that changes where it starts.
+   * False, with both pages left as they were, when the two have more files than a message takes.
+   */
   const moveDraft = useCallback(
-    (to: string) => {
-      if (to === draftKey) return;
+    (to: string): boolean => {
+      if (to === draftKey) return true;
       const text = keptDrafts.get(draftKey) ?? [];
       const files = byDraft[draftKey] ?? EMPTY;
-      if (!text.length && !files.length) return;
+      if (!text.length && !files.length) return true;
 
-      const there = byDraft[to] ?? EMPTY;
-      const moved = [...files, ...there].slice(0, MAX_ATTACHMENTS);
+      const moved = joinFiles(files, byDraft[to] ?? EMPTY, MAX_ATTACHMENTS);
+      if (!moved) return false;
+
+      // Empties the box too: left with its image chips, it would take them out and keep the rest as a draft again.
+      resetNewThread(draftKey);
       keptDrafts.set(to, joinDrafts(text, keptDrafts.get(to) ?? []));
       keptDrafts.setAttachments(to, moved.length);
-      keptDrafts.drop(draftKey);
 
       setByDraft(all => {
         const {[draftKey]: _, ...rest} = all;
 
         return moved.length ? {...rest, [to]: moved} : rest;
       });
+
+      return true;
     },
     [draftKey, byDraft],
   );

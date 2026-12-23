@@ -233,8 +233,8 @@ interface Props {
     closePage(kind: ThreadPage['kind']): void;
     /** Starts a new thread where the open one works; absent without a project. */
     newThread?: () => void;
-    /** Changes where the blank thread on screen starts: a worktree, or the main checkout for null. */
-    placeThread(worktreeId: string | null): void;
+    /** Changes where the blank thread on screen starts: a worktree, or the main checkout for null. Returns false when it can't. `fresh` is for a new worktree of its own. */
+    placeThread(worktreeId: string | null, fresh?: boolean): boolean;
     showFiles(): void;
     /** Opens a mod's panel beside the conversation. */
     openModPanel(modId: string, panelId: string): void;

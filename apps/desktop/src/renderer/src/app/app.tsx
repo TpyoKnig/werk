@@ -1,4 +1,4 @@
-import type {MessageIntent} from '@n8n-werk/protocol';
+import {MAX_ATTACHMENTS, type MessageIntent} from '@n8n-werk/protocol';
 import {projectBoardStages} from '@n8n-werk/protocol/host-api/board';
 import type {Bot, BotInput} from '@n8n-werk/protocol/host-api/bots';
 import type {Checkout} from '@n8n-werk/protocol/host-api/inputs';
@@ -111,10 +111,7 @@ import {
   useFileDrop,
   WorkspaceLine,
 } from '@/features/composer';
-import {
-  clearFreshWorktree,
-  freshWorktree,
-} from '@/features/composer/fresh-worktree';
+import {clearFreshWorktree} from '@/features/composer/fresh-worktree';
 import {
   keptDrafts,
   resetNewThread,
@@ -3029,23 +3026,42 @@ export function App() {
 
   const newThread = (targetProjectId?: string) => startThread(targetProjectId);
 
-  /** Changes where the blank thread on screen starts: a worktree, or the main checkout for null. */
-  const placeThread = (id: string | null) => {
-    if (!project) return;
+  /**
+   * Changes where the blank thread on screen starts: a worktree, or the main checkout for null, `fresh` when that page
+   * is to make it a new worktree. False when it stays where it is.
+   */
+  const placeThread = (id: string | null, fresh = false): boolean => {
+    if (!project) return false;
 
     if (id !== null) {
       void host.newThread(project.id, id, placement);
 
-      return;
+      return true;
     }
 
     // Picking a new worktree is about this thread, so what's typed for it comes along to the page that makes it.
-    if (placeWorktreeId && freshWorktree(project.id, placement, placeGroupId))
-      attachments.moveDraft(
+    if (
+      placeWorktreeId &&
+      fresh &&
+      !attachments.moveDraft(
         newThreadKey(project.id, null, placement, null, placeGroupId),
-      );
+      )
+    ) {
+      showNotice({
+        id: 'draft-files',
+        tone: 'warning',
+        title: 'Too many files to move this draft',
+        lines: [
+          `Another unsent draft there has files too, and a message takes up to ${MAX_ATTACHMENTS}. Remove some from either draft and try again.`,
+        ],
+      });
+
+      return false;
+    }
 
     void host.newThread(project.id, null, placement, null, placeGroupId);
+
+    return true;
   };
 
   // The path's place step, for a git checkout only: a project without git never reads of branches.

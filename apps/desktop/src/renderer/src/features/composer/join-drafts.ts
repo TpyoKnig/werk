@@ -14,3 +14,12 @@ export function joinDrafts<S>(
 
   return hasDraftContent(there) ? [...moved, '\n', ...there] : [...moved];
 }
+
+/** The files of two drafts put together, in the same order as their text; null when a message can't take that many. */
+export function joinFiles<F>(
+  moved: readonly F[],
+  there: readonly F[],
+  max: number,
+): F[] | null {
+  return moved.length + there.length > max ? null : [...moved, ...there];
+}
