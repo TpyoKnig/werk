@@ -70,7 +70,6 @@ export function ProjectFolders({
   onOpenThread,
   worktrees = false,
   canWorktree = false,
-  creating = [],
   onNewThread,
   children,
 }: {
@@ -83,7 +82,6 @@ export function ProjectFolders({
   /** A Git workspace: its projects hold worktrees, so + offers one beside a thread. */
   worktrees?: boolean;
   canWorktree?: boolean;
-  creating?: readonly {groupId?: string}[];
   onNewThread?: (group: WorkspaceGroup) => void;
   children: (section: FolderSection) => ReactNode;
 }): ReactNode {
@@ -116,7 +114,6 @@ export function ProjectFolders({
             onNewThread={onNewThread}
             worktrees={worktrees}
             canCreate={canWorktree}
-            creating={creating.some(c => c.groupId === id)}
           >
             {open && children(section)}
           </ProjectFolder>
@@ -138,7 +135,6 @@ function ProjectFolder({
   onReveal,
   worktrees,
   canCreate,
-  creating,
   children,
 }: {
   project: Project;
@@ -152,7 +148,6 @@ function ProjectFolder({
   onReveal: () => void;
   worktrees: boolean;
   canCreate: boolean;
-  creating: boolean;
   children: ReactNode;
 }): ReactNode {
   const [deleting, setDeleting] = useState(false);
@@ -165,8 +160,7 @@ function ProjectFolder({
     return false;
   };
 
-  const {group, visibleWorktrees, visibleThreads} = section;
-  const count = worktrees ? visibleWorktrees.length : visibleThreads.length;
+  const {group, visibleThreads} = section;
 
   const pinned = open && (
     <PinnedThreads
@@ -391,20 +385,6 @@ function ProjectFolder({
       <div hidden={!open} className="project-tree">
         {/* In a Git project they line up with its worktrees' icons; elsewhere with the thread list. */}
         {worktrees ? <div>{pinned}</div> : pinned}
-        {/* Only in a project with nothing in it: under pinned threads or beside a Threads group it reads as theirs. */}
-        {count === 0 &&
-          visibleThreads.length === 0 &&
-          group.id !== 'default' &&
-          !creating &&
-          canCreate && (
-            <button
-              type="button"
-              onClick={newWorktree}
-              className="h-[26px] cursor-pointer rounded-(--radius-sm) px-1 text-left type-caption text-muted-soft transition-colors duration-(--duration-fast) hover:bg-floor-hover hover:text-ink"
-            >
-              Drop a worktree or create one
-            </button>
-          )}
         {children}
       </div>
       {deleting && (

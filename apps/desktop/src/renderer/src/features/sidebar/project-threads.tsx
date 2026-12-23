@@ -726,7 +726,6 @@ export function ProjectThreads({
               onNewThread={onNewThread}
               worktrees
               canWorktree={canWorktree}
-              creating={creating}
             >
               {renderTree}
             </ProjectFolders>
