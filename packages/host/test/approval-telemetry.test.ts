@@ -13,7 +13,7 @@ import {
 import {createHost} from '../src/index.ts';
 import {testEnv} from './host-env.ts';
 
-test('a stopped turn or a timed-out script with an open card is no tool failure, but a script that threw after its card was withdrawn is', async () => {
+test('a stopped turn with an open card is no tool failure, but a script that threw after its card was withdrawn is', async () => {
   const failed: Record<string, unknown>[] = [];
   const adapter: TelemetryAdapter = {
     name: 'recorder',
@@ -45,12 +45,7 @@ test('a stopped turn or a timed-out script with an open card is no tool failure,
   ).deps;
 
   // Core's events for a run_script whose sh() asked for approval: a stopped turn, or a script that ended first.
-  const replay = (
-    callId: string,
-    cancelled: boolean,
-    ok: boolean,
-    summary: string,
-  ) => {
+  const replay = (callId: string, cancelled: boolean, summary: string) => {
     const events = [
       {type: 'turn.started', text: 'Push it'},
       {type: 'tool.started', callId, tool: 'run_script', input: {}},
@@ -58,7 +53,7 @@ test('a stopped turn or a timed-out script with an open card is no tool failure,
         type: 'approval.request',
         requestId: `r-${callId}`,
         callId,
-        action: {kind: 'shell', command: 'git push'},
+        action: {kind: 'exec', command: 'git push'},
       },
       {
         type: 'approval.resolved',
@@ -66,21 +61,17 @@ test('a stopped turn or a timed-out script with an open card is no tool failure,
         approved: false,
         ...(cancelled && {cancelled: true}),
       },
-      {type: 'tool.finished', callId, ok, summary},
+      {type: 'tool.finished', callId, ok: false, summary},
     ];
 
     for (const event of events) deps.onThreadEvent('t1', event as CoreEvent);
   };
 
   try {
-    replay('c1', false, false, 'run_script failed (push): run_script aborted');
+    replay('c1', false, 'run_script failed (push): run_script aborted');
     assert.equal(failed.length, 0, 'stopping the turn is no tool failure');
 
-    // A timed-out run_script finishes ok, with what it printed so far.
-    replay('c2', true, true, 'push (timed out after 1000ms)');
-    assert.equal(failed.length, 0, 'a timed-out script is no tool failure');
-
-    replay('c3', true, false, 'run_script failed (push): boom');
+    replay('c2', true, 'run_script failed (push): Error: boom (at line 3:66)');
     assert.equal(
       failed.length,
       1,

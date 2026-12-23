@@ -1663,6 +1663,8 @@ test('run_script counts approval waits against its timeout once a card has gone 
       meta: {approvalWaitMs?: number};
     };
 
+    // It timed out with a card open, and finishes ok with what it did so far.
+    assert.equal(res.ok, true, res.output);
     assert.equal(parsed.timedOut, true, res.output);
     assert.ok(asked < 6, `asked ${asked} times`);
     assert.ok((parsed.meta.approvalWaitMs ?? 0) < 1000);
