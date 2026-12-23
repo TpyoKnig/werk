@@ -468,8 +468,10 @@ export function ProviderPage({
               description={c.baseURL ?? 'The provider’s default endpoint.'}
               action="Edit"
               initial={c.baseURL ?? ''}
-              onSave={baseURL =>
-                run(() => onCredentials.update(c.id, {baseURL}))
+              // The host won't point a saved key at a new endpoint unless it's entered again with it.
+              keyLabel={c.hasKey || c.keyLocked ? 'API key' : undefined}
+              onSave={(baseURL, apiKey) =>
+                run(() => onCredentials.update(c.id, {baseURL, apiKey}))
               }
             />
           )}
@@ -765,13 +767,14 @@ export function ProviderPage({
   );
 }
 
-/** A setting with an inline field that opens when you click its button. */
+/** A setting with an inline field that opens when you click its button; with `keyLabel`, a key field to send with it. */
 function EditableRow({
   title,
   description,
   action,
   initial = '',
   secret,
+  keyLabel,
   onSave,
 }: {
   title: string;
@@ -779,16 +782,20 @@ function EditableRow({
   action: string;
   initial?: string;
   secret?: boolean;
-  onSave: (value: string) => Promise<void>;
+  keyLabel?: string;
+  onSave: (value: string, key?: string) => Promise<void>;
 }) {
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(initial);
+  const [key, setKey] = useState('');
+  const ready = Boolean(value.trim()) && (!keyLabel || Boolean(key.trim()));
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (!value.trim()) return;
-    void onSave(value.trim()).then(() => {
+    if (!ready) return;
+    void onSave(value.trim(), keyLabel ? key.trim() : undefined).then(() => {
       setEditing(false);
+      setKey('');
       if (secret) setValue('');
     });
   };
@@ -801,6 +808,7 @@ function EditableRow({
           variant="outline"
           onClick={() => {
             setValue(initial);
+            setKey('');
             setEditing(true);
           }}
         >
@@ -832,6 +840,18 @@ function EditableRow({
           spellCheck={false}
           className="h-8 w-60 max-md:min-w-0 max-md:flex-1"
         />
+        {keyLabel && (
+          <Input
+            type="password"
+            value={key}
+            onChange={e => setKey(e.target.value)}
+            placeholder={keyLabel}
+            aria-label={keyLabel}
+            autoComplete="off"
+            spellCheck={false}
+            className="h-8 w-48 max-md:min-w-0 max-md:flex-1"
+          />
+        )}
         <Button
           type="button"
           size="sm"
@@ -840,7 +860,7 @@ function EditableRow({
         >
           Cancel
         </Button>
-        <Button type="submit" size="sm" disabled={!value.trim()}>
+        <Button type="submit" size="sm" disabled={!ready}>
           Save
         </Button>
       </form>
