@@ -186,7 +186,7 @@ class Held<T> {
 }
 
 /** Where a folder's repository stands, or null when it isn't one. */
-async function repoState(
+export async function repoState(
   dir: string,
 ): Promise<{branch: string | null; commit: string; remote?: string} | null> {
   // Resolving HEAD also tells us whether there's a repository with a commit to export.

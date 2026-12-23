@@ -10,6 +10,7 @@ import {matchingProject} from '../src/renderer/src/features/thread-bundle/match-
 const workspace = (id: string, ...remotes: (string | null)[]) =>
   ({
     id,
+    ...(id.startsWith('bot') && {botId: id}),
     sources: remotes.map((remote, i) => ({
       kind: 'folder',
       id: `${id}-${i}`,
@@ -20,8 +21,9 @@ const workspace = (id: string, ...remotes: (string | null)[]) =>
     })),
   }) as unknown as Project;
 
-const theirs = (remote?: string): BundleRepo[] => [
+const theirs = (remote?: string, remote2?: string): BundleRepo[] => [
   {folder: '$project', branch: 'main', commit: 'abc1234', remote},
+  {folder: '$project2', branch: 'main', commit: 'abc1234', remote: remote2},
 ];
 
 test('the one workspace checked out from their repository is chosen, wherever the active one is', () => {
@@ -59,4 +61,48 @@ test("only a workspace's first folder, where $project points, is matched", () =>
 
   assert.equal(matchingProject(projects, theirs('github.com/acme/a')), 'a');
   assert.equal(matchingProject(projects, theirs('github.com/acme/b')), null);
+});
+
+test('only the repository their $project was is matched, not one of their other folders', () => {
+  const projects = [workspace('a', 'github.com/acme/a')];
+
+  assert.equal(
+    matchingProject(projects, theirs(undefined, 'github.com/acme/a')),
+    null,
+  );
+});
+
+test("bots' places don't count as workspaces", () => {
+  // A bot given the user's checkout has the same remote; the user's workspace is still the one match.
+  assert.equal(
+    matchingProject(
+      [
+        workspace('a', 'github.com/acme/a'),
+        workspace('bot1', 'github.com/acme/a'),
+      ],
+      theirs('github.com/acme/a'),
+    ),
+    'a',
+  );
+
+  assert.equal(
+    matchingProject(
+      [
+        workspace('bot1', 'github.com/acme/a'),
+        workspace('b', 'github.com/acme/b'),
+      ],
+      theirs('github.com/acme/a'),
+    ),
+    null,
+  );
+});
+
+test('remotes match whatever the case of owner and repository', () => {
+  assert.equal(
+    matchingProject(
+      [workspace('a', 'github.com/Acme/API')],
+      theirs('github.com/acme/api'),
+    ),
+    'a',
+  );
 });
