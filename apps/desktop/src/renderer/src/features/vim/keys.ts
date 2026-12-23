@@ -86,6 +86,22 @@ export function takeKey(
 }
 
 /**
+ * Whether a key released is Alt let go after Vim mode took a chord with it (Alt+h, a pane to the left). Off a Mac the
+ * window's menu bar opens on Alt pressed and released alone, and as Vim mode took the chord's other key it never saw
+ * it, so it would take the release for that and open, holding the keys that follow.
+ */
+/** Whether a key press was a chord with Alt (not Alt itself) that something took. */
+export const tookAltChord = (
+  e: Pick<KeyboardEvent, 'altKey' | 'key' | 'defaultPrevented'>,
+): boolean => e.altKey && e.key !== 'Alt' && e.defaultPrevented;
+
+export const isAltAfterChord = (
+  e: Pick<KeyboardEvent, 'key'>,
+  chordTaken: boolean,
+  mac: boolean,
+): boolean => !mac && chordTaken && e.key === 'Alt';
+
+/**
  * Whether a Ctrl or Alt chord is one of the app's shortcuts where it runs, e.g. Ctrl+F for find off a Mac, or Alt+W
  * to close a tab on the web. Those are the app's, never taken for a command, wherever their own listener sits.
  */

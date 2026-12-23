@@ -20,6 +20,7 @@ import {
 import {hintsFor} from './hints';
 import {
   gateKey,
+  isAltAfterChord,
   keepsForText,
   type KeyRun,
   keyToken,
@@ -27,6 +28,7 @@ import {
   NO_RUN,
   readKey,
   takeKey,
+  tookAltChord,
 } from './keys';
 import {refreshModeSlot} from './mode-slot';
 import {NAV} from './nav-targets';
@@ -510,6 +512,14 @@ export function useVimNavigation(enabled: boolean, actions: VimActions): void {
         return;
       }
 
+      // An Alt chord bound here is Vim mode's even with nothing to do (no pane that way): left to the window, its menu
+      // bar on Windows and Linux would read Alt+h as the Help menu's key.
+      if (token.startsWith('A-')) {
+        takeKey(e);
+
+        return;
+      }
+
       // A card's key with nothing to press there (no Always allow, a card that just arrived) means what it means
       // beside the card: `a` and `A` still start a message.
       if (isCardCommand(step.command) && !step.completes) {
@@ -523,6 +533,24 @@ export function useVimNavigation(enabled: boolean, actions: VimActions): void {
         if (beside.kind === 'run' && runCommand(beside.command, region))
           takeKey(e);
       }
+    };
+
+    // Whether a chord with Alt was taken since Alt went down, so its release is kept from the menu bar.
+    let altChordTaken = false;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Alt') altChordTaken = false;
+      onKey(e);
+      if (tookAltChord(e)) altChordTaken = true;
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (isAltAfterChord(e, altChordTaken, IS_MAC)) {
+        altChordTaken = false;
+        e.preventDefault();
+      }
+
+      syncSoon();
     };
 
     const onFocusIn = (e: FocusEvent) => {
@@ -575,8 +603,8 @@ export function useVimNavigation(enabled: boolean, actions: VimActions): void {
     syncMode();
     // For styles that only apply while it's on (the `vim:` variant), such as the sidebar's focus drawn on a whole row.
     document.documentElement.toggleAttribute(VIM_ON, true);
-    window.addEventListener('keydown', onKey, true);
-    window.addEventListener('keyup', syncSoon, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
     window.addEventListener('pointerup', syncSoon, true);
     window.addEventListener('focusin', onFocusIn, true);
     window.addEventListener('focusout', syncSoon, true);
@@ -584,8 +612,8 @@ export function useVimNavigation(enabled: boolean, actions: VimActions): void {
 
     return () => {
       document.documentElement.removeAttribute(VIM_ON);
-      window.removeEventListener('keydown', onKey, true);
-      window.removeEventListener('keyup', syncSoon, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
       window.removeEventListener('pointerup', syncSoon, true);
       window.removeEventListener('focusin', onFocusIn, true);
       window.removeEventListener('focusout', syncSoon, true);

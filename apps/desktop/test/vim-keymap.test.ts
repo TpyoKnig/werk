@@ -18,6 +18,7 @@ import {hintsFor} from '../src/renderer/src/features/vim/hints.ts';
 import {applyKeymapOps} from '../src/renderer/src/features/vim/keymap.ts';
 import {
   gateKey,
+  isAltAfterChord,
   isAppChord,
   keepsForText,
   keyToken,
@@ -27,6 +28,7 @@ import {
   NO_RUN,
   readKey,
   takeKey,
+  tookAltChord,
   TYPED_RUN_MS,
 } from '../src/renderer/src/features/vim/keys.ts';
 import {neighbour} from '../src/renderer/src/features/vim/panes.ts';
@@ -828,4 +830,18 @@ test("on a Mac a field keeps the Ctrl keys it edits text with, so Ctrl+H and Ctr
   // Out of a field, and on Windows and Linux (Alt moves panes there), Vim mode reads them as before.
   assert.equal(keepsForText('C-h', {mac: true, typing: false}), false);
   assert.equal(keepsForText('C-h', {mac: false, typing: true}), false);
+});
+
+test('off a Mac, letting go of Alt after Vim mode took a chord with it is kept from the menu bar', () => {
+  const alt = {key: 'Alt'};
+  assert.equal(isAltAfterChord(alt, true, false), true);
+  // Alt pressed and released alone still opens the menu bar, as with Vim mode off; a Mac has none.
+  assert.equal(isAltAfterChord(alt, false, false), false);
+  assert.equal(isAltAfterChord(alt, true, true), false);
+  assert.equal(isAltAfterChord({key: 'h'}, true, false), false);
+
+  const taken = {key: 'h', altKey: true, defaultPrevented: true};
+  assert.equal(tookAltChord(taken), true);
+  assert.equal(tookAltChord({...taken, defaultPrevented: false}), false);
+  assert.equal(tookAltChord({...taken, key: 'Alt'}), false);
 });
