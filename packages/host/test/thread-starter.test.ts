@@ -20,6 +20,8 @@ import {projectHandlers} from '../src/handlers/project-handlers.ts';
 import {
   projectOrchestratorContext,
   reportChildOutcome,
+  reportRoundNote,
+  reportRoundOpen,
 } from '../src/issues/orchestrator-context.ts';
 import {isPastOrchestrator} from '../src/issues/project-members.ts';
 import {memorySourceThread} from '../src/memory/memory-source.ts';
@@ -214,6 +216,7 @@ async function setup(
       allBotQueues: () => [],
       updateBotMessage: () => {},
       removeBotMessage: () => {},
+      moveReports: () => {},
       clear: () => {},
     },
     attention: {markUnread: () => false},
@@ -1542,7 +1545,7 @@ test("a child's report waits while the user is typing in the orchestrator, and g
   await new Promise(resolve => setTimeout(resolve, 60));
   assert.equal(sent.length, 0);
 
-  // The box is empty again: the report goes out once the thread has been quiet for a moment.
+  // The box is empty again: the report goes out.
   queue.setComposing(parent.id, false);
   await new Promise(resolve => setTimeout(resolve, 80));
   assert.equal(sent.length, 1);
@@ -1574,6 +1577,218 @@ test("a child's report waits while the user is typing in the orchestrator, and g
   queue.setComposing(parent.id, false);
   await new Promise(resolve => setTimeout(resolve, 80));
   assert.equal(sent.length, 2);
+  queue.dispose();
+});
+
+/** An Orchestrator on a real queue wired as the app wires it, with children whose turns the test runs by hand. */
+async function round() {
+  const fixture = await coordinator();
+  const {host, ctx, store, parent, events} = fixture;
+  const sent: {threadId: string; text: string}[] = [];
+  const running = new Set<string>();
+  const waiting = new Set<string>();
+
+  /** The child is in a turn the Orchestrator asked for, or with `asked` false one the user started there. */
+  const work = (id: string, asked = true) => {
+    running.add(id);
+    events.set(id, [
+      {
+        type: 'turn.started',
+        ...(asked && {
+          intent: {kind: 'thread', threadId: parent.id, title: 'Coordinate'},
+        }),
+      },
+    ] as unknown as CoreEvent[]);
+  };
+
+  const queue: MessageQueue = new MessageQueue({
+    running: id => running.has(id),
+    held: () => false,
+    roundOpen: id => reportRoundOpen(ctx, id),
+    roundNote: id => reportRoundNote(ctx, id),
+    // A child is in its turn from the moment the Orchestrator's message goes out.
+    start: (threadId, m) => {
+      if (threadId !== parent.id) work(threadId);
+      sent.push({threadId, text: m.text});
+    },
+    steer: () => false,
+    unsteer: () => false,
+    cancel: () => {},
+    // As the app does: a child's queue changing may settle its Orchestrator's round.
+    onChanged: id => {
+      const by = store.thread(id)?.startedBy;
+      if (by) queue.recheckReports(by);
+    },
+    stallMs: 0,
+  });
+
+  Object.assign(ctx, {
+    queue,
+    isStartingTurn: () => false,
+    threads: {
+      ...ctx.threads,
+      running: (id: string) => running.has(id),
+      status: (id: string) =>
+        waiting.has(id) ? 'waiting' : running.has(id) ? 'running' : 'idle',
+    },
+  });
+
+  const start = async (title: string) => {
+    const plan = await host.plan({title, prompt: 'Do it.'});
+    await host.start({domain: 'thread', ...plan});
+    work(plan.threadId);
+
+    return plan.threadId;
+  };
+
+  /** The child's turn ends with this answer, and its outcome is reported. */
+  const finish = async (id: string, answer: string) => {
+    running.delete(id);
+    waiting.delete(id);
+    events.set(id, finishedTurn(parent.id, answer));
+    await reportChildOutcome(ctx, id);
+  };
+
+  const toParent = () => sent.filter(m => m.threadId === parent.id);
+
+  return {
+    ...fixture,
+    queue,
+    sent,
+    running,
+    waiting,
+    work,
+    start,
+    finish,
+    toParent,
+  };
+}
+
+test("children's reports wait for the round to settle and reach the orchestrator as one turn", async () => {
+  const {
+    host,
+    ctx,
+    store,
+    app,
+    group,
+    parent,
+    queue,
+    sent,
+    running,
+    start,
+    finish,
+  } = await round();
+
+  const [a, b] = [await start('Parser'), await start('Tests')];
+
+  // Parser finishes while Tests still works: its report is held, and says why.
+  await finish(a, 'Parser done.');
+  assert.equal(reportRoundOpen(ctx, parent.id), true);
+  assert.equal(sent.length, 0);
+  assert.deepEqual(queue.botQueueState(parent.id), {
+    paused: true,
+    reason: 'children',
+  });
+
+  // The Orchestrator's message waiting in Parser's queue keeps the round open after Tests finishes too.
+  queue.setComposing(a, true);
+  await host.message!(a, 'Also handle tabs.');
+  await finish(b, 'Tests done.');
+  assert.equal(reportRoundOpen(ctx, parent.id), true);
+  assert.equal(sent.length, 0);
+
+  // Parser takes the message, works and reports again. Now nobody is busy: one turn, with both, Parser's latest only.
+  queue.setComposing(a, false);
+  assert.deepEqual(
+    sent.map(m => m.threadId),
+    [a],
+  );
+
+  assert.equal(running.has(a), true);
+  await finish(a, 'Tabs handled.');
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1]?.threadId, parent.id);
+  const text = sent[1]!.text;
+  assert.match(text, /^Child outcomes from 2 threads/);
+  assert.match(text, new RegExp(`from the thread "Tests" \\(id ${b}\\)`));
+  assert.match(text, new RegExp(`\\[Tests\\]\\(werk://thread/${b}\\)`));
+  assert.match(text, new RegExp(`\\[Parser\\]\\(werk://thread/${a}\\)`));
+  assert.match(text, /Tabs handled\.[\s\S]*This replaces 1 earlier report/);
+  assert.doesNotMatch(text, /Parser done/);
+  assert.deepEqual(queue.list(parent.id), []);
+
+  // With automatic replies off, nothing is reported at all.
+  store.setProjectOrchestration(app.id, group.id, {
+    askBeforeStart: true,
+    autoReplies: false,
+  });
+
+  await finish(b, 'Quiet.');
+  assert.equal(sent.length, 2);
+  assert.deepEqual(queue.list(parent.id), []);
+  queue.dispose();
+});
+
+test('a child waiting on the user, a private turn or a hand-paused queue does not hold the round', async () => {
+  const {
+    host,
+    ctx,
+    parent,
+    queue,
+    running,
+    waiting,
+    work,
+    start,
+    finish,
+    toParent,
+  } = await round();
+
+  const [a, b, c] = [
+    await start('Parser'),
+    await start('Tests'),
+    await start('Docs'),
+  ];
+
+  // Tests finished its work, and the user now has a turn of their own running there: only Docs holds the round.
+  await finish(a, 'Parser done.');
+  running.delete(b);
+  work(b, false);
+  assert.equal(reportRoundOpen(ctx, parent.id), true);
+  assert.equal(toParent().length, 0);
+
+  // Docs asks the user something in its own chat: the round is settled, and the message says who is still out.
+  waiting.add(c);
+  assert.equal(reportRoundOpen(ctx, parent.id), false);
+  queue.recheckReports(parent.id);
+  assert.equal(toParent().length, 1);
+  assert.match(toParent()[0]!.text, /Parser done\./);
+  assert.ok(
+    toParent()[0]!.text.endsWith(
+      `\n\nStill out: the thread "Docs" (id ${c}) is waiting for the user in its own chat.`,
+    ),
+  );
+
+  assert.doesNotMatch(toParent()[0]!.text, /Tests/);
+
+  // Answered, Docs finishes: its report is the next round, which nothing holds.
+  await finish(c, 'Docs done.');
+  assert.equal(toParent().length, 2);
+  assert.doesNotMatch(toParent()[1]!.text, /Still out/);
+
+  // The Orchestrator's message waits in Parser's queue while the user types there: that holds a report.
+  running.delete(b);
+  queue.setComposing(a, true);
+  await host.message!(a, 'Also handle tabs.');
+  work(c);
+  await finish(c, 'Docs again.');
+  assert.equal(reportRoundOpen(ctx, parent.id), true);
+  assert.equal(toParent().length, 2);
+
+  // Paused by hand, that message goes nowhere until the user acts: the report no longer waits for it.
+  queue.setBotQueuePaused(a, true);
+  assert.equal(reportRoundOpen(ctx, parent.id), false);
+  assert.equal(toParent().length, 3);
+  assert.match(toParent()[2]!.text, /Docs again\./);
   queue.dispose();
 });
 

@@ -80,6 +80,8 @@ import {createLinearTriggers} from './issues/linear-triggers';
 import {
   refreshOrchestratorFolders,
   reportChildOutcome,
+  reportRoundNote,
+  reportRoundOpen,
 } from './issues/orchestrator-context';
 import {isPastOrchestrator} from './issues/project-members';
 import {projectsEnabled} from './issues/projects-flag';
@@ -775,6 +777,7 @@ export class AppContext {
           setImmediate(() => {
             this.follows?.idle(event.sessionId);
             this.botEvents?.idle(event.sessionId);
+            this.childSettled(event.sessionId);
           });
       },
       onThreadEvent: (threadId, event) => {
@@ -1074,6 +1077,9 @@ export class AppContext {
           this.reportAgentsWorking();
           // A thread going quiet may be the last one a git change waits for.
           this.gitQueue.check();
+          // Or the last child a round of reports waits for, when it now waits on the user.
+          for (const q of this.queue.allBotQueues())
+            this.queue.recheckReports(q.threadId);
           this.broadcastWorkspace();
         });
       },
@@ -1144,6 +1150,8 @@ export class AppContext {
       held: threadId => this.gitQueue.holds(threadId),
       botHeld: threadId =>
         this.store.thread(threadId)?.board?.botReview?.phase === 'waiting',
+      roundOpen: threadId => reportRoundOpen(this, threadId),
+      roundNote: threadId => reportRoundNote(this, threadId),
       contextFull: threadId =>
         this.threads.lastTurnStatus(threadId) === 'context-full',
       archived: threadId => {
@@ -1152,9 +1160,11 @@ export class AppContext {
         return !meta || Boolean(meta.archivedAt);
       },
       start: (threadId, message) => {
-        void this.startTurn(threadId, message).catch(err =>
-          console.error('Session error:', err),
-        );
+        void this.startTurn(threadId, message).catch(err => {
+          console.error('Session error:', err);
+          // No turn will end to say so.
+          this.childSettled(threadId);
+        });
       },
       steer: (threadId, {text, attachments, intent}) =>
         this.threads.liveSession(threadId)?.steer(text, attachments, intent) ??
@@ -1164,6 +1174,7 @@ export class AppContext {
       cancel: threadId => void this.threads.liveSession(threadId)?.cancel(),
       onChanged: (threadId, queued, botQueue) => {
         if (!queued.length) setImmediate(() => this.botEvents?.idle(threadId));
+        this.childSettled(threadId);
         push('queueChanged', {
           threadId,
           queued,
@@ -1302,6 +1313,12 @@ export class AppContext {
       return this.cloud.repos(meta.projectId, threadId).catch(() => []);
 
     return localThreadRepos(this.store, threadId);
+  }
+
+  /** A child's turn or queue changed: reports its Orchestrator holds for the round may now go. */
+  private childSettled(threadId: string): void {
+    const parent = this.store.thread(threadId)?.startedBy;
+    if (parent) this.queue.recheckReports(parent);
   }
 
   /** Whether `startTurn` is currently in async pre-flight for `threadId`. */

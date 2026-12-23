@@ -419,6 +419,8 @@ export function projectHandlers(ctx: AppContext): ProjectHandlers {
         return fresh;
       });
 
+      // Reports held for the round go with the children that wrote them.
+      ctx.queue.moveReports(old.id, thread.id);
       ctx.queue.clear(old.id);
       ctx.threads.stopJobs(old.id);
       ctx.activate(id, thread.id);
