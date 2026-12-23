@@ -108,6 +108,10 @@ test('a fence after a list marker keeps its example visible until its closer', (
 
   // Four spaces past the item's content is fence content, not a closer.
   checkChunks('- ```\n  {}\n      ```\n' + leak);
+
+  // A tab after the marker does not open a fence, so its closer can't stay open.
+  const tabbed = '-\t```\n\t{}\n\t```\n';
+  checkChunks(tabbed + leak, tabbed);
 });
 
 test('a backtick run with more backticks after it on the line is not a fence', () => {

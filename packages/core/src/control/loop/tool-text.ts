@@ -12,7 +12,7 @@ function ambiguous(line: string): boolean {
 
   return (
     line.includes('to=') ||
-    /^ {0,3}(?:(?:[-+*]|\d{1,9}[.)])[ \t]{1,4})?(?:`+|~+)$/.test(line) ||
+    /^ {0,3}(?:(?:[-+*]|\d{1,9}[.)]) {1,4})?(?:`+|~+)$/.test(line) ||
     /^ {0,3}\S{0,32}[ \t]{0,4}(?:t|to)?$/u.test(line)
   );
 }
@@ -44,13 +44,14 @@ export class ToolTextGuard {
   }
 
   // A fence may open on a list item's marker line. Its closer may then sit
-  // at the item's content indent, plus the usual three spaces.
+  // at the item's content indent, plus the usual three spaces. A backtick
+  // later on the line makes a backtick run inline code, not a fence.
   private openFence(line: string): void {
-    const [, prefix = '', marker, fence] =
-      /^( {0,3}((?:[-+*]|\d{1,9}[.)])[ \t]{1,4})?)(`{3,}|~{3,})/.exec(line) ??
+    const [, prefix = '', marker, fence, rest = ''] =
+      /^( {0,3}((?:[-+*]|\d{1,9}[.)]) {1,4})?)(`{3,}|~{3,})(.*)/s.exec(line) ??
       [];
 
-    if (!fence) return;
+    if (!fence || (fence[0] === '`' && rest.includes('`'))) return;
 
     this.fence = fence;
     this.fenceIndent = marker ? prefix.length + 3 : 3;
@@ -118,6 +119,9 @@ export class ToolTextGuard {
         this.resetClose();
       } else if (!this.passing) {
         this.advanceClose(ch);
+      } else if (ch === '`' && this.fence[0] === '`') {
+        // Still on the opener line, which streamed before this backtick.
+        this.fence = '';
       }
     }
 
