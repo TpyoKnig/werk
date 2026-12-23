@@ -198,7 +198,9 @@ function ResolvedApproval({item}: {item: Extract<Item, {kind: 'approval'}>}) {
       ? 'Approved'
       : item.expired
         ? 'Skipped'
-        : 'Rejected';
+        : item.cancelled
+          ? 'Cancelled'
+          : 'Rejected';
 
   return (
     <div className="type-small">

@@ -233,6 +233,34 @@ test('a card skipped because nobody answered stays in view after the turn, so it
   assert.deepEqual(kept(groupItems(t.items)), ['skipped']);
 });
 
+test('a card closed because what asked ended is marked cancelled, not left as a plain rejection', () => {
+  const t = reduce(emptyTranscript, {
+    type: 'load',
+    events: [
+      ev({type: 'turn.started', text: 'push it', at: 1}),
+      ev({type: 'tool.started', callId: 'c1', tool: 'run_script', input: {}}),
+      ev({
+        type: 'approval.request',
+        requestId: 'r1',
+        callId: 'c1',
+        action: {kind: 'exec', command: 'git push', cwd: '/'},
+      }),
+      ev({
+        type: 'approval.resolved',
+        requestId: 'r1',
+        approved: false,
+        cancelled: true,
+      }),
+    ],
+  });
+
+  const card = t.items.find(i => i.kind === 'approval');
+  assert.ok(card?.kind === 'approval');
+  assert.equal(card.status, 'rejected');
+  assert.equal(card.cancelled, true);
+  assert.equal(card.expired, undefined);
+});
+
 test('messages sent while the bot works show in order, each with its reply', () => {
   const burst = [
     ...working,

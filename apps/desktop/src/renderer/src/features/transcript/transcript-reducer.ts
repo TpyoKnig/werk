@@ -124,6 +124,8 @@ export type Item =
       status: 'pending' | 'approved' | 'rejected';
       /** Nobody answered it in time in a run nobody watched (a bot's routine), so its call was skipped. */
       expired?: boolean;
+      /** It closed unanswered because what asked ended first: the turn stopped, or the script that asked finished. */
+      cancelled?: boolean;
       /** Rules the user can save with the approval so the agent doesn't ask again. */
       suggest?: PermissionRule[];
     }
@@ -1221,6 +1223,7 @@ function applyEvent(state: Transcript, e: CoreEvent): Transcript {
                 status: e.approved ? 'approved' : 'rejected',
                 action: e.action ?? item.action,
                 ...(e.expired && {expired: true}),
+                ...(e.cancelled && {cancelled: true}),
               }
             : item,
         ),

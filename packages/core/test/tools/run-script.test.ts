@@ -1373,6 +1373,11 @@ test('run_script withdraws an open approval card when the script ends, so a late
 
     assert.ok(resolvedAt !== -1, 'the card was closed');
     assert.ok(resolvedAt < finishedAt, 'the card closed when the script ended');
+    assert.equal(
+      (events[resolvedAt] as {cancelled?: boolean}).cancelled,
+      true,
+      'the card reads as cancelled, not rejected',
+    );
 
     await session.handle({
       type: 'approval.respond',
@@ -1383,6 +1388,86 @@ test('run_script withdraws an open approval card when the script ends, so a late
     await new Promise(resolve => setTimeout(resolve, 200));
     assert.equal(existsSync(path.join(dir, 'pushed.txt')), false);
   } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('run_script does not count the wait for approval of a catalog call against its timeout', async () => {
+  const {dir, sandbox} = tempSandbox();
+  const ns = makeNamespace(() => {});
+
+  try {
+    const res = await runScriptTool({namespaces: [ns]}).run(
+      {
+        title: 'read',
+        timeout_ms: 1000,
+        code: `return await demo.read_item({id: "7"});`,
+      },
+      {
+        sandbox,
+        signal: new AbortController().signal,
+        onOutput: () => {},
+        authorizeTool: async () => {
+          await new Promise(resolve => setTimeout(resolve, 1500));
+
+          return {};
+        },
+      },
+    );
+
+    assert.equal(res.ok, true, res.output);
+    assert.deepEqual((JSON.parse(res.output) as {result: unknown}).result, {
+      id: '7',
+      ok: true,
+    });
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('run_script never starts a command whose approval arrives after the script ended', async () => {
+  const {dir, sandbox} = tempSandbox();
+  const jobs = new Jobs();
+  let askedWith: AbortSignal | undefined;
+
+  let approve = () => {};
+
+  try {
+    const res = await runScriptTool().run(
+      {
+        title: 'push',
+        code: `
+          const push = sh('echo pushed > pushed.txt');
+          await new Promise((_, reject) => setTimeout(() => reject(new Error('boom')), 50));
+          await push;
+        `,
+      },
+      {
+        sandbox,
+        jobs,
+        signal: new AbortController().signal,
+        onOutput: () => {},
+        // Answers Allow even though the script already ended, as a click racing the script's end would.
+        authorizeTool: (_def, _input, _name, signal) => {
+          askedWith = signal;
+
+          return new Promise(resolve => {
+            approve = () => resolve({});
+          });
+        },
+      },
+    );
+
+    assert.equal(res.ok, false);
+    assert.match(res.output, /boom/);
+    assert.equal(askedWith?.aborted, true);
+
+    approve();
+    await new Promise(resolve => setTimeout(resolve, 200));
+    assert.equal(existsSync(path.join(dir, 'pushed.txt')), false);
+    assert.equal(jobs.running().length, 0);
+  } finally {
+    jobs.stopAll();
     rmSync(dir, {recursive: true, force: true});
   }
 });

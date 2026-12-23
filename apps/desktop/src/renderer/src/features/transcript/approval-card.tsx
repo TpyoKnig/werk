@@ -193,7 +193,9 @@ export function ApprovalCard({
                 ? 'expired'
                 : item.status === 'approved'
                   ? 'approved'
-                  : 'rejected'
+                  : item.cancelled
+                    ? 'cancelled'
+                    : 'rejected'
             }
           />
         )}
@@ -363,7 +365,11 @@ function PathText({path}: {path: string}) {
 }
 
 /** How it was answered, drawn like a finished subagent row: a quiet round mark and a muted word, no colour. */
-function Outcome({outcome}: {outcome: 'approved' | 'rejected' | 'expired'}) {
+function Outcome({
+  outcome,
+}: {
+  outcome: 'approved' | 'rejected' | 'expired' | 'cancelled';
+}) {
   return (
     <span className="flex h-5 shrink-0 items-center gap-1.5 type-caption text-muted-ink">
       <span className="inline-flex size-4 items-center justify-center rounded-full bg-ink/10 text-ink">
@@ -379,7 +385,9 @@ function Outcome({outcome}: {outcome: 'approved' | 'rejected' | 'expired'}) {
         ? 'Approved'
         : outcome === 'expired'
           ? 'Skipped, nobody answered'
-          : 'Rejected'}
+          : outcome === 'cancelled'
+            ? 'Cancelled'
+            : 'Rejected'}
     </span>
   );
 }

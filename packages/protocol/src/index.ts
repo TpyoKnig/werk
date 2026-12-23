@@ -720,6 +720,8 @@ export const CoreEvent = z.discriminatedUnion('type', [
     action: PendingAction.optional(),
     /** Nobody answered in time while nobody was watching the run (a bot's routine): the call was skipped, not refused. */
     expired: z.literal(true).optional(),
+    /** The card closed unanswered because what asked ended first (the turn stopped, or the script that asked finished). */
+    cancelled: z.literal(true).optional(),
   }),
   /**
    * A change to n8n Werk's own setup ran without a card, because the user lets it (an auto-approve setting or a saved

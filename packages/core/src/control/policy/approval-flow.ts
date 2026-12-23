@@ -444,7 +444,13 @@ export class ApprovalFlow {
         clearTimeout(timer);
         this.questions.delete(requestId);
         if (!this.waiting.delete(requestId)) return;
-        emit({type: 'approval.resolved', requestId, approved: false});
+        emit({
+          type: 'approval.resolved',
+          requestId,
+          approved: false,
+          cancelled: true,
+        });
+
         resolve({approved: false, note: 'Cancelled'});
       };
 
