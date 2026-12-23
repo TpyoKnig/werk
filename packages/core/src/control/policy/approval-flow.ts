@@ -446,7 +446,8 @@ export class ApprovalFlow {
         this.questions.delete(requestId);
         if (!this.waiting.delete(requestId)) return;
 
-        // Only a card withdrawn because the script that asked ended is marked: a stopped turn closes its cards as before.
+        // Only a card withdrawn because what asked (a script or subagent) ended while its turn went on is marked: a stopped
+        // turn closes its cards as before.
         emit({
           type: 'approval.resolved',
           requestId,

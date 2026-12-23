@@ -13,7 +13,7 @@ import {
 import {createHost} from '../src/index.ts';
 import {testEnv} from './host-env.ts';
 
-test('a stopped turn with an open card is no tool failure, but a script that timed out after withdrawing its card is', async () => {
+test('a stopped turn or a timed-out script with an open card is no tool failure, but a script that threw after its card was withdrawn is', async () => {
   const failed: Record<string, unknown>[] = [];
   const adapter: TelemetryAdapter = {
     name: 'recorder',
@@ -44,8 +44,13 @@ test('a stopped turn with an open card is no tool failure, but a script that tim
     }
   ).deps;
 
-  // Core's events for a run_script whose sh() asked for approval, as a stopped turn and as a script that ended first.
-  const replay = (callId: string, cancelled: boolean, summary: string) => {
+  // Core's events for a run_script whose sh() asked for approval: a stopped turn, or a script that ended first.
+  const replay = (
+    callId: string,
+    cancelled: boolean,
+    ok: boolean,
+    summary: string,
+  ) => {
     const events = [
       {type: 'turn.started', text: 'Push it'},
       {type: 'tool.started', callId, tool: 'run_script', input: {}},
@@ -61,18 +66,26 @@ test('a stopped turn with an open card is no tool failure, but a script that tim
         approved: false,
         ...(cancelled && {cancelled: true}),
       },
-      {type: 'tool.finished', callId, ok: false, summary},
+      {type: 'tool.finished', callId, ok, summary},
     ];
 
     for (const event of events) deps.onThreadEvent('t1', event as CoreEvent);
   };
 
   try {
-    replay('c1', false, 'Rejected by user');
+    replay('c1', false, false, 'run_script failed (push): run_script aborted');
     assert.equal(failed.length, 0, 'stopping the turn is no tool failure');
 
-    replay('c2', true, 'push (timed out after 1000ms)');
-    assert.equal(failed.length, 1, 'the timed-out script is a tool failure');
+    // A timed-out run_script finishes ok, with what it printed so far.
+    replay('c2', true, true, 'push (timed out after 1000ms)');
+    assert.equal(failed.length, 0, 'a timed-out script is no tool failure');
+
+    replay('c3', true, false, 'run_script failed (push): boom');
+    assert.equal(
+      failed.length,
+      1,
+      'a script that threw after its card was withdrawn is a tool failure',
+    );
     assert.equal(failed[0]?.tool_name, 'run_script');
   } finally {
     await host.dispose(100);
