@@ -573,7 +573,8 @@ function primaryMod(mac: boolean): TerminalKeyModifier {
 
 /**
  * Check whether a binding collides with an Electron main-process window shortcut
- * (`Cmd/Ctrl+W/N/T/,`, `Ctrl+Tab`, `Cmd/Ctrl+1..9`). These are always skipped at runtime.
+ * (`Cmd/Ctrl+W/N/T/,`, `Ctrl+Tab`, `Cmd/Ctrl+1..9`, `Cmd+Option/Ctrl+Alt+Left/Right`). These are always skipped at
+ * runtime.
  */
 export function findWindowReservation(
   combo: {key: string; mods: readonly TerminalKeyModifier[]},
@@ -607,6 +608,11 @@ export function findWindowReservation(
     (lower === '[' || lower === ']' || lower === '{' || lower === '}')
   ) {
     return lower === '[' || lower === '{' ? 'Previous tab' : 'Next tab';
+  }
+
+  if (mods.length === 2 && mods.includes(mod) && mods.includes('alt')) {
+    if (lower === 'arrowleft') return 'Back';
+    if (lower === 'arrowright') return 'Forward';
   }
 
   return null;

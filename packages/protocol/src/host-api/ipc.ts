@@ -1766,7 +1766,8 @@ export const invokes = {
  */
 export type TabKeyAction =
   | {kind: 'cycle'; step: 1 | -1}
-  | {kind: 'workspace'; index: number};
+  | {kind: 'workspace'; index: number}
+  | {kind: 'history'; direction: 'back' | 'forward'};
 
 export interface Pushes {
   event: CoreEvent;
@@ -1844,7 +1845,10 @@ export interface Pushes {
   newTabKey: null;
   /** Cmd+, (Ctrl+, elsewhere) was pressed anywhere in the window; the page opens Settings. */
   settingsKey: null;
-  /** Ctrl+Tab, Cmd+Shift+[ / ] (switch tabs) or Cmd+1…9 (switch workspaces) was pressed anywhere in the window. */
+  /**
+   * Ctrl+Tab, Cmd+Shift+[ / ] (switch tabs), Cmd+1…9 (switch workspaces) or Cmd+Option+Left / Right (back and forward)
+   * was pressed anywhere in the window.
+   */
   tabKey: TabKeyAction;
   /** A mouse Back or Forward side button was clicked on the app's window; the page steps through visit history. */
   navHistory: 'back' | 'forward';

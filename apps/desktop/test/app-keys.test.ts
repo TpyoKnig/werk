@@ -152,3 +152,35 @@ test('main maps Slack/Discord workspace (Cmd+1…9) and tab (Ctrl+Tab, Cmd+Shift
     null,
   );
 });
+
+test('main maps Cmd+Option+Left / Right to Back and Forward on macOS, Ctrl+Alt elsewhere', () => {
+  const back = {kind: 'history', direction: 'back'};
+  const forward = {kind: 'history', direction: 'forward'};
+  const mac = {meta: true, alt: true};
+  const win = {control: true, alt: true};
+
+  assert.deepEqual(windowTabKey(input('ArrowLeft', mac), 'darwin'), back);
+  assert.deepEqual(windowTabKey(input('ArrowRight', mac), 'darwin'), forward);
+
+  for (const platform of ['linux', 'win32']) {
+    assert.deepEqual(windowTabKey(input('ArrowLeft', win), platform), back);
+    assert.deepEqual(windowTabKey(input('ArrowRight', win), platform), forward);
+    assert.equal(windowTabKey(input('ArrowLeft', mac), platform), null);
+  }
+
+  // The text caret's own keys (by word, to the line's end, selecting) stay the caret's.
+  for (const mods of [
+    {},
+    {alt: true},
+    {meta: true},
+    {...mac, shift: true},
+    {...mac, control: true},
+    win,
+  ])
+    assert.equal(windowTabKey(input('ArrowLeft', mods), 'darwin'), null);
+
+  assert.equal(
+    windowTabKey({...input('ArrowLeft', mac), type: 'keyUp'}, 'darwin'),
+    null,
+  );
+});

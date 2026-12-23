@@ -355,6 +355,21 @@ test('regression: Space bindings, Shift+punctuation, UTF-8 hex, and Cmd+Shift+[]
     'Next tab',
   );
 
+  assert.equal(
+    findWindowReservation({key: 'ArrowLeft', mods: ['meta', 'alt']}, true),
+    'Back',
+  );
+
+  assert.equal(
+    findWindowReservation({key: 'ArrowRight', mods: ['ctrl', 'alt']}, false),
+    'Forward',
+  );
+
+  assert.equal(
+    findWindowReservation({key: 'ArrowLeft', mods: ['alt']}, true),
+    null,
+  );
+
   assert.deepEqual(parseTerminalKeyCombo('ctrl++'), {
     key: '+',
     mods: ['ctrl'],

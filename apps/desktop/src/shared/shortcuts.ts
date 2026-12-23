@@ -275,6 +275,20 @@ const SHORTCUT_DEFS = {
     icon: 'terminal',
     keys: both({mods: ['ctrl'], optional: ['shift'], ...at('Backquote')}),
   },
+  'nav-back': {
+    category: 'navigation',
+    label: 'Back',
+    description: 'Go back to the thread, tab or page you were on before.',
+    icon: 'arrow-left',
+    keys: cmd(typed('ArrowLeft'), ['alt']),
+  },
+  'nav-forward': {
+    category: 'navigation',
+    label: 'Forward',
+    description: 'Go forward again after going back.',
+    icon: 'arrow-right',
+    keys: cmd(typed('ArrowRight'), ['alt']),
+  },
 
   // Tabs & Panes
   'new-tab': {
@@ -738,14 +752,19 @@ export function matchesShortcut(
 }
 
 /**
- * Which tab or workspace a key press switches to: Ctrl+Tab / Ctrl+Shift+Tab and Cmd+Shift+] / [ (Ctrl elsewhere) the
- * next or previous tab, Cmd+1…9 the workspace in the rail. Main takes these on desktop, the page on the web.
+ * Where a key press switches to: Ctrl+Tab / Ctrl+Shift+Tab and Cmd+Shift+] / [ (Ctrl elsewhere) the next or previous
+ * tab, Cmd+1…9 the workspace in the rail, Cmd+Option+Left / Right (Ctrl+Alt elsewhere) back or forward through visit
+ * history. Main takes these on desktop, the page on the web.
  */
 export function tabSwitch(e: KeyPress, env: ShortcutEnv): TabKeyAction | null {
   // Previous before next: on a JIS keyboard the key that types [ sends code BracketRight,
   // so it would match next-tab by its code before prev-tab by its character.
   if (matchesShortcut('prev-tab', e, env)) return {kind: 'cycle', step: -1};
   if (matchesShortcut('next-tab', e, env)) return {kind: 'cycle', step: 1};
+  if (matchesShortcut('nav-back', e, env))
+    return {kind: 'history', direction: 'back'};
+  if (matchesShortcut('nav-forward', e, env))
+    return {kind: 'history', direction: 'forward'};
   if (
     !matchesShortcut('pick-workspace', e, env) &&
     !matchesShortcut('pick-workspace-9', e, env)

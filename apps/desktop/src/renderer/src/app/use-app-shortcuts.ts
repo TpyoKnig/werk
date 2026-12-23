@@ -38,6 +38,8 @@ interface Options {
   onCycleTab(step: 1 | -1): void;
   /** Cmd+1 to Cmd+9: that 1-based workspace in the rail. */
   onPickWorkspace(index: number): void;
+  /** Cmd+Option+Left / Right: a step through visit history, like the title-bar arrows. */
+  onHistory(direction: 'back' | 'forward'): void;
 }
 
 /** Listens on the window in the capture phase, so a focused terminal doesn't take the key first. */
@@ -79,6 +81,7 @@ export function useAppShortcuts({
   onSettingsKey,
   onCycleTab,
   onPickWorkspace,
+  onHistory,
 }: Options) {
   const palette = useRef<PaletteHandle>(null);
   const [quickOpen, setQuickOpen] = useState(false);
@@ -88,6 +91,7 @@ export function useAppShortcuts({
   const settingsKey = useLatest(onSettingsKey);
   const cycleTab = useLatest(onCycleTab);
   const pickWorkspace = useLatest(onPickWorkspace);
+  const stepHistory = useLatest(onHistory);
 
   // Ctrl+` flips between the conversation and a terminal, as in most editors. The shell never sees it.
   useCaptureKey(e => {
@@ -170,8 +174,8 @@ export function useAppShortcuts({
   }, !local);
 
   // Ctrl+Tab / Ctrl+Shift+Tab and Cmd+Shift+[ / ] switch tabs; Cmd+1…9 switches workspaces in the rail (Slack /
-  // Discord style). Sent by main on desktop so focused preview frames or browser tabs don't swallow them; caught here
-  // on the web.
+  // Discord style); Cmd+Option+Left / Right go back and forward. Sent by main on desktop so focused preview frames or
+  // browser tabs don't swallow them; caught here on the web.
   useEffect(
     () =>
       local?.onTabKey(action => {
@@ -179,9 +183,11 @@ export function useAppShortcuts({
         palette.current?.close();
         setQuickOpen(false);
         if (action.kind === 'cycle') cycleTab.current(action.step);
+        else if (action.kind === 'history')
+          stepHistory.current(action.direction);
         else pickWorkspace.current(action.index);
       }),
-    [local, cycleTab, pickWorkspace],
+    [local, cycleTab, pickWorkspace, stepHistory],
   );
 
   useCaptureKey(e => {
@@ -192,6 +198,7 @@ export function useAppShortcuts({
     palette.current?.close();
     setQuickOpen(false);
     if (action.kind === 'cycle') cycleTab.current(action.step);
+    else if (action.kind === 'history') stepHistory.current(action.direction);
     else pickWorkspace.current(action.index);
   }, !local);
 

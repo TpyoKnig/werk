@@ -32,6 +32,9 @@ import {panelShortcutLabel} from './panel-shortcut';
 import type {PanelDock} from './panel-state';
 import {useNavHistory} from './use-nav-history';
 
+const BACK_KEY = shortcutHint('nav-back');
+const FORWARD_KEY = shortcutHint('nav-forward');
+
 const History = createContext<ReturnType<typeof useNavHistory> | null>(null);
 
 export function Navigation({
@@ -124,7 +127,7 @@ export function WindowBar({
         <BarButton
           onClick={history?.back}
           disabled={!history?.canGoBack}
-          title="Back"
+          title={`Back (${BACK_KEY})`}
           aria-label="Back"
         >
           <ChevronLeftIcon size={15} />
@@ -132,7 +135,7 @@ export function WindowBar({
         <BarButton
           onClick={history?.forward}
           disabled={!history?.canGoForward}
-          title="Forward"
+          title={`Forward (${FORWARD_KEY})`}
           aria-label="Forward"
         >
           <ChevronRightIcon size={15} />

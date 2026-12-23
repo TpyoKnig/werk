@@ -1894,6 +1894,7 @@ export function App() {
       keys.current.cycleTab(step);
     },
     onPickWorkspace: n => keys.current.pickWorkspace(n),
+    onHistory: direction => navHistoryRef.current?.[direction](),
   });
 
   // Vim-style navigation, off unless chosen in Settings. Set up after the shortcuts above, so theirs run first.
