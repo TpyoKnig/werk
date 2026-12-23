@@ -4,9 +4,49 @@ import type {AppContext} from '../app-context';
 import type {StoredBot} from '../bots/bots';
 import {ModManager} from '../mods/mod-manager';
 import {ModStore} from '../mods/mod-store';
-import type {ModBotInfo} from '../mods/types';
+import type {ModBotInfo, ModDraftThreadInput} from '../mods/types';
 import {saveAttachment} from '../threads/attachments';
 import {botFolder} from './bots';
+
+/** Asks the clients to open a new thread's page with the mod's text in it. The user sends it, or doesn't. */
+export function draftModThread(
+  ctx: AppContext,
+  input: ModDraftThreadInput,
+  modName: string,
+): void {
+  const thread = input.threadId ? ctx.store.thread(input.threadId) : undefined;
+
+  if (input.threadId && !thread)
+    throw new Error(`There is no thread with id ${input.threadId}.`);
+
+  const projectId = input.projectId ?? thread?.projectId;
+  if (!projectId) throw new Error('threads.draft: pass projectId or threadId.');
+  const project = ctx.store.project(projectId);
+  if (!project || ctx.bots.ofProject(projectId))
+    throw new Error(
+      `There is no workspace a thread can start in: ${projectId}.`,
+    );
+
+  // Where the thread named works, if it's in that workspace and its worktree is still there; else the main checkout.
+  const near = thread?.projectId === projectId ? thread : undefined;
+  const worktree = project.worktrees?.find(
+    w =>
+      w.id === near?.worktreeId &&
+      (!ctx.env.cloudOnly || w.placement === 'cloud'),
+  );
+
+  ctx.events.push('modThreadDraft', {
+    modName,
+    projectId,
+    worktreeId: worktree?.id ?? null,
+    placement: worktree
+      ? (worktree.placement ?? 'local')
+      : ctx.env.cloudOnly
+        ? 'cloud'
+        : (near?.placement ?? 'local'),
+    prompt: input.prompt,
+  });
+}
 
 export function toModBotInfo(bot: StoredBot): ModBotInfo {
   return {
@@ -132,6 +172,7 @@ export async function composeMods(ctx: AppContext): Promise<ModManager> {
         },
         ctx.env.images,
       ),
+    draftThread: (input, modName) => draftModThread(ctx, input, modName),
     workspaceDirs: threadId => {
       const bot = ctx.bots.ofThread(threadId);
       if (!bot) return [];

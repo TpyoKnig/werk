@@ -128,6 +128,7 @@ import {type LinkPreviewResult, LinkPreviewUrl} from './link-preview.ts';
 import {
   ModCreateGroupInput,
   type ModEventPayload,
+  type ModThreadDraft,
   ModGroupId,
   ModId,
   ModRenameGroupInput,
@@ -1597,6 +1598,8 @@ export interface Pushes {
   modsUiChanged: null;
   /** Live event emitted by an active host mod via ctx.emit(event, data). */
   modEvent: ModEventPayload;
+  /** A mod asked for a new thread: open that place's new-thread page with the text in its box, unsent. */
+  modThreadDraft: ModThreadDraft;
   /** A thread's schedule was added, changed, removed or ran; schedule views should fetch again. */
   threadRoutinesChanged: null;
   /** The user asked to see a thread from outside the window (a notification): show it in front of any page. */

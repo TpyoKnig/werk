@@ -48,6 +48,7 @@ import type {
   ModBotInfo,
   ModCommandDef,
   ModDeliverMessage,
+  ModDraftThreadInput,
   ModPanelDef,
   ModProjectInfo,
   ModRailPageDef,
@@ -114,6 +115,7 @@ export interface ModManagerDeps {
     input: ModSaveAttachmentInput,
   ): Promise<Attachment>;
   workspaceDirs(threadId: string): ModWorkspaceDir[];
+  draftThread(input: ModDraftThreadInput, modName: string): void;
 }
 
 interface DiscoveredMod {
@@ -146,8 +148,37 @@ interface ActiveMod {
   threadBadges: Map<string, Map<string, ModThreadBadgeInput>>;
   statusPills: Map<string, ModStatusPillInput>;
   starting: boolean;
+  /** Commands, menu items and RPC calls being handled now: what a user's click runs. */
+  handling: number;
   errorCount: number;
   lastError?: string;
+}
+
+const MAX_DRAFT = 50_000;
+
+/** Checks what a mod passed to `ctx.threads.draft`, which arrives from untyped JS. */
+function parseDraftInput(input: unknown): ModDraftThreadInput {
+  if (!input || typeof input !== 'object')
+    throw new Error('threads.draft: expected an object with a prompt.');
+  const raw = input as Record<string, unknown>;
+
+  for (const key of ['prompt', 'projectId', 'threadId'])
+    if (raw[key] !== undefined && typeof raw[key] !== 'string')
+      throw new Error(`threads.draft: ${key} must be a string.`);
+
+  const {prompt, projectId, threadId} = raw as Partial<ModDraftThreadInput>;
+  const text = prompt?.trim();
+  if (!text) throw new Error('threads.draft: prompt is required.');
+  if (text.length > MAX_DRAFT)
+    throw new Error(
+      `threads.draft: prompt is longer than ${MAX_DRAFT} characters.`,
+    );
+
+  return {
+    prompt: text,
+    ...(projectId && {projectId}),
+    ...(threadId && {threadId}),
+  };
 }
 
 function errorMessage(err: unknown): string {
@@ -900,11 +931,15 @@ export class ModManager {
       );
     }
 
+    active.handling += 1;
+
     try {
       return await target.run(context);
     } catch (err) {
       this.recordRuntimeError(input.modId, active, err);
       throw err;
+    } finally {
+      active.handling -= 1;
     }
   }
 
@@ -922,11 +957,15 @@ export class ModManager {
       throw new Error(`Mod "${modId}" has no RPC method "${method}".`);
     }
 
+    active.handling += 1;
+
     try {
       return await handler(payload);
     } catch (err) {
       this.recordRuntimeError(modId, active, err);
       throw err;
+    } finally {
+      active.handling -= 1;
     }
   }
 
@@ -1531,6 +1570,17 @@ export class ModManager {
 
           return this.deps.workspaceDirs(threadId);
         },
+        draft: async input => {
+          requirePerm('threads.draft');
+
+          // It takes over the window, so only in answer to something: not from a timer or a finished turn.
+          if (!active.handling)
+            throw new Error(
+              'threads.draft only works while the mod handles a command, menu item or RPC call.',
+            );
+
+          this.deps.draftThread(parseDraftInput(input), item.manifest.name);
+        },
       },
       emit: (event, data) => {
         if (this.active.get(modId) !== active) return;
@@ -1656,6 +1706,7 @@ export class ModManager {
         threadBadges: new Map(),
         statusPills: new Map(),
         starting: true,
+        handling: 0,
         errorCount: 0,
       };
 

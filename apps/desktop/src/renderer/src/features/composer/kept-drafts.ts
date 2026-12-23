@@ -3,7 +3,7 @@ import {useSyncExternalStore} from 'react';
 import {markFreshlyOpened} from '@/lib/archive';
 import {viewState} from '@/lib/view-state';
 
-import type {Segment} from './segments';
+import {type Segment, segmentsToText} from './segments';
 
 /** Where unsent text is kept between runs of the app, in the host's view state. */
 const KEY = 'drafts';
@@ -213,6 +213,28 @@ export function onResetDraft(fn: (key: string) => void): () => void {
   window.addEventListener(RESET_DRAFT_EVENT, listener);
 
   return () => window.removeEventListener(RESET_DRAFT_EVENT, listener);
+}
+
+/** Fired when text is put in a page's box from outside it; `detail` is its key. The box reads it again. */
+const FILL_DRAFT_EVENT = 'n8n-werk:fill-draft';
+
+/** Puts `text` in a new thread's box, after anything already typed there, and only once. */
+export function fillDraft(key: string, text: string): void {
+  const had = keptDrafts.get(key) ?? [];
+  const typed = segmentsToText(had);
+
+  if (!typed.includes(text))
+    keptDrafts.set(key, typed.trim() ? [...had, '\n\n', text] : [text]);
+
+  window.dispatchEvent(new CustomEvent(FILL_DRAFT_EVENT, {detail: key}));
+}
+
+/** Runs `fn` with the key of each box filled from outside. */
+export function onFillDraft(fn: (key: string) => void): () => void {
+  const listener = (e: Event) => fn((e as CustomEvent<string>).detail);
+  window.addEventListener(FILL_DRAFT_EVENT, listener);
+
+  return () => window.removeEventListener(FILL_DRAFT_EVENT, listener);
 }
 
 /** The last list of new threads' keys handed out, so a read with nothing changed returns the same array. */

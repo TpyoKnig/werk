@@ -43,6 +43,16 @@ export interface ModDeliverMessage {
   external?: ExternalOrigin;
 }
 
+/** What a mod asks to have written in a new thread's box; the host checks every field. */
+export interface ModDraftThreadInput {
+  /** The text put in the box, for the user to edit and send. */
+  prompt: string;
+  /** Workspace to open it in; its main checkout unless `threadId` is in it. */
+  projectId?: string;
+  /** A command or menu context's threadId: the new thread opens where that one works. */
+  threadId?: string;
+}
+
 export interface ModSaveAttachmentInput {
   name: string;
   mediaType: string;
@@ -189,6 +199,11 @@ export interface HostModContext {
       input: ModSaveAttachmentInput,
     ): Promise<Attachment>;
     workspaceDirs(threadId: string): ModWorkspaceDir[];
+    /**
+     * Opens a new thread's page with `prompt` in its box; nothing runs until the user sends it. Only while the mod
+     * is handling a command, menu item or RPC call. Needs `threads.draft`.
+     */
+    draft(input: ModDraftThreadInput): Promise<void>;
   };
   /** Pushes a live event to any mounted UI slot for this mod. */
   emit(event: string, data?: unknown): void;

@@ -38,7 +38,7 @@ A **mod** is a folder containing a `mod.json` manifest and a `host.ts` entrypoin
 ```
 
 - `id`: lowercase kebab-case (`/^[a-z0-9][a-z0-9-]{0,63}$/`).
-- `permissions`: declare everything the mod uses — **enforced at runtime**. Valid values: `ui.slots`, `workspace.read`, `threads.events`, `threads.deliver`, `threads.approvals`, `threads.attachments`, `bots.read`, `bots.events`, `bots.prompt`, `network`.
+- `permissions`: declare everything the mod uses — **enforced at runtime**. Valid values: `ui.slots`, `workspace.read`, `threads.events`, `threads.deliver`, `threads.draft`, `threads.approvals`, `threads.attachments`, `bots.read`, `bots.events`, `bots.prompt`, `network`.
 - `secrets`: keys must match `/^[A-Z][A-Z0-9_]{0,63}$/`. **Never** ask the user to paste secrets into chat or hardcode them in files. Declare them in `mod.json`, read them via `ctx.secrets.get('KEY')`, and tell the user to enter them in **Settings → Mods** (where they are stored encrypted).
 
 ## Host entrypoint (`host.ts`)
@@ -131,7 +131,7 @@ export default {
 - `ctx.workspace`: `projects()` (id, name, dirs), `threads(projectId?)` (id, title, projectId, branch, running, updatedAt)
 - `ctx.onThreadEvent(fn)`, `ctx.onTurnFinished(fn)`, `ctx.onBotEvent(fn)`, `ctx.extendBotPrompt(fn)`
 - `ctx.bots`: `all()`, `get(id)`, `ofThread(threadId)`, `deliver(threadId, {text, attachments?, external?})`
-- `ctx.threads`: `events(threadId)`, `running(threadId)`, `owner(threadId)`, `respondApproval(threadId, msg)`, `saveAttachment(threadId, input)`, `workspaceDirs(threadId)`
+- `ctx.threads`: `events(threadId)`, `running(threadId)`, `owner(threadId)`, `respondApproval(threadId, msg)`, `saveAttachment(threadId, input)`, `workspaceDirs(threadId)`, `draft({prompt, projectId?, threadId?})` (needs `threads.draft`: opens a new thread's page with `prompt` in its box; the user reads, edits and sends it, so it runs with their usual model and access. Pass the command/menu `context.threadId` to open it where that thread works, or a `projectId` for that workspace's main checkout. Only works while handling a command, menu item or RPC call. It returns nothing, as no thread exists until the user sends. Does nothing in the CLI)
 - `ctx.log`: `info(...)`, `warn(...)`, `error(...)`
 
 ## Choosing between ViewSpec and sandboxed HTML

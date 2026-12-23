@@ -296,6 +296,7 @@ import {useAppState} from './use-app-state';
 import {useCheckoutGit} from './use-checkout-git';
 import {useCloudProgress} from './use-cloud-progress';
 import {useItemsDerived} from './use-items-derived';
+import {useModThreadDraft} from './use-mod-thread-draft';
 import {
   isHubPage,
   type NavLocation,
@@ -1721,6 +1722,7 @@ export function App() {
   };
 
   useUpdateNotice(local, () => openSettings('updates'));
+  useModThreadDraft();
   // A server's name on its sign-in card opens it here.
   const openMcpSettings = () => openSettings('mcp');
 

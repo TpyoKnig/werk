@@ -47,6 +47,7 @@ async function createHarness(workspaceRoots: WorkspaceModRoot[] = []) {
   const store = await ModStore.open(storage.documents, cipher);
 
   const delivered: Array<{threadId: string; message: ModDeliverMessage}> = [];
+  const drafted: unknown[] = [];
   const approvals: Array<{
     threadId: string;
     requestId: string;
@@ -77,6 +78,7 @@ async function createHarness(workspaceRoots: WorkspaceModRoot[] = []) {
 
       return `q-${delivered.length}`;
     },
+    draftThread: (input, modName) => void drafted.push({...input, modName}),
     events: () => [],
     running: () => false,
     threadOwner: threadId => (threadId === bot.threadId ? {bot} : undefined),
@@ -97,6 +99,7 @@ async function createHarness(workspaceRoots: WorkspaceModRoot[] = []) {
   });
 
   return {
+    drafted,
     dataDir,
     userDir: join(dataDir, 'mods'),
     storage,
@@ -727,6 +730,7 @@ test('registers UI slots (panel, rail, command, thread badge/menu, status pills)
       size: 1,
     }),
     workspaceDirs: () => [],
+    draftThread: () => {},
   });
 
   const modDir = join(h.userDir, 'rig-panel');
@@ -1133,6 +1137,84 @@ test('enforces declared permissions, re-reviews edited workspace mods, and suppo
   const guarded = refreshed.mods.find(m => m.id === 'ws-guarded')!;
   assert.equal(guarded.approved, false);
   assert.equal(guarded.status, 'needs-review');
+
+  await h.manager.stop();
+});
+
+test('ctx.threads.draft needs threads.draft and only works while the mod handles something', async () => {
+  const h = await createHarness();
+
+  for (const [id, permissions] of [
+    ['no-draft', ['threads.events']],
+    ['can-draft', ['threads.draft']],
+  ] as const) {
+    const dir = join(h.userDir, id);
+    mkdirSync(dir, {recursive: true});
+    writeFileSync(
+      join(dir, 'mod.json'),
+      JSON.stringify({
+        id,
+        name: id,
+        description: 'd',
+        host: 'host.ts',
+        permissions,
+      }),
+    );
+
+    writeFileSync(
+      join(dir, 'host.ts'),
+      `export default {
+        onStart(ctx: any) {
+          const draft = (input: unknown) => ctx.threads.draft(input).then(() => 'ok', (e: Error) => e.message);
+          let later: string | undefined;
+          ctx.rpc.handle('draft', draft);
+          ctx.rpc.handle('soon', () => { setTimeout(async () => { later = await draft({prompt: 'p'}); }, 5); });
+          ctx.rpc.handle('later', () => later);
+        },
+      };`,
+    );
+  }
+
+  await h.manager.start();
+  const rpc = (id: string, method: string, payload?: unknown) =>
+    h.manager.callRpc(id, method, payload);
+
+  assert.match(
+    String(await rpc('no-draft', 'draft', {prompt: 'p'})),
+    /requires the "threads.draft" permission/,
+  );
+
+  assert.equal(
+    await rpc('can-draft', 'draft', {prompt: '  Review PR 1 ', threadId: 't1'}),
+    'ok',
+  );
+
+  assert.deepEqual(h.drafted, [
+    {prompt: 'Review PR 1', threadId: 't1', modName: 'can-draft'},
+  ]);
+
+  for (const bad of [
+    undefined,
+    {},
+    {prompt: ' '},
+    {prompt: 5},
+    {prompt: 'p', projectId: 1},
+    {prompt: 'x'.repeat(50_001)},
+  ])
+    assert.match(
+      String(await rpc('can-draft', 'draft', bad)),
+      /^threads.draft:/,
+    );
+
+  // From a timer, after the call has returned, it is refused.
+  await rpc('can-draft', 'soon');
+  await new Promise(r => setTimeout(r, 40));
+  assert.match(
+    String(await rpc('can-draft', 'later')),
+    /only works while the mod handles/,
+  );
+
+  assert.equal(h.drafted.length, 1);
 
   await h.manager.stop();
 });

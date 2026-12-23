@@ -35,6 +35,7 @@ import {ModCodeViewer} from './mod-code-viewer';
 const PERMISSION_LABELS: Record<ModPermission, string> = {
   'threads.events': 'Watch thread activity',
   'threads.deliver': 'Send messages into bot threads',
+  'threads.draft': 'Open a new thread with a prompt filled in',
   'threads.approvals': 'Answer approval prompts',
   'threads.attachments': 'Save and read thread attachments',
   'bots.read': 'See your bots',

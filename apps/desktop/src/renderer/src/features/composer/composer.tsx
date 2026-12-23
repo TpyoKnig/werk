@@ -32,7 +32,7 @@ import {isShortcut, shortcutHint} from '@/lib/shortcuts';
 import {cn} from '@/lib/utils';
 
 import {ComposerInput, type ComposerInputHandle} from './composer-input';
-import {keptDrafts, onResetDraft} from './kept-drafts';
+import {keptDrafts, onFillDraft, onResetDraft} from './kept-drafts';
 import {keepSentPast, shownPromptSuggestion} from './prompt-suggestion';
 import {imageTokensToSegments, type Segment, segmentsToText} from './segments';
 import type {Attachments, PendingAttachment} from './use-attachments';
@@ -257,6 +257,17 @@ export function Composer({
       onResetDraft(key => {
         if (key !== draftKey) return;
         setDraft({key, segments: []});
+        setResets(n => n + 1);
+      }),
+    [draftKey],
+  );
+
+  // A mod filled this page's box while it was open: show what's kept now, in a fresh input.
+  useEffect(
+    () =>
+      onFillDraft(key => {
+        if (key !== draftKey) return;
+        setDraft({key, segments: keptDrafts.get(key) ?? []});
         setResets(n => n + 1);
       }),
     [draftKey],

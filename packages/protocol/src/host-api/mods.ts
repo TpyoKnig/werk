@@ -28,6 +28,7 @@ export type ModSecretSpec = z.infer<typeof ModSecretSpec>;
 export const ModPermission = z.enum([
   'threads.events',
   'threads.deliver',
+  'threads.draft',
   'threads.approvals',
   'threads.attachments',
   'bots.read',
@@ -270,6 +271,15 @@ export const ModUiActionInput = z.object({
   context: ModRenderContext.optional(),
 });
 export type ModUiActionInput = z.infer<typeof ModUiActionInput>;
+
+/** A new thread a mod asked to have written for the user: the place whose new-thread page opens, and its text. */
+export interface ModThreadDraft {
+  modName: string;
+  projectId: string;
+  worktreeId: string | null;
+  placement: 'local' | 'cloud';
+  prompt: string;
+}
 
 /** Live event pushed by an active host mod via `ctx.emit(event, data)`. */
 export interface ModEventPayload {
