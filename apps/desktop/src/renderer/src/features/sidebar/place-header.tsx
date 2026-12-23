@@ -297,8 +297,9 @@ export function PlaceHeader({
     ? `${FINISHED_WORD[finished]}${lastActive > 0 ? ` · last active ${relativeTime(lastActive)}` : ''}`
     : null;
 
+  // A project's Threads row is a heading, not a place: it has no icon.
   const placeIcon =
-    isBoard || closedReason ? (
+    kind === 'folder' ? null : isBoard || closedReason ? (
       <Tooltip>
         <TooltipTrigger
           render={

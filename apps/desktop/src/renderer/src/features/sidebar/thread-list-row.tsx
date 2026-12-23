@@ -254,6 +254,7 @@ export const ThreadListRow = memo(function ThreadListRow({
             sidebar; an age, which has no column around it, keeps 8px. */}
       <span
         role="presentation"
+        data-row-end={mark ? 'mark' : 'age'}
         className={cn(
           'flex h-full shrink-0 cursor-pointer items-center pr-2',
           mark ? 'w-6 justify-center' : 'pl-1',
