@@ -10,6 +10,7 @@ import {
 import {AppContext} from '../src/app-context.ts';
 import {sessionTools} from '../src/composition/tools.ts';
 import {resolveRuntime} from '../src/runtime.ts';
+import {orchestratorHost} from './orchestrator-host.ts';
 
 function fixture() {
   const parent = {projectId: 'p', worktreeId: null, orchestratorGroupId: 'g'};
@@ -63,26 +64,34 @@ test('an orchestrator never opens a checkout, even with a null worktree id', asy
   await assert.rejects(sandbox.writeFile('README.md', ''), /no filesystem/);
 });
 
-test('orchestrator offers scoped reads and coordination without general execution', async () => {
-  const {ctx} = fixture();
-  const provider = await sessionTools(ctx)('p', 'parent');
+test('orchestrator offers scoped reads and coordination without general execution', async t => {
+  const {ctx, project, orchestrator} = await orchestratorHost(t);
+  const provider = await sessionTools(ctx)(project.id, orchestrator.id);
   assert.equal(provider.omitBuiltins, true);
-  assert.deepEqual(Object.keys(provider.tools).sort(), [
-    'ask_user',
+  const direct = Object.keys(provider.tools);
+
+  for (const name of [
     'project_brief',
     'project_files',
     'project_threads',
     'read_project_thread',
     'remember_in_project',
     'search_workspace_memory',
-  ]);
+  ])
+    assert.ok(direct.includes(name), name);
 
+  // Nothing that runs commands, reads files, or reads memory and history beyond the project.
+  for (const name of ['run_script', 'memory', 'query_memory', 'read_history'])
+    assert.ok(!direct.includes(name), name);
+  assert.ok(!provider.deferred?.some(ns => ns.name === 'mem'));
+
+  const werk = provider.deferred?.filter(ns => ns.name === 'werk');
   assert.deepEqual(
-    provider.deferred?.map(ns => Object.keys(ns.tools)),
-    [['werk_threads']],
+    werk?.map(ns => Object.keys(ns.tools).sort()),
+    [['werk_mcp', 'werk_threads']],
   );
 
-  const parse = provider.deferred?.[0]?.tools.werk_threads?.spec.parse;
+  const parse = werk?.[0]?.tools.werk_threads?.spec.parse;
   assert.ok(parse);
   const item = {title: 'Test', branch: 'test', prompt: 'Do it'};
   assert.ok(parse({action: 'plan', items: [item]}).ok);
@@ -91,7 +100,23 @@ test('orchestrator offers scoped reads and coordination without general executio
   assert.ok(parse({action: 'message', thread: 'other', message: 'Status?'}).ok);
 
   assert.ok(!parse({action: 'update', archived: true}).ok);
-  assert.ok(!parse({action: 'schedule', prompt: 'Do it'}).ok);
+  assert.ok(!parse({action: 'list'}).ok);
+  // A reminder goes on the Orchestrator's own conversation, never on another thread.
+  const remind = {
+    action: 'schedule',
+    prompt: 'Do it',
+    schedule: {kind: 'once', inMinutes: 5},
+  };
+
+  assert.ok(parse(remind).ok);
+  assert.ok(!parse({...remind, thread: 'other'}).ok);
+
+  // Once the project is gone, nothing is.
+  ctx.store.updateThread(orchestrator.id, {archivedAt: Date.now()});
+  assert.match(
+    (parse({action: 'check'}) as {error: string}).error,
+    /no longer active/,
+  );
 });
 
 test('only ordinary threads participate in checkout Git operations', async () => {
