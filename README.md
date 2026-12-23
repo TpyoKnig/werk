@@ -80,9 +80,13 @@ If you run the AppImage directly instead, add the profile yourself from the fold
 
 ```sh
 APP=$(readlink -f n8n-Werk-linux-x86_64.AppImage)
-printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile n8n-werk "%s" flags=(unconfined) {\n  userns,\n}\n' "$APP" \
-  | sudo tee /etc/apparmor.d/n8n-werk >/dev/null
-sudo apparmor_parser -r /etc/apparmor.d/n8n-werk
+NAME="n8n-werk-$(printf '%s' "$APP" | cksum | cut -d' ' -f1)"
+case "$APP" in
+  *[\"*?@^{}\[\]]*) echo 'Move the AppImage to a path without "*?@^{}[] characters.' ;;
+  *) printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile %s "%s" flags=(unconfined) {\n  userns,\n}\n' "$NAME" "$APP" \
+      | sudo tee "/etc/apparmor.d/$NAME" >/dev/null &&
+      sudo apparmor_parser -r "/etc/apparmor.d/$NAME" ;;
+esac
 ```
 
 ## Getting started
