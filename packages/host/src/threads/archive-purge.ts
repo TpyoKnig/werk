@@ -136,15 +136,16 @@ export async function destroyThread(
   ctx.queue.clear(id);
   await ctx.store.deleteThread(id);
 
-  if (ctx.storage.blobs) {
-    await deleteThreadBlobs(ctx.storage.blobs, id).catch(err => {
-      console.warn(`Couldn't delete cloud blobs for thread ${id}:`, err);
-    });
-  }
-
+  // Ahead of the blobs: the box's id went with the thread, and `destroy` records it first.
   if (meta.placement === 'cloud') {
     await ctx.cloud.destroy(id, meta.cloudBoxId).catch(err => {
       console.warn(`Couldn't destroy cloud box for thread ${id}:`, err);
+    });
+  }
+
+  if (ctx.storage.blobs) {
+    await deleteThreadBlobs(ctx.storage.blobs, id).catch(err => {
+      console.warn(`Couldn't delete cloud blobs for thread ${id}:`, err);
     });
   }
 
@@ -604,6 +605,9 @@ export class ArchivePurger {
     if (this.inFlight) return this.inFlight;
 
     const p = (async () => {
+      // Cloud boxes whose delete failed or was cut off.
+      await this.ctx.cloud.retryDeletes();
+
       const now = Date.now();
       const gcState = await readStorageGcState(this.ctx.storage.documents);
       const isUpgradeGc = gcState.version < STORAGE_GC_VERSION;
