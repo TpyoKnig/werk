@@ -588,6 +588,8 @@ export function sessionTools(ctx: AppContext): ExtraTools {
                 threadDir: store.attachmentsDir(threadId),
                 onOpen: () =>
                   ctx.telemetry.track('browser_opened', {source: 'agent'}),
+                // browser_run's script runs inside this process.
+                noScripts: env.sandboxOnly,
               }),
             ]
           : []),

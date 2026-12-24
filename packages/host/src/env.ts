@@ -195,6 +195,11 @@ export interface HostEnv {
    * offer threads.
    */
   cloudOnly?: boolean;
+  /**
+   * Set when commands run in a sandbox apart from this process (the server's box): nothing an agent or the user writes
+   * may run here. Script mode, Mods, browser scripts and project scripts and hooks are off.
+   */
+  sandboxOnly?: boolean;
   /** Multi-tenant account id, used to tag server-managed cloud sandboxes so billing and cleanup can group them. */
   accountId?: string;
   /** Where OAuth callbacks for remote MCP servers return; defaults to a local 127.0.0.1 callback server. */

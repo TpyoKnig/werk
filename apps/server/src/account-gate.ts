@@ -14,20 +14,11 @@ import {
 } from '@n8n-werk/host';
 import {API_ROUTES} from '@n8n-werk/protocol/constants';
 import {decodeWire, encodeWire} from '@n8n-werk/protocol/host-api/wire';
-import {
-  type BoxExecOptions,
-  CLOUD_PROVIDER_EXEC_STREAM_PATH,
-  CLOUD_PROVIDER_PTY_KILL_PATH,
-  CLOUD_PROVIDER_PTY_OPEN_PATH,
-  CLOUD_PROVIDER_PTY_RESIZE_PATH,
-  CLOUD_PROVIDER_PTY_WRITE_PATH,
-  CLOUD_PROVIDER_RPC_PATH,
-  serializeCloudProviderError,
-} from '@n8n-werk/sandbox';
 
 import type {AccountHosts} from './account-hosts';
 import type {AccountDirectory} from './accounts';
 import type {Gate} from './http';
+import {cloudProviderRoutes} from './provider-routes';
 import {
   assertSameOriginMutation,
   clearSessionCookieHeaders,
@@ -521,266 +512,26 @@ export function accountGate(
         return true;
       }
 
-      if (method === 'POST' && path === CLOUD_PROVIDER_RPC_PATH) {
-        const found = await session(req);
-        const body = (await readJson(
-          req,
-          10 * 1024 * 1024,
-          32 * 1024 * 1024,
-        )) as {
-          op?: unknown;
-          args?: unknown;
-        };
-
-        if (typeof body?.op !== 'string' || !Array.isArray(body.args)) {
-          throw new HttpError(400, 'Expected {op, args}.');
-        }
-
-        try {
-          const value = await hosts.cloudProviderRpc(
-            found.accountId,
-            body.op,
-            body.args,
-          );
-
-          send(res, 200, {ok: true, value: value ?? null}, req);
-        } catch (err) {
-          send(res, 200, serializeCloudProviderError(err), req);
-        }
-
-        return true;
-      }
-
-      if (method === 'POST' && path === CLOUD_PROVIDER_EXEC_STREAM_PATH) {
-        const found = await session(req);
+      const provided = await cloudProviderRoutes(req, res, path, async () => {
+        const {accountId} = await session(req);
         const token = requestToken(req);
-        const body = (await readJson(req, 2 * 1024 * 1024)) as {
-          id?: unknown;
-          command?: unknown;
-          opts?: Pick<
-            BoxExecOptions,
-            'cwd' | 'env' | 'timeoutMs' | 'shell' | 'maxOutputBytes'
-          >;
+
+        return {
+          rpc: (op, args) => hosts.cloudProviderRpc(accountId, op, args),
+          exec: (id, command, opts) =>
+            hosts.cloudProviderExecStream(accountId, id, command, opts),
+          openPty: (id, opts) => hosts.openCloudPty(accountId, id, opts),
+          writePty: (ptyId, data) =>
+            hosts.writeCloudPty(accountId, ptyId, data),
+          resizePty: (ptyId, cols, rows) =>
+            hosts.resizeCloudPty(accountId, ptyId, cols, rows),
+          killPty: ptyId => hosts.killCloudPty(accountId, ptyId),
+          stillAllowed: async () =>
+            Boolean(await directory.authenticate(token)),
         };
+      });
 
-        if (typeof body?.id !== 'string' || typeof body?.command !== 'string') {
-          throw new HttpError(400, 'Expected {id, command, opts?}.');
-        }
-
-        res.writeHead(200, {
-          'content-type': 'application/x-ndjson',
-          'cache-control': 'no-cache, no-transform',
-          'x-accel-buffering': 'no',
-        });
-
-        const ac = new AbortController();
-        res.on('close', () => {
-          if (!res.writableEnded) ac.abort();
-        });
-
-        const writeFrame = (frame: unknown) => {
-          if (!res.writableEnded) res.write(`${JSON.stringify(frame)}\n`);
-        };
-
-        const beat = setInterval(() => {
-          if (res.writableEnded || res.destroyed) return;
-          void directory
-            .authenticate(token)
-            .then(still => {
-              if (res.writableEnded || res.destroyed) return;
-
-              if (!still) {
-                ac.abort();
-                res.end();
-
-                return;
-              }
-
-              writeFrame({type: 'ping'});
-            })
-            .catch(() => {});
-        }, 20_000);
-
-        beat.unref?.();
-
-        try {
-          const value = await hosts.cloudProviderExecStream(
-            found.accountId,
-            body.id,
-            body.command,
-            {
-              ...body.opts,
-              signal: ac.signal,
-              onChunk: data => writeFrame({type: 'chunk', data}),
-            },
-          );
-
-          writeFrame({type: 'result', value});
-        } catch (err) {
-          if (!ac.signal.aborted) {
-            writeFrame({type: 'error', ...serializeCloudProviderError(err)});
-          }
-        } finally {
-          clearInterval(beat);
-          if (!res.writableEnded) res.end();
-        }
-
-        return true;
-      }
-
-      if (method === 'POST' && path === CLOUD_PROVIDER_PTY_OPEN_PATH) {
-        const found = await session(req);
-        const token = requestToken(req);
-        const body = (await readJson(req, 256 * 1024)) as {
-          id?: unknown;
-          cwd?: unknown;
-          cols?: unknown;
-          rows?: unknown;
-          env?: Record<string, string>;
-        };
-
-        if (
-          typeof body?.id !== 'string' ||
-          typeof body?.cwd !== 'string' ||
-          typeof body?.cols !== 'number' ||
-          typeof body?.rows !== 'number'
-        ) {
-          throw new HttpError(400, 'Expected {id, cwd, cols, rows, env?}.');
-        }
-
-        res.writeHead(200, {
-          'content-type': 'application/x-ndjson',
-          'cache-control': 'no-cache, no-transform',
-          'x-accel-buffering': 'no',
-        });
-
-        const writeFrame = (frame: unknown) => {
-          if (!res.writableEnded) res.write(`${JSON.stringify(frame)}\n`);
-        };
-
-        let ptyId: string | undefined;
-        let closed = false;
-
-        const beat = setInterval(() => {
-          if (res.writableEnded || res.destroyed) return;
-          void directory
-            .authenticate(token)
-            .then(still => {
-              if (res.writableEnded || res.destroyed) return;
-
-              if (!still) {
-                if (ptyId) hosts.killCloudPty(found.accountId, ptyId);
-                res.end();
-
-                return;
-              }
-
-              writeFrame({type: 'ping'});
-            })
-            .catch(() => {});
-        }, 20_000);
-
-        beat.unref?.();
-
-        const cleanup = () => {
-          closed = true;
-          clearInterval(beat);
-          if (ptyId) hosts.killCloudPty(found.accountId, ptyId);
-        };
-
-        res.on('close', cleanup);
-
-        try {
-          const opened = await hosts.openCloudPty(found.accountId, body.id, {
-            cwd: body.cwd,
-            cols: body.cols,
-            rows: body.rows,
-            ...(body.env && {env: body.env}),
-            onData: data => writeFrame({type: 'data', data}),
-            onExit: exitCode => {
-              clearInterval(beat);
-              writeFrame({type: 'exit', exitCode});
-              if (!res.writableEnded) res.end();
-            },
-          });
-
-          ptyId = opened.ptyId;
-
-          if (closed) {
-            hosts.killCloudPty(found.accountId, ptyId);
-            if (!res.writableEnded) res.end();
-          } else {
-            writeFrame({type: 'opened', ptyId});
-          }
-        } catch (err) {
-          clearInterval(beat);
-          writeFrame({type: 'error', ...serializeCloudProviderError(err)});
-          if (!res.writableEnded) res.end();
-        }
-
-        return true;
-      }
-
-      if (method === 'POST' && path === CLOUD_PROVIDER_PTY_WRITE_PATH) {
-        const found = await session(req);
-        const body = (await readJson(req, 1024 * 1024)) as {
-          ptyId?: unknown;
-          data?: unknown;
-        };
-
-        if (typeof body?.ptyId !== 'string' || typeof body?.data !== 'string') {
-          throw new HttpError(400, 'Expected {ptyId, data}.');
-        }
-
-        const ok = hosts.writeCloudPty(found.accountId, body.ptyId, body.data);
-        if (!ok) throw new HttpError(404, 'Terminal session not found.');
-        send(res, 200, {ok: true});
-
-        return true;
-      }
-
-      if (method === 'POST' && path === CLOUD_PROVIDER_PTY_RESIZE_PATH) {
-        const found = await session(req);
-        const body = (await readJson(req, 64 * 1024)) as {
-          ptyId?: unknown;
-          cols?: unknown;
-          rows?: unknown;
-        };
-
-        if (
-          typeof body?.ptyId !== 'string' ||
-          typeof body?.cols !== 'number' ||
-          typeof body?.rows !== 'number'
-        ) {
-          throw new HttpError(400, 'Expected {ptyId, cols, rows}.');
-        }
-
-        const ok = hosts.resizeCloudPty(
-          found.accountId,
-          body.ptyId,
-          body.cols,
-          body.rows,
-        );
-
-        if (!ok) throw new HttpError(404, 'Terminal session not found.');
-        send(res, 200, {ok: true});
-
-        return true;
-      }
-
-      if (method === 'POST' && path === CLOUD_PROVIDER_PTY_KILL_PATH) {
-        const found = await session(req);
-        const body = (await readJson(req, 64 * 1024)) as {ptyId?: unknown};
-
-        if (typeof body?.ptyId !== 'string') {
-          throw new HttpError(400, 'Expected {ptyId}.');
-        }
-
-        hosts.killCloudPty(found.accountId, body.ptyId);
-        send(res, 200, {ok: true});
-
-        return true;
-      }
+      if (provided) return true;
 
       const end = /^\/api\/sessions\/([0-9a-f]+)$/.exec(path);
 

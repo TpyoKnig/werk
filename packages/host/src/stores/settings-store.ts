@@ -262,6 +262,12 @@ const DEFAULTS: StoredSettings = {
   defaultModelId: null,
 };
 
+/** Flags for features that run what an agent or the user writes inside the host's own process. */
+const IN_PROCESS_CODE_FLAGS: ReadonlySet<FeatureFlagId> = new Set([
+  'scriptMode',
+  'mods',
+]);
+
 /** The documents settings are kept in. */
 const SETTINGS = 'settings.json';
 const AUTH = 'auth.json';
@@ -272,6 +278,7 @@ export class SettingsStore {
   private readonly flagDefaults: HostEnv['featureFlags'];
   private readonly cloudManaged: boolean;
   private readonly cloudOnly: boolean;
+  private readonly sandboxOnly: boolean;
   private readonly dataDir: string;
   private readonly installHostId: string;
 
@@ -290,7 +297,12 @@ export class SettingsStore {
   private constructor(
     env: Pick<
       HostEnv,
-      'dataDir' | 'cipher' | 'featureFlags' | 'cloudProvider' | 'cloudOnly'
+      | 'dataDir'
+      | 'cipher'
+      | 'featureFlags'
+      | 'cloudProvider'
+      | 'cloudOnly'
+      | 'sandboxOnly'
     >,
     docs?: DocumentStore,
   ) {
@@ -299,6 +311,7 @@ export class SettingsStore {
     this.flagDefaults = env.featureFlags;
     this.cloudManaged = Boolean(env.cloudProvider || env.cloudOnly);
     this.cloudOnly = Boolean(env.cloudOnly);
+    this.sandboxOnly = Boolean(env.sandboxOnly);
     this.dataDir = env.dataDir;
     this.installHostId = hostId(env.dataDir);
     this.data = {...DEFAULTS, credentials: [], models: []};
@@ -307,7 +320,12 @@ export class SettingsStore {
   static async open(
     env: Pick<
       HostEnv,
-      'dataDir' | 'cipher' | 'featureFlags' | 'cloudProvider' | 'cloudOnly'
+      | 'dataDir'
+      | 'cipher'
+      | 'featureFlags'
+      | 'cloudProvider'
+      | 'cloudOnly'
+      | 'sandboxOnly'
     >,
     docs?: DocumentStore,
   ): Promise<SettingsStore> {
@@ -679,6 +697,8 @@ export class SettingsStore {
 
   /** Whether a feature still being built is on: the user's choice, else the environment's default, else off. */
   featureFlag(id: FeatureFlagId): boolean {
+    if (this.sandboxOnly && IN_PROCESS_CODE_FLAGS.has(id)) return false;
+
     return this.data.featureFlags?.[id] ?? this.flagDefaults?.[id] ?? false;
   }
 
@@ -1017,6 +1037,13 @@ export class SettingsStore {
   }
 
   update(u: SettingsUpdate): void {
+    if (
+      this.sandboxOnly &&
+      [...IN_PROCESS_CODE_FLAGS].some(id => u.featureFlags?.[id])
+    )
+      throw new Error(
+        'Script mode and Mods run code inside the server, so they stay off while agents work in a sandbox box.',
+      );
     if (u.policy !== undefined) this.data.policy = u.policy;
     if (u.sandbox !== undefined) this.data.sandbox = u.sandbox;
     if (u.network !== undefined) this.data.network = u.network;

@@ -1,4 +1,10 @@
 export {
+  BOX_PROJECT_HEADER,
+  BOX_ROOT_HEADER,
+  boxProvider,
+  type BoxProviderOptions,
+} from './box-provider.ts';
+export {
   type BoxGit,
   type CloudOrigin,
   type CloudRepo,

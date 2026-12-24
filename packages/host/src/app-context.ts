@@ -624,8 +624,15 @@ export class AppContext {
       onTabs: tabs => push('tabsChanged', tabs),
     });
 
-    this.scripts = new ScriptRunner(store, projectId =>
-      push('scriptsChanged', {projectId}),
+    this.scripts = new ScriptRunner(
+      store,
+      projectId => push('scriptsChanged', {projectId}),
+      {
+        ...(env.sandboxOnly && {
+          refusal:
+            'Project scripts and hooks run inside the server, so they are off while agents work in a sandbox box.',
+        }),
+      },
     );
 
     if (mcpStore) {

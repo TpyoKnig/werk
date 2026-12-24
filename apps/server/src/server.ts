@@ -54,6 +54,7 @@ type Config = Pick<ServerConfig, 'dataDir' | 'secretKey' | 'webDir'> &
       | 'dataSchema'
       | 'dbPoolMax'
       | 'sandbox'
+      | 'box'
       | 'mcpOAuthClients'
     >
   >;
