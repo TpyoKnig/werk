@@ -360,6 +360,10 @@ export async function startEmbeddedPostgres(options: {
         });
       });
 
+    if (existsSync(join(databaseDir, 'postmaster.pid'))) {
+      await runPgCtl(['stop', '-D', databaseDir, '-m', 'fast']).catch(() => {});
+    }
+
     await runPg('start', () =>
       runPgCtl([
         'start',
@@ -368,6 +372,8 @@ export async function startEmbeddedPostgres(options: {
         '-l',
         pgLogFile,
         '-w',
+        '-t',
+        '15',
         '-o',
         pgOpts,
       ]),

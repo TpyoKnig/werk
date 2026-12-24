@@ -174,15 +174,11 @@ const win32Adapter: PlatformAdapter = {
     cleanup() {},
   },
   processCommand(pid) {
+    // Use native `tasklist` (~30ms, works on restricted-token processes like postgres.exe) instead of PowerShell.
     try {
       const out = execFileSync(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-Command',
-          `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`,
-        ],
+        'tasklist',
+        ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'],
         {
           encoding: 'utf8',
           timeout: 3_000,
@@ -191,7 +187,10 @@ const win32Adapter: PlatformAdapter = {
         },
       ).trim();
 
-      return out || null;
+      if (!out || out.startsWith('INFO:')) return null;
+      const match = /^"([^"]+)"/.exec(out);
+
+      return match ? match[1] : out;
     } catch {
       return undefined;
     }

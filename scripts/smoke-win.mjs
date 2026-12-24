@@ -126,7 +126,7 @@ async function launch(restart) {
     console.log('Windows node-pty terminal verified');
   } catch (err) {
     // Dump server/host logs under dataDir so CI shows the root cause.
-    for (const dir of [dataDir, join(dataDir, 'logs')]) {
+    for (const dir of [dataDir, join(dataDir, 'logs'), join(dataDir, 'pg')]) {
       if (!existsSync(dir)) continue;
 
       for (const name of readdirSync(dir)) {
