@@ -116,8 +116,12 @@ async function launch(restart) {
       const proj = workspace.projects.find(p => p.name === 'Smoke');
       assert(proj, 'Expected Smoke project after restart');
       assert(
-        proj.worktrees.some(w => w.branch === 'feat/win-smoke'),
-        'Expected feat/win-smoke worktree to persist across restart',
+        proj.worktrees.some(
+          w =>
+            w.name === 'feat/win-smoke' ||
+            w.repos?.some(r => r.branch === 'feat/win-smoke'),
+        ),
+        `Expected feat/win-smoke worktree to persist across restart: ${JSON.stringify(proj.worktrees)}`,
       );
 
       console.log(
