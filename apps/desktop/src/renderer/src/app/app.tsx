@@ -2826,7 +2826,8 @@ export function App() {
           else if (t?.status === 'running') working++;
           else if (t?.failed) failed++;
           else if (t?.interrupted) interrupted++;
-          else if (t?.unread) unread++;
+          // A muted bot's new message still shows in the Bots list, but doesn't light the rail's dot.
+          else if (t?.unread && !b.muted) unread++;
         }
 
         if (waiting > 0)

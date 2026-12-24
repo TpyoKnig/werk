@@ -499,7 +499,20 @@ export function MobileShell({
   }, [isCloudOnly, liveThreads, origin, cloudThreads, localThreads]);
 
   const inboxNeed = useMemo(() => sideNeed(liveThreads), [liveThreads]);
-  const botsNeed = useMemo(() => sideNeed(botThreads), [botThreads]);
+  // A muted bot's new message still shows in the Bots list, but doesn't light the tab's dot.
+  const botsNeed = useMemo(() => {
+    const muted = new Set(
+      (botsView?.bots ?? []).filter(b => b.muted).map(b => b.threadId),
+    );
+
+    return sideNeed(
+      muted.size
+        ? botThreads.map(t =>
+            t.unread && muted.has(t.id) ? {...t, unread: false} : t,
+          )
+        : botThreads,
+    );
+  }, [botThreads, botsView]);
 
   const viewedProject = useMemo(
     () =>
