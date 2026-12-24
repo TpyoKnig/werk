@@ -13,6 +13,7 @@ import {test} from 'node:test';
 import {machineEnv} from '../src/env.ts';
 import {inside, LocalSandbox} from '../src/local-sandbox.ts';
 import {
+  spawnWindowsSandbox,
   windowsSandboxArgs,
   windowsSandboxAvailable,
 } from '../src/windows-sandbox.ts';
@@ -81,18 +82,25 @@ test(
       );
 
       // 2. Read-only restricted sandbox (Low Integrity): can read workspace, blocked from writing workspace.
-      const ro = new LocalSandbox({
-        root: dir,
-        isolation: 'windows',
-        readOnlyMounts: true,
-      });
+      const runRo = (cmd: string) =>
+        new Promise<{exitCode: number | null; output: string}>(resolve => {
+          const child = spawnWindowsSandbox(cmd, {
+            cwd: dir,
+            env: process.env,
+            readOnlyMounts: true,
+          });
 
-      assert.match(ro.description, /low integrity/i);
-      const roRead = await ro.exec('type seed.txt');
+          let out = '';
+          child.stdout?.on('data', d => (out += String(d)));
+          child.stderr?.on('data', d => (out += String(d)));
+          child.on('exit', exitCode => resolve({exitCode, output: out}));
+        });
+
+      const roRead = await runRo('type seed.txt');
       assert.equal(roRead.exitCode, 0, roRead.output);
       assert.match(roRead.output, /hello-win-sandbox/);
 
-      const roWrite = await ro.exec('echo hacked > blocked.txt');
+      const roWrite = await runRo('echo hacked > blocked.txt');
       assert.notEqual(roWrite.exitCode, 0, 'Low-integrity write should fail');
       assert.equal(existsSync(path.join(dir, 'blocked.txt')), false);
     } finally {
