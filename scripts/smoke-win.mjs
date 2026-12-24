@@ -8,6 +8,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
 } from 'node:fs';
@@ -123,6 +124,19 @@ async function launch(restart) {
     await until('terminal proof', () => existsSync(proof));
     assert.match(readFileSync(proof, 'utf8'), /pty-ok/);
     console.log('Windows node-pty terminal verified');
+  } catch (err) {
+    // Dump server/host logs under dataDir so CI shows the root cause.
+    for (const dir of [dataDir, join(dataDir, 'logs')]) {
+      if (!existsSync(dir)) continue;
+
+      for (const name of readdirSync(dir)) {
+        if (!name.endsWith('.log')) continue;
+        const content = readFileSync(join(dir, name), 'utf8').slice(-4000);
+        console.error(`--- ${name} ---\n${content}\n--- end ${name} ---`);
+      }
+    }
+
+    throw err;
   } finally {
     cdp?.close();
 
@@ -149,5 +163,14 @@ try {
     } catch {}
   }
 
-  rmSync(root, {recursive: true, force: true});
+  try {
+    rmSync(root, {
+      recursive: true,
+      force: true,
+      maxRetries: 10,
+      retryDelay: 500,
+    });
+  } catch {
+    // NSIS silent uninstaller spawns a detached helper that may still release handles.
+  }
 }

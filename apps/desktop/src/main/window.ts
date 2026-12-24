@@ -1,6 +1,6 @@
-import {existsSync, statSync} from 'node:fs';
-import {extname, join} from 'node:path';
-import {fileURLToPath, pathToFileURL} from 'node:url';
+import {existsSync, realpathSync, statSync} from 'node:fs';
+import {extname, join, resolve, sep} from 'node:path';
+import {fileURLToPath} from 'node:url';
 
 import type {ContextMenuAction, Pushes} from '@n8n-werk/protocol/host-api/ipc';
 import {pushChannels} from '@n8n-werk/protocol/host-api/ipc-channels';
@@ -63,12 +63,45 @@ export function loadRendererPage(
   else void contents.loadFile(join(__dirname, '../renderer', page));
 }
 
+function normalizeLocalPath(p: string): string {
+  const resolved = resolve(p);
+  let real = resolved;
+
+  try {
+    real = realpathSync.native(resolved);
+  } catch {
+    // Inside an .asar archive on Windows, resolve the .asar file itself so 8.3 short paths (RUNNER~1) match long paths.
+    const asarIdx = resolved.toLowerCase().indexOf('.asar');
+
+    if (asarIdx !== -1) {
+      const asarPath = resolved.slice(0, asarIdx + 5);
+
+      try {
+        real = realpathSync.native(asarPath) + resolved.slice(asarIdx + 5);
+      } catch {
+        // Keep resolved path when archive does not exist on disk.
+      }
+    }
+  }
+
+  return process.platform === 'win32' ? real.toLowerCase() : real;
+}
+
 /** Whether a URL is one of the renderer's own pages. */
 export function isRendererUrl(url: string): boolean {
   if (process.env.ELECTRON_RENDERER_URL)
     return url.startsWith(process.env.ELECTRON_RENDERER_URL);
 
-  return url.startsWith(pathToFileURL(join(__dirname, '../renderer/')).href);
+  if (!url.startsWith('file:')) return false;
+
+  try {
+    const target = normalizeLocalPath(fileURLToPath(url));
+    const root = normalizeLocalPath(join(__dirname, '../renderer'));
+
+    return target === root || target.startsWith(root + sep);
+  } catch {
+    return false;
+  }
 }
 
 /** Permissions Loop's own renderer pages may request. Everything else (and any other origin) is denied. */
