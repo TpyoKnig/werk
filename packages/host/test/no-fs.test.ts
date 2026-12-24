@@ -54,6 +54,8 @@ const ALLOWED: Record<string, string> = {
 
   // Git, worktrees and the user's folders
   'git/git-host.ts': 'git',
+  'git/github-repos.ts':
+    "git and the user's folders: creates new workspace folders and clones repositories to disk",
   'git/git-locks.ts': 'git',
   'git/ref-cache.ts': 'git',
   'git/thread-commit.ts': 'git',

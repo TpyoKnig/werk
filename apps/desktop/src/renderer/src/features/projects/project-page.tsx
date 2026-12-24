@@ -63,6 +63,7 @@ import {ipcErrorMessage} from '@/lib/ipc-error';
 import {blockLeave} from '@/lib/unsaved-changes';
 import {cn} from '@/lib/utils';
 
+import {NewWorkspacePage} from './new-workspace-page';
 import {projectChanged} from './project-draft';
 import {ProjectIconPicker} from './project-icon';
 import {PROJECT_TABS, type ProjectTabId} from './project-tabs';
@@ -392,6 +393,8 @@ function ProjectEditor({
   };
 
   if (!project) {
+    if (onLaptop) return <NewWorkspacePage onClose={onClose} />;
+
     return (
       <Page wide onKeyDown={e => e.key === 'Escape' && onClose()}>
         <PageBody>

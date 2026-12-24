@@ -204,6 +204,7 @@ import type {
   EarlierEventsPage,
   FileDiff,
   GhTokenSyncResult,
+  GitHubReposResult,
   TerminalAppearanceCatalog,
   StorageOptimizeResult,
   StorageUsage,
@@ -443,6 +444,26 @@ export const invokes = {
     ]),
   ),
   pickFolders: returns<string[]>()(none),
+  /** Lists recent GitHub repositories via the local `gh` CLI and returns default App data paths. */
+  listGitHubRepos: returns<GitHubReposResult>()(none),
+  /** Clones a git repository into App data (or a chosen parent folder) and returns its local path. */
+  cloneGitHubRepo: returns<string>()(
+    z.tuple([
+      z.strictObject({
+        url: z.string().min(1).max(2048),
+        parentDir: z.string().min(1).max(4096).nullable().optional(),
+      }),
+    ]),
+  ),
+  /** Creates a new empty folder in App data (or a chosen parent folder) and returns its local path. */
+  createWorkspaceFolder: returns<string>()(
+    z.tuple([
+      z.strictObject({
+        name: z.string().min(1).max(200),
+        parentDir: z.string().min(1).max(4096).nullable().optional(),
+      }),
+    ]),
+  ),
   createProject: returns()(z.tuple([ProjectInput])),
   /** Opens the Personal project on ~/n8n Werk/Personal, creating the folder and the project when they don't exist. */
   createPersonalProject: returns()(none),

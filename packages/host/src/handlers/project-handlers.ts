@@ -17,6 +17,11 @@ import type {AppContext} from '../app-context';
 import {CloudSetupError} from '../cloud/cloud';
 import {deleteThreadBlobs} from '../data/blob-sync';
 import type {Handlers} from '../dispatcher';
+import {
+  cloneGitHubRepo,
+  createWorkspaceFolder,
+  listGitHubRepos,
+} from '../git/github-repos';
 import {refreshRepoIdentities, repoIdentity} from '../git/repo-identity';
 import {forgetLinearGroup} from '../issues/linear-cache';
 import {projectOrchestrators, threadInGroup} from '../issues/project-members';
@@ -37,6 +42,9 @@ type ProjectHandlers = Pick<
   | 'getWorkspaceChanges'
   | 'listProjectThreads'
   | 'pickFolders'
+  | 'listGitHubRepos'
+  | 'cloneGitHubRepo'
+  | 'createWorkspaceFolder'
   | 'createProject'
   | 'createPersonalProject'
   | 'updateProject'
@@ -251,6 +259,18 @@ export function projectHandlers(ctx: AppContext): ProjectHandlers {
 
     async pickFolders() {
       return (await ctx.env.desktop?.pickFolders(ctx.env.homeDir)) ?? [];
+    },
+
+    listGitHubRepos() {
+      return listGitHubRepos(ctx.env.dataDir);
+    },
+
+    cloneGitHubRepo(input) {
+      return cloneGitHubRepo(ctx.env.dataDir, input);
+    },
+
+    createWorkspaceFolder(input) {
+      return createWorkspaceFolder(ctx.env.dataDir, input);
     },
 
     async createProject(input) {
