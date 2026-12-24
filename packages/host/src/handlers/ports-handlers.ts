@@ -215,6 +215,75 @@ function splitCommandLineArgs(command: string): string[] {
   return args;
 }
 
+const SCRIPT_RUNNERS = new Set([
+  'node',
+  'bun',
+  'deno',
+  'python',
+  'python3',
+  'py',
+  'ruby',
+  'php',
+  'tsx',
+  'ts-node',
+  'pwsh',
+  'powershell',
+  'java',
+  'dotnet',
+]);
+
+const FLAGS_WITH_VALUE = new Set([
+  '-r',
+  '--require',
+  '--import',
+  '--loader',
+  '--experimental-loader',
+  '--env-file',
+  '--env-file-if-exists',
+  '--conditions',
+  '-C',
+  '--config',
+  '-c',
+  '-e',
+  '--eval',
+  '-p',
+  '--print',
+  '-m',
+  '-I',
+  '-f',
+  '-file',
+  '-command',
+  '-cp',
+  '-classpath',
+  '-jar',
+]);
+
+function extractEntryScript(tokens: readonly string[]): string | null {
+  for (let i = 1; i < tokens.length; i++) {
+    const token = tokens[i]!;
+    if (token === '--') return tokens[i + 1] ?? null;
+
+    if (token.startsWith('-')) {
+      if (!token.includes('=') && FLAGS_WITH_VALUE.has(token.toLowerCase())) {
+        // -f / -file / -jar directly point at the executed script/jar.
+        const lower = token.toLowerCase();
+
+        if (lower === '-f' || lower === '-file' || lower === '-jar') {
+          return tokens[i + 1] ?? null;
+        }
+
+        i++;
+      }
+
+      continue;
+    }
+
+    return token;
+  }
+
+  return null;
+}
+
 /** Matches a process command line against checkout folders (used on Windows where CWD isn't exposed by Win32_Process). */
 export function isCommandOwnedByPlace(
   command: string | null,
@@ -228,16 +297,29 @@ export function isCommandOwnedByPlace(
   const roots = folders.map(norm).filter(Boolean);
   if (roots.length === 0) return false;
 
-  const tokens = splitCommandLineArgs(command);
-
-  return tokens.some(token => {
-    if (!token || token.startsWith('-')) return false;
-    const candidate = norm(token);
+  const matchesRoot = (p: string | null): boolean => {
+    if (!p) return false;
+    const candidate = norm(p);
 
     return roots.some(
       root => candidate === root || candidate.startsWith(`${root}/`),
     );
-  });
+  };
+
+  const tokens = splitCommandLineArgs(command);
+  const exe = tokens[0] ?? null;
+  if (!exe) return false;
+
+  if (matchesRoot(exe)) return true;
+
+  const exeName = norm(exe)
+    .split('/')
+    .pop()
+    ?.replace(/\.exe$/i, '');
+
+  if (!exeName || !SCRIPT_RUNNERS.has(exeName)) return false;
+
+  return matchesRoot(extractEntryScript(tokens));
 }
 
 /** Whether a process's working directory is one of the checkout's folders, or sits inside one of them. */

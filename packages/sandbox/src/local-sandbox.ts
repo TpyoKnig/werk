@@ -561,7 +561,19 @@ function resolveRealPath(p: string): string {
   }
 }
 
-const inside = (dir: string, p: string) => {
+export const inside = (dir: string, p: string) => {
+  const wslDir = parseWslUnc(dir);
+  const wslP = parseWslUnc(p);
+
+  if (wslDir || wslP) {
+    if (!wslDir || !wslP) return false;
+    if (wslDir.distro.toLowerCase() !== wslP.distro.toLowerCase()) return false;
+    const a = wslDir.linuxPath.replace(/\/+$/, '') || '/';
+    const b = wslP.linuxPath.replace(/\/+$/, '') || '/';
+
+    return b === a || (a === '/' ? b.startsWith('/') : b.startsWith(`${a}/`));
+  }
+
   const a = process.platform === 'win32' ? dir.toLowerCase() : dir;
   const b = process.platform === 'win32' ? p.toLowerCase() : p;
 

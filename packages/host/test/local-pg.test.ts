@@ -15,8 +15,38 @@ import {test} from 'node:test';
 import {
   assertSupportedCluster,
   clearStalePid,
+  commandMatchesDataDir,
   startEmbeddedPostgres,
 } from '../src/data/pg/local-pg.ts';
+
+test('commandMatchesDataDir matches exact -D/--pgdata argument and rejects prefix collisions', () => {
+  assert.equal(
+    commandMatchesDataDir(
+      '"C:\\Program Files\\n8n Werk\\postgres.exe" -D "C:\\data\\pg" -p 5432',
+      'C:\\data\\pg',
+      'C:\\data\\pg',
+    ),
+    true,
+  );
+
+  assert.equal(
+    commandMatchesDataDir(
+      '"C:\\Program Files\\n8n Werk\\postgres.exe" -D "C:\\data\\pg-backup" -p 5432',
+      'C:\\data\\pg',
+      'C:\\data\\pg',
+    ),
+    false,
+  );
+
+  assert.equal(
+    commandMatchesDataDir(
+      'postgres --pgdata=/tmp/pg-data -p 5432',
+      '/tmp/pg-data',
+      '/tmp/pg-data',
+    ),
+    true,
+  );
+});
 
 test('assertSupportedCluster refuses an old PGlite (Postgres 18) folder with upgrade steps', () => {
   const dir = mkdtempSync(join(tmpdir(), 'n8n-loop-pg-old-'));

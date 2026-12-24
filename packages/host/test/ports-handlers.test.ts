@@ -204,6 +204,22 @@ test('isCommandOwnedByPlace requires a path boundary and does not match sibling 
     ),
     false,
   );
+
+  assert.equal(
+    isCommandOwnedByPlace(
+      'node --config C:\\Projects\\app\\cfg.json C:\\Projects\\other\\server.js',
+      folders,
+    ),
+    false,
+  );
+
+  assert.equal(
+    isCommandOwnedByPlace(
+      'C:\\Tools\\other-server.exe C:\\Projects\\app\\cfg.json',
+      folders,
+    ),
+    false,
+  );
 });
 
 test(

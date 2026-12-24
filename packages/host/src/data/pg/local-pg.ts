@@ -109,21 +109,73 @@ function isPostgresCommand(cmd: string): boolean {
   return /(?:^|["/\\])postgres(?:\.exe)?(?:["\s]|$)/i.test(cmd);
 }
 
-function commandMatchesDataDir(
+function splitCommandArgs(cmd: string): string[] {
+  const args: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i]!;
+
+    if (quote) {
+      if (ch === quote) quote = null;
+      else current += ch;
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+
+    if (/\s/.test(ch)) {
+      if (current) {
+        args.push(current);
+        current = '';
+      }
+
+      continue;
+    }
+
+    current += ch;
+  }
+
+  if (current) args.push(current);
+
+  return args;
+}
+
+function extractPgDataDirArg(cmd: string): string | null {
+  const args = splitCommandArgs(cmd);
+
+  for (let i = 1; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === '-D' || arg === '--pgdata') return args[i + 1] ?? null;
+    if (arg.startsWith('-D') && arg.length > 2) return arg.slice(2);
+    if (arg.startsWith('--pgdata=')) return arg.slice('--pgdata='.length);
+  }
+
+  return null;
+}
+
+export function commandMatchesDataDir(
   cmd: string,
   pgDir: string,
   targetDir: string,
 ): boolean {
+  const pgDataArg = extractPgDataDirArg(cmd);
+  if (!pgDataArg) return false;
+
   const norm = (s: string) =>
     osPlatform.matchFold(s.replaceAll('\\', '/').replace(/\/+$/, ''));
 
-  const cmdNorm = norm(cmd);
+  const actual = norm(pgDataArg);
   const dirCandidates = new Set([pgDir, resolve(pgDir), targetDir]);
 
   return [...dirCandidates].some(dir => {
     const d = norm(dir);
 
-    return Boolean(d) && cmdNorm.includes(d);
+    return Boolean(d) && actual === d;
   });
 }
 

@@ -101,11 +101,38 @@ function localPlace(
     // Keep WSL 2 worktrees on WSL 2's native ext4 filesystem rather than crossing into Windows AppData.
     const wsl = parseWslUncPath(root);
 
-    if (wsl && (!at || at.kind === 'repo')) {
-      await excludeWorktrees(root);
+    if (wsl) {
+      if (!at || at.kind === 'repo') {
+        await excludeWorktrees(root);
+
+        return freePath(
+          toWslUncPath(
+            wsl.distro,
+            posix.join(wsl.linuxPath, '.worktrees', leaf),
+          ),
+        );
+      }
+
+      const destWsl = parseWslUncPath(at.path);
+
+      if (
+        !destWsl ||
+        destWsl.distro.toLowerCase() !== wsl.distro.toLowerCase()
+      ) {
+        throw new Error(
+          `Custom worktree folder "${at.path}" must be inside the same WSL 2 distribution (${wsl.distro}) as "${root}".`,
+        );
+      }
 
       return freePath(
-        toWslUncPath(wsl.distro, posix.join(wsl.linuxPath, '.worktrees', leaf)),
+        toWslUncPath(
+          destWsl.distro,
+          posix.join(
+            destWsl.linuxPath,
+            uniqueRepoName(posix.basename(wsl.linuxPath), used),
+            leaf,
+          ),
+        ),
       );
     }
 

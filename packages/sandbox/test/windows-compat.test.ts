@@ -11,7 +11,7 @@ import path from 'node:path';
 import {test} from 'node:test';
 
 import {machineEnv} from '../src/env.ts';
-import {LocalSandbox} from '../src/local-sandbox.ts';
+import {inside, LocalSandbox} from '../src/local-sandbox.ts';
 import {
   windowsSandboxArgs,
   windowsSandboxAvailable,
@@ -100,3 +100,29 @@ test(
     }
   },
 );
+
+test('inside compares WSL Linux paths case-sensitively while matching distro case-insensitively', () => {
+  assert.equal(
+    inside(
+      '\\\\wsl.localhost\\Ubuntu\\home\\dev\\App',
+      '\\\\wsl.localhost\\Ubuntu\\home\\dev\\App\\src\\index.ts',
+    ),
+    true,
+  );
+
+  assert.equal(
+    inside(
+      '\\\\wsl.localhost\\ubuntu\\home\\dev\\App',
+      '\\\\wsl.localhost\\Ubuntu\\home\\dev\\App\\file.ts',
+    ),
+    true,
+  );
+
+  assert.equal(
+    inside(
+      '\\\\wsl.localhost\\Ubuntu\\home\\dev\\App',
+      '\\\\wsl.localhost\\Ubuntu\\home\\dev\\app\\secret.txt',
+    ),
+    false,
+  );
+});
