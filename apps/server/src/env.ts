@@ -210,7 +210,8 @@ function foldersRoot(
 function folderSandboxes(dataDir: string, foldersRoot: string): SandboxFactory {
   const worktreesRoot = join(dataDir, 'worktrees');
   const botsRoot = join(dataDir, 'bots');
-  const local = localSandboxes('auto');
+  // Commands run in this server's own container: its secrets stay out of their environment.
+  const local = localSandboxes('auto', {machineEnvOnly: true});
 
   const mountAllowed = (mountPath: string): boolean => {
     if (
@@ -247,7 +248,8 @@ function folderSandboxes(dataDir: string, foldersRoot: string): SandboxFactory {
  */
 function botOnlySandboxes(dataDir: string): SandboxFactory {
   const botsRoot = join(dataDir, 'bots');
-  const local = localSandboxes('auto');
+  // Bot commands run in this server's own container: its secrets stay out of their environment.
+  const local = localSandboxes('auto', {machineEnvOnly: true});
 
   return req => {
     const allowed =

@@ -23,6 +23,31 @@ test('an unisolated factory gives sandboxes on the requested folders, on any OS'
   );
 });
 
+test("a desktop sandbox's commands keep the user's environment, without model keys", async () => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'loop-fac-')));
+  process.env.WERK_TEST_SHELL_VAR = 'from-the-shell';
+  process.env.WERK_TEST_API_KEY = 'model-key';
+
+  try {
+    const sandbox = localSandboxes('none')({
+      mounts: [{name: 'p', path: root}],
+      allowNetwork: false,
+    });
+
+    // Not `env`: Windows has none, and the rest of this file runs there.
+    const {output} = await sandbox.exec('node -p process.env');
+    assert.match(output, /from-the-shell/);
+    assert.doesNotMatch(output, /model-key/);
+    const {stdout} = await sandbox.run('node', ['-p', 'process.env'], {
+      cwd: root,
+    });
+    assert.match(stdout, /from-the-shell/);
+  } finally {
+    delete process.env.WERK_TEST_SHELL_VAR;
+    delete process.env.WERK_TEST_API_KEY;
+  }
+});
+
 test('per-request isolation: none disables OS isolation even on an auto factory', () => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'loop-fac-')));
   const sandbox = localSandboxes('auto')({

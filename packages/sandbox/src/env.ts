@@ -31,7 +31,7 @@ const MACHINE_ENV = new Set([
 ]);
 
 /**
- * The environment for commands and shells on a machine that serves other people too (the cloud server's stand-in
+ * The environment for commands and shells on a machine that serves other people too (a server's bots and stand-in
  * machines): only the names above and the locale, plus `extra`. Everything else the server was started with (its
  * database URL, secret key, sign-in secrets) stays out, rather than being stripped by name after the fact.
  */
