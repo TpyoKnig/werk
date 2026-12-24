@@ -10,6 +10,7 @@ import {
   notFound,
   SandboxError,
   shq,
+  STREAMED_OUTPUT_KEPT,
 } from './provider.ts';
 import type {CloudProviderDescriptor} from './registry.ts';
 
@@ -321,7 +322,6 @@ export function daytona(opts: DaytonaOptions): CloudProvider {
   }
 
   const MAX_POLL_ERRORS = 5;
-  const DEFAULT_STREAM_MAX_OUTPUT = 256 * 1024;
 
   async function execStreaming(
     id: string,
@@ -380,7 +380,7 @@ export function daytona(opts: DaytonaOptions): CloudProvider {
       throw err;
     }
 
-    const maxOutput = o.maxOutputBytes ?? DEFAULT_STREAM_MAX_OUTPUT;
+    const maxOutput = o.maxOutputBytes ?? STREAMED_OUTPUT_KEPT;
     let stdout = '';
     let seen = 0;
     let timedOut = false;
