@@ -39,6 +39,7 @@ import {Tooltip, TooltipContent, TooltipTrigger} from '@/components/ui/tooltip';
 import {host, local} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 import {capitalize, formatTokens, matchesModelSearch} from '@/lib/model-format';
+import {disconnectedHint, subscriptions} from '@/lib/subscription-sign-in';
 
 import {AddModelDialog} from './add-model-dialog';
 import {
@@ -95,7 +96,9 @@ export function ProviderPage({
   const isBifrost = c.providerId === 'bifrost';
   const subscriptionProvider = subscriptionProviderFor(c);
   const canDiscoverSubscription =
-    c.authKind === 'claude-subscription' && c.hasKey && Boolean(local());
+    c.authKind === 'claude-subscription' &&
+    c.hasKey &&
+    Boolean(subscriptions());
 
   const [discovering, setDiscovering] = useState(
     (isBifrost && c.hasKey && !!c.baseURL) || canDiscoverSubscription,
@@ -287,8 +290,8 @@ export function ProviderPage({
               title={subscriptionLabel(c) ?? 'Subscription'}
               description={
                 !c.hasKey
-                  ? local()
-                    ? 'Not connected on this device. Reconnect to use this subscription here.'
+                  ? subscriptions()
+                    ? disconnectedHint()
                     : `This ${subscriptionLabel(c) ?? 'subscription'} is connected on a desktop device and isn't available on the web.`
                   : [
                       c.accountEmail
@@ -302,7 +305,7 @@ export function ProviderPage({
                       .join(' · ')
               }
             >
-              {local() ? (
+              {subscriptions() ? (
                 reconnecting ? (
                   <Button
                     size="sm"

@@ -16,9 +16,11 @@ export interface ClaudeCliIssue {
 /** The Claude Code problem behind a failed sign-in, or null for any other error (shown as it is). */
 export function claudeCliIssue(
   info: HostErrorInfo | undefined,
+  /** The card's steps are commands for this computer; a server's message says what to do there. */
+  onThisComputer: boolean,
 ): ClaudeCliIssue | null {
   const problem = claudeCliProblemOf(info?.code);
-  if (!problem) return null;
+  if (!problem || !onThisComputer) return null;
 
   return info?.detail ? {problem, detail: info.detail} : {problem};
 }

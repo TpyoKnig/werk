@@ -25,6 +25,8 @@ export interface RemoteHostOptions {
   onReconnect?: () => void;
   /** Whether the server disabled telemetry via process environment variables. */
   telemetryDisabled?: boolean;
+  /** Whether the server connects Claude and ChatGPT subscriptions. */
+  subscriptionSignIn?: boolean;
 }
 
 /**
@@ -38,6 +40,7 @@ export function remoteHost({
   onOutdated,
   onReconnect,
   telemetryDisabled,
+  subscriptionSignIn,
 }: RemoteHostOptions): N8nWerkApi {
   const listeners = new Map<string, Set<Listener>>();
 
@@ -100,7 +103,10 @@ export function remoteHost({
   const api: Record<string, unknown> = {
     platform: 'web',
     // A cloud host isn't on this machine: no dialogs, terminals or file paths.
-    capabilities: {local: false},
+    capabilities: {
+      local: false,
+      ...(subscriptionSignIn ? {subscriptionSignIn: true} : {}),
+    },
     pathForFile: () => '',
     ...(telemetryDisabled ? {telemetryDisabled: true} : {}),
   };

@@ -17,14 +17,19 @@ it('reads the Claude Code problem from an Electron-wrapped host error', () => {
   assert.equal(ipcErrorMessage(wrapped), 'Claude sign-in failed. Try again.');
   const {message, info} = ipcError(wrapped);
   assert.equal(message, 'Claude sign-in failed. Try again.');
-  assert.deepEqual(claudeCliIssue(info), {
+  assert.deepEqual(claudeCliIssue(info, true), {
     problem: 'login-failed',
     detail: 'exit 1',
   });
+  // A web client's sign-in runs on its server, where the card's terminal steps don't apply.
+  assert.equal(claudeCliIssue(info, false), null);
 });
 
 it('leaves plain errors and unknown codes to the plain alert', () => {
-  assert.equal(claudeCliIssue(ipcError(new Error('No models.')).info), null);
-  assert.equal(claudeCliIssue({code: 'claude-cli.brand-new'}), null);
-  assert.equal(claudeCliIssue({code: 'other'}), null);
+  assert.equal(
+    claudeCliIssue(ipcError(new Error('No models.')).info, true),
+    null,
+  );
+  assert.equal(claudeCliIssue({code: 'claude-cli.brand-new'}, true), null);
+  assert.equal(claudeCliIssue({code: 'other'}, true), null);
 });

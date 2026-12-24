@@ -39,6 +39,7 @@ import {Tooltip, TooltipContent, TooltipTrigger} from '@/components/ui/tooltip';
 import {host, local} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 import {capitalize} from '@/lib/model-format';
+import {claudeCodeName, subscriptions} from '@/lib/subscription-sign-in';
 import {cn} from '@/lib/utils';
 
 import {ProviderAvatar} from './provider-avatar';
@@ -118,10 +119,10 @@ export function AddCredentialDialog({
       if (active) setProviders(list);
     });
 
-    const desktopApi = local();
+    const subscriptionApi = subscriptions();
 
-    if (desktopApi) {
-      void desktopApi
+    if (subscriptionApi) {
+      void subscriptionApi
         .subscriptionCliStatus('anthropic')
         .then(status => {
           if (!active) return;
@@ -146,7 +147,7 @@ export function AddCredentialDialog({
   const custom = providerId === CUSTOM;
   const isBifrost = providerId === BIFROST;
   const isSubscriptionProvider =
-    local() && (providerId === 'anthropic' || providerId === 'openai');
+    subscriptions() && (providerId === 'anthropic' || providerId === 'openai');
 
   const useSubscription =
     isSubscriptionProvider && subscriptionAuth === 'subscription';
@@ -344,7 +345,7 @@ export function AddCredentialDialog({
                 <DialogDescription className="type-caption text-muted-ink">
                   {detectedClaudeSession
                     ? 'Reused your existing Claude Code CLI sign-in on this device.'
-                    : 'Connected via your local Claude Code CLI.'}
+                    : `Connected via ${claudeCodeName()}.`}
                 </DialogDescription>
               </div>
             </DialogHeader>
@@ -599,7 +600,7 @@ export function AddCredentialDialog({
                   {providerId === 'anthropic'
                     ? hasDetectedClaude
                       ? 'Reuses your local Claude Code sign-in — no browser sign-in needed. If you already have an Anthropic API key, existing models stay on that key until you switch them.'
-                      : 'Connects through your local Claude Code CLI using your Claude Pro or Max plan. If you already have an Anthropic API key, existing models stay on that key until you switch them in Settings.'
+                      : `Connects through ${claudeCodeName()} using your Claude Pro or Max plan. If you already have an Anthropic API key, existing models stay on that key until you switch them in Settings.`
                     : 'Opens OpenAI in your browser to sign in with your ChatGPT Plus or Pro account. If you already have an OpenAI API key, existing models stay on that key until you switch them in Settings.'}
                 </p>
               </div>

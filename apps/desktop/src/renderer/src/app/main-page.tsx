@@ -67,8 +67,9 @@ import {UsagePage, type useUsage} from '@/features/usage';
 import {GroupPage} from '@/features/workspace-groups/page';
 import {useGroupPage} from '@/features/workspace-groups/state';
 import {deferred} from '@/lib/deferred';
-import {host, local as localApi} from '@/lib/host';
+import {host} from '@/lib/host';
 import {resolveConflictsRequest} from '@/lib/places';
+import {subscriptions} from '@/lib/subscription-sign-in';
 import {telemetry} from '@/lib/telemetry';
 
 import {LiveTranscriptView} from './live-transcript-view';
@@ -369,7 +370,7 @@ export function MainPage(props: Props): ReactNode {
               void setSettings(await host.removeCredential(id)),
             test: async id => void setSettings(await host.testCredential(id)),
             signInSubscription: async (provider, credentialId) => {
-              const api = localApi();
+              const api = subscriptions();
 
               if (!api) {
                 throw new Error(
@@ -380,7 +381,7 @@ export function MainPage(props: Props): ReactNode {
               setSettings(await api.signInSubscription(provider, credentialId));
             },
             cancelSignIn: async provider => {
-              await localApi()?.cancelSubscriptionSignIn(provider);
+              await subscriptions()?.cancelSubscriptionSignIn(provider);
             },
           }}
           onModels={{

@@ -288,6 +288,7 @@ import {
 } from '@/lib/places';
 import {useRailBots} from '@/lib/rail-bots';
 import {useRailNames} from '@/lib/rail-names';
+import {subscriptions} from '@/lib/subscription-sign-in';
 import {telemetry} from '@/lib/telemetry';
 import {setThemePreference} from '@/lib/theme';
 import {transcriptLink} from '@/lib/transcript-links';
@@ -2929,16 +2930,16 @@ export function App() {
       ? (subscriptionLabel(threadCredential) ?? undefined)
       : undefined;
 
-  const desktopApi = localApi();
+  const subscriptionApi = subscriptions();
   const keyFix = threadModel
     ? {
         provider: threadModel.providerName,
         subscriptionLabel: threadSubLabel,
         reconnectSubscription:
-          threadSubProvider && threadCredential && desktopApi
+          threadSubProvider && threadCredential && subscriptionApi
             ? async () => {
                 setSettings(
-                  await desktopApi.signInSubscription(
+                  await subscriptionApi.signInSubscription(
                     threadSubProvider,
                     threadCredential.id,
                   ),
@@ -2952,8 +2953,8 @@ export function App() {
               }
             : undefined,
         cancelSubscriptionReconnect:
-          threadSubProvider && desktopApi
-            ? () => desktopApi.cancelSubscriptionSignIn(threadSubProvider)
+          threadSubProvider && subscriptionApi
+            ? () => subscriptionApi.cancelSubscriptionSignIn(threadSubProvider)
             : undefined,
         openSettings: () => {
           setSettingsTab('models');
@@ -2973,10 +2974,10 @@ export function App() {
   const sessionKeyFix = keyFix && {
     ...keyFix,
     reconnectSubscription:
-      threadSubProvider && threadCredential && desktopApi
+      threadSubProvider && threadCredential && subscriptionApi
         ? async () => {
             setSettings(
-              await desktopApi.signInSubscription(
+              await subscriptionApi.signInSubscription(
                 threadSubProvider,
                 threadCredential.id,
               ),

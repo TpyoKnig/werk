@@ -4,6 +4,7 @@ import {createRoot} from 'react-dom/client';
 
 import {Toaster} from '@/components/ui/sonner';
 import {TooltipProvider} from '@/components/ui/tooltip';
+import {RemoteSignInDialog} from '@/features/settings/remote-sign-in-dialog';
 import {applyAccessibility} from '@/lib/accessibility';
 import {host, local} from '@/lib/host';
 import {applyIconTheme} from '@/lib/icon-theme';
@@ -87,6 +88,7 @@ createRoot(document.getElementById('root')!).render(
           <TelemetrySync />
           <TooltipProvider>
             <App />
+            <RemoteSignInDialog />
             <Toaster />
           </TooltipProvider>
         </AppErrorBoundary>

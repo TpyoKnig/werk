@@ -7,9 +7,10 @@ import type {
 } from '@n8n-werk/protocol/host-api/types';
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 
-import {host, local} from '@/lib/host';
+import {host} from '@/lib/host';
 import {ipcError} from '@/lib/ipc-error';
 import {capitalize} from '@/lib/model-format';
+import {subscriptions} from '@/lib/subscription-sign-in';
 
 import {
   BIFROST,
@@ -76,7 +77,9 @@ const isMajor = (id: ProviderId) =>
 
 /** One connection per provider and sign-in method, so a subscription and an API key can sit side by side. */
 const connectionKey = (id: ProviderId, mode: 'subscription' | 'api-key') =>
-  local() && (id === 'anthropic' || id === 'openai') && mode === 'subscription'
+  subscriptions() &&
+  (id === 'anthropic' || id === 'openai') &&
+  mode === 'subscription'
     ? `${id}:subscription`
     : id;
 
@@ -163,7 +166,7 @@ export function useModelConnect({
       if (active) {
         signInCanceledRef.current = true;
         activeSignInRef.current = null;
-        void local()?.cancelSubscriptionSignIn(active);
+        void subscriptions()?.cancelSubscriptionSignIn(active);
       }
     };
   }, []);
@@ -178,10 +181,10 @@ export function useModelConnect({
       })
       .catch(() => {});
 
-    const desktopApi = local();
+    const subscriptionApi = subscriptions();
 
-    if (desktopApi) {
-      void desktopApi
+    if (subscriptionApi) {
+      void subscriptionApi
         .subscriptionCliStatus('anthropic')
         .then(status => {
           if (!active) return;
@@ -382,7 +385,7 @@ export function useModelConnect({
     if (!active) return;
     signInCanceledRef.current = true;
     activeSignInRef.current = null;
-    void local()?.cancelSubscriptionSignIn(active);
+    void subscriptions()?.cancelSubscriptionSignIn(active);
   }, []);
 
   const handleBaseURLChange = useCallback(
@@ -468,7 +471,8 @@ export function useModelConnect({
   );
 
   const isSubscriptionProvider =
-    Boolean(local()) && (provider === 'anthropic' || provider === 'openai');
+    Boolean(subscriptions()) &&
+    (provider === 'anthropic' || provider === 'openai');
 
   const useSubscription = isSubscriptionProvider && authMode === 'subscription';
 
@@ -484,9 +488,9 @@ export function useModelConnect({
         useSubscription &&
         (provider === 'anthropic' || provider === 'openai')
       ) {
-        const desktopApi = local();
+        const subscriptionApi = subscriptions();
 
-        if (!desktopApi) {
+        if (!subscriptionApi) {
           throw new Error(
             'Subscription sign-in is only available in the desktop app.',
           );
@@ -497,7 +501,7 @@ export function useModelConnect({
         let s: AppSettings;
 
         try {
-          s = await desktopApi.signInSubscription(provider);
+          s = await subscriptionApi.signInSubscription(provider);
         } catch (err) {
           if (signInCanceledRef.current) return;
           throw err;
