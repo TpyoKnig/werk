@@ -20,6 +20,8 @@ const ALLOWED_API_ORIGIN = new URL(RESOURCE).origin;
 const REGISTRATION_CLIENT_ID = 'dynamic_agent_client';
 const PLAN_SCOPE = 'chatgpt.tokens.use.direct';
 const DEFAULT_SIGN_IN_TIMEOUT_MS = 10 * 60 * 1000;
+/** How long OpenAI gets to answer once the user has approved the sign-in. */
+const EXCHANGE_TIMEOUT_MS = 30_000;
 const CLOCK_SKEW_SECONDS = 60;
 
 const randomToken = () => randomBytes(32).toString('base64url');
@@ -423,7 +425,11 @@ export async function chatgptSignIn(input: {
   signal: AbortSignal;
   hostId?: string;
   previous?: ChatGptOAuth;
-  openUrl: (url: string) => Promise<void>;
+  /**
+   * Shows the user the sign-in page. `submit` takes the address their browser ended on, for when it runs on another
+   * machine and can't reach this one's callback server; a retry then calls `openUrl` again with a new page.
+   */
+  openUrl: (url: string, submit: (callback: string) => void) => Promise<void>;
   timeoutMs?: number;
 }): Promise<ChatGptOAuth> {
   const controller = new AbortController();
@@ -570,6 +576,16 @@ export async function chatgptSignIn(input: {
     const target = pendingGrant;
     pendingGrant = undefined;
     target?.resolve({code: codes[0]!, clientId: clientId!, redirect});
+  };
+
+  const submit = (text: string) => {
+    if (!URL.canParse(text.trim())) {
+      throw new Error(
+        `Paste the full address your browser ended on. It starts with ${expected.href}.`,
+      );
+    }
+
+    complete(new URL(text.trim()), url => void input.openUrl(url, submit));
   };
 
   const exchangeRef: {current?: Promise<ChatGptOAuth>} = {};
@@ -732,7 +748,7 @@ export async function chatgptSignIn(input: {
               code_verifier: activeVerifier,
               redirect_uri: expected.href,
             },
-            signal,
+            AbortSignal.any([signal, AbortSignal.timeout(EXCHANGE_TIMEOUT_MS)]),
           );
 
           if (!token.refresh_token) throw new Error('Missing refresh token.');
@@ -819,6 +835,17 @@ export async function chatgptSignIn(input: {
         throw new Error(error.message, {cause});
       }
 
+      // `fetch` rejects with a TypeError when it can't connect, and with a TimeoutError when we give up on it.
+      if (
+        error instanceof TypeError ||
+        (error instanceof Error && error.name === 'TimeoutError')
+      ) {
+        throw new Error(
+          'Couldn’t reach OpenAI to finish signing in. Cancel, then sign in again.',
+          {cause: error},
+        );
+      }
+
       if (error instanceof Error) throw error;
       throw new Error('ChatGPT sign-in didn’t finish. Try again.');
     }
@@ -828,7 +855,7 @@ export async function chatgptSignIn(input: {
   exchange.catch(() => {});
 
   try {
-    await input.openUrl(url);
+    await input.openUrl(url, submit);
   } catch (error) {
     clearTimeout(deadline);
     controller.abort();
