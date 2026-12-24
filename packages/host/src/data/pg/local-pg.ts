@@ -1,4 +1,4 @@
-import {execFile} from 'node:child_process';
+import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {
   existsSync,
@@ -326,37 +326,38 @@ export async function startEmbeddedPostgres(options: {
     const {pg_ctl: pgCtl} = (await import(winPkg)) as {pg_ctl: string};
     const pgLogFile = join(databaseDir, 'postgres.log');
     const pgOpts = ['-p', String(port), ...postgresFlags].join(' ');
+    // Use `spawn` with `stdio: 'ignore'` instead of `execFile`: on Windows, `postgres.exe` inherits open
+    // stdout/stderr pipes from `pg_ctl.exe`, which would keep `execFile` waiting forever after `pg_ctl` exits.
     const runPgCtl = (args: string[]) =>
       new Promise<void>((resolveCtl, rejectCtl) => {
-        execFile(
-          pgCtl,
-          args,
-          {
-            windowsHide: true,
-            env: {...process.env, LC_MESSAGES: 'C'},
-          },
-          (err, stdout, stderr) => {
-            if (!err) {
-              resolveCtl();
+        const child = spawn(pgCtl, args, {
+          windowsHide: true,
+          stdio: 'ignore',
+          env: {...process.env, LC_MESSAGES: 'C'},
+        });
 
-              return;
-            }
+        child.once('error', rejectCtl);
+        child.once('exit', code => {
+          if (code === 0) {
+            resolveCtl();
 
-            const logTail = existsSync(pgLogFile)
-              ? readFileSync(pgLogFile, 'utf8')
-                  .split(/\r?\n/)
-                  .filter(Boolean)
-                  .slice(-5)
-                  .join(' | ')
-              : '';
+            return;
+          }
 
-            const detail = [stderr.trim(), stdout.trim(), logTail]
-              .filter(Boolean)
-              .join(' | ');
+          const logTail = existsSync(pgLogFile)
+            ? readFileSync(pgLogFile, 'utf8')
+                .split(/\r?\n/)
+                .filter(Boolean)
+                .slice(-5)
+                .join(' | ')
+            : '';
 
-            rejectCtl(new Error(detail || err.message));
-          },
-        );
+          rejectCtl(
+            new Error(
+              logTail || `pg_ctl exited with code ${code ?? 'unknown'}`,
+            ),
+          );
+        });
       });
 
     await runPg('start', () =>
