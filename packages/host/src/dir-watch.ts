@@ -1,7 +1,13 @@
 import {existsSync, statSync} from 'node:fs';
 import {Worker} from 'node:worker_threads';
 
-import type {FromWatchThread, ToWatchThread} from './dir-watch-thread';
+import type {
+  FromWatchThread,
+  ToWatchThread,
+  WatchEventType,
+} from './dir-watch-thread';
+
+export type {WatchEventType};
 
 /** Whether a directory path currently exists on disk. */
 export function dirExists(dir: string): boolean {
@@ -14,7 +20,7 @@ export interface DirWatch {
 }
 
 interface Watched {
-  onEvent(name: string | null): void;
+  onEvent(name: string | null, eventType?: WatchEventType): void;
   onError(): void;
 }
 
@@ -42,7 +48,7 @@ function watchThread(): Worker {
     if ('failed' in m) {
       watched.delete(m.id);
       w.onError();
-    } else w.onEvent(m.name);
+    } else w.onEvent(m.name, m.eventType);
   });
 
   // Without its thread nothing is watched any more; the next watch starts another.
@@ -79,7 +85,7 @@ function watchThread(): Worker {
 export function watchDir(
   dir: string,
   options: {recursive: boolean; ignore?: readonly string[]},
-  onEvent: (name: string | null) => void,
+  onEvent: (name: string | null, eventType?: WatchEventType) => void,
   onError: () => void,
 ): DirWatch {
   statSync(dir);

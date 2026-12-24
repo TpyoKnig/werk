@@ -1,5 +1,5 @@
 import {spawn} from 'node:child_process';
-import {isAbsolute, relative, resolve, sep} from 'node:path';
+import {basename, isAbsolute, relative, resolve, sep} from 'node:path';
 
 import {acquireWatch} from '../file-watch';
 
@@ -22,9 +22,11 @@ const DEFAULT_WATCHED_TTL_MS = 30_000;
 const DEFAULT_UNWATCHED_TTL_MS = 15_000;
 const DEFAULT_CLOUD_TTL_MS = 60_000;
 const DEFAULT_REFRESH_WAIT_MS = 150;
+const DEFAULT_LARGE_REPO_THRESHOLD = 20_000;
 const DEFAULT_SWEEP_INTERVAL_MS = 60_000;
 const DEFAULT_PRE_LOWER_THRESHOLD = 50_000;
 const MAX_PREFIX_CACHE_INDICES = 20_000;
+const ENV_SCAN_MAX_DEPTH = '4';
 
 /** Fast char-code word-boundary check matching `/[\s/._-]/`. */
 function isWordSep(code: number): boolean {
@@ -86,6 +88,98 @@ export function scoreIndexedPath(
   const inPath = fuzzyFrom(q, lowerPath, pathStart);
 
   return inPath < 0 ? -1 : inPath - (lowerPath.length - pathStart) / 100;
+}
+
+function toLowerAscii(c: number): number {
+  return c >= 65 && c <= 90 ? c + 32 : c;
+}
+
+/**
+ * Zero-allocation ASCII case-insensitive variant of `fuzzyFrom`.
+ * Returns `-2` if any non-ASCII code point is encountered so the caller can fall back to `toLowerCase()`.
+ */
+function fuzzyFromAsciiCI(q: string, t: string, start: number): number {
+  const qLen = q.length;
+  const tLen = t.length;
+  if (qLen === 0) return 1000;
+
+  const q0 = q.charCodeAt(0);
+  const limit = tLen - qLen;
+  let at = -1;
+
+  for (let pos = start; pos <= limit; pos++) {
+    const c = t.charCodeAt(pos);
+    if (c > 127) return -2;
+    if (toLowerAscii(c) !== q0) continue;
+
+    let k = 1;
+
+    for (; k < qLen; k++) {
+      const ck = t.charCodeAt(pos + k);
+      if (ck > 127) return -2;
+      if (toLowerAscii(ck) !== q.charCodeAt(k)) break;
+    }
+
+    if (k === qLen) {
+      at = pos;
+      break;
+    }
+  }
+
+  if (at === start) return 1000;
+
+  if (at > start) {
+    return (isWordSep(t.charCodeAt(at - 1)) ? 800 : 500) - (at - start);
+  }
+
+  let i = 0;
+  let s = 0;
+
+  for (let j = start; j < tLen && i < qLen; j++) {
+    const c = t.charCodeAt(j);
+    if (c > 127) return -2;
+
+    if (toLowerAscii(c) === q.charCodeAt(i)) {
+      s += j === start || isWordSep(t.charCodeAt(j - 1)) ? 10 : 1;
+      i++;
+    }
+  }
+
+  return i === qLen ? s : -1;
+}
+
+/**
+ * Scores a raw (mixed-case) path without allocating `toLowerCase()` strings on ASCII paths; falls back to
+ * `scoreIndexedPath(q, rawPath.toLowerCase(), ...)` for non-ASCII paths.
+ */
+export function scorePathCaseInsensitive(
+  q: string,
+  rawPath: string,
+  nameOffset: number,
+  pathStart = 0,
+): number {
+  const nameLen = rawPath.length - nameOffset;
+  const inName = fuzzyFromAsciiCI(q, rawPath, nameOffset);
+
+  if (inName === -2) {
+    return scoreIndexedPath(q, rawPath.toLowerCase(), nameOffset, pathStart);
+  }
+
+  if (inName >= 0) return 10_000 + inName - nameLen;
+
+  const inPath = fuzzyFromAsciiCI(q, rawPath, pathStart);
+
+  if (inPath === -2) {
+    return scoreIndexedPath(q, rawPath.toLowerCase(), nameOffset, pathStart);
+  }
+
+  return inPath < 0 ? -1 : inPath - (rawPath.length - pathStart) / 100;
+}
+
+function isIgnoreRulesFile(rel: string): boolean {
+  const base = basename(rel);
+
+  return base === '.gitignore' || base === '.ignore' || base === '.rgignore';
 }
 
 /** Bounded min-heap keeping only the highest-scoring `limit` paths. */
@@ -215,10 +309,16 @@ function rgFiles(
   globs: string[],
   hidden = true,
   signal?: AbortSignal,
+  extraArgs: string[] = [],
 ): Promise<string[]> {
   if (signal?.aborted) return Promise.resolve([]);
 
-  const args = ['--files', ...(hidden ? ['--hidden'] : []), '--color=never'];
+  const args = [
+    '--files',
+    ...(hidden ? ['--hidden'] : []),
+    '--color=never',
+    ...extraArgs,
+  ];
 
   for (const g of globs)
     if (g === '--no-ignore') args.push(g);
@@ -320,6 +420,7 @@ export async function listLocalFiles(
       ],
       true,
       signal,
+      ['--max-depth', ENV_SCAN_MAX_DEPTH],
     ).catch(() => [] as string[]),
   ]);
 
@@ -374,6 +475,8 @@ export interface WorkspaceFileIndexOptions {
   cloudTtlMs?: number;
   /** Max time a dirty search waits for an in-flight refresh before returning stale matches. */
   refreshWaitMs?: number;
+  /** Above this file count, dirty searches return stale matches immediately (0ms wait) unless 0 matches are found. */
+  largeRepoThreshold?: number;
   sweepIntervalMs?: number;
   preLowerThreshold?: number;
   /** Injectable scanner for tests. */
@@ -405,6 +508,7 @@ export class WorkspaceFileIndex {
   private readonly unwatchedTtlMs: number;
   private readonly cloudTtlMs: number;
   private readonly refreshWaitMs: number;
+  private readonly largeRepoThreshold: number;
   private readonly preLowerThreshold: number;
   private readonly listLocalFn: (
     cwd: string,
@@ -441,6 +545,9 @@ export class WorkspaceFileIndex {
     this.unwatchedTtlMs = opts.unwatchedTtlMs ?? DEFAULT_UNWATCHED_TTL_MS;
     this.cloudTtlMs = opts.cloudTtlMs ?? DEFAULT_CLOUD_TTL_MS;
     this.refreshWaitMs = opts.refreshWaitMs ?? DEFAULT_REFRESH_WAIT_MS;
+    this.largeRepoThreshold =
+      opts.largeRepoThreshold ?? DEFAULT_LARGE_REPO_THRESHOLD;
+
     this.preLowerThreshold =
       opts.preLowerThreshold ?? DEFAULT_PRE_LOWER_THRESHOLD;
 
@@ -669,11 +776,10 @@ export class WorkspaceFileIndex {
       refreshFailed = true;
     });
 
-    const settled = await this.waitUpTo(
-      refreshPromise,
-      this.refreshWaitMs,
-      signal,
-    );
+    const waitMs =
+      entry.table.count > this.largeRepoThreshold ? 0 : this.refreshWaitMs;
+
+    const settled = await this.waitUpTo(refreshPromise, waitMs, signal);
 
     if (signal?.aborted) return;
 
@@ -759,8 +865,12 @@ export class WorkspaceFileIndex {
 
     try {
       watchRelease = this.watchFn(abs, true, ['.git'], {
-        onEvent: rel => {
+        onEvent: (rel, eventType) => {
           if (rel && rel.split(/[\\/]/).includes('.git')) return;
+
+          // Content-only edits ('change') don't add or remove filenames unless an ignore-rules file was edited.
+          if (eventType === 'change' && rel && !isIgnoreRulesFile(rel)) return;
+
           if (entryRef.current) this.markDirty(entryRef.current);
           else midScanChanged = true;
         },
@@ -935,13 +1045,19 @@ export class WorkspaceFileIndex {
       const raw = paths[i]!;
 
       if (subLen > 0 && !raw.startsWith(subPrefix)) return;
-      const lower = lowerPaths ? lowerPaths[i]! : raw.toLowerCase();
-      const s = scoreIndexedPath(
-        normalizedQuery,
-        lower,
-        nameOffsets[i]!,
-        subLen,
-      );
+      const s = lowerPaths
+        ? scoreIndexedPath(
+            normalizedQuery,
+            lowerPaths[i]!,
+            nameOffsets[i]!,
+            subLen,
+          )
+        : scorePathCaseInsensitive(
+            normalizedQuery,
+            raw,
+            nameOffsets[i]!,
+            subLen,
+          );
 
       if (s < 0) return;
       matchedCount++;

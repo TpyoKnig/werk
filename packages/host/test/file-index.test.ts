@@ -4,9 +4,11 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
 
+import type {WatchEventType} from '../src/dir-watch';
 import {
   normalizeFileQuery,
   scoreIndexedPath,
+  scorePathCaseInsensitive,
   TopKMatches,
   WorkspaceFileIndex,
 } from '../src/workspace/file-index';
@@ -14,7 +16,7 @@ import {
 interface FakeWatcherHandle {
   abs: string;
   ignore: readonly string[] | undefined;
-  emit(rel: string | null): void;
+  emit(rel: string | null, eventType?: WatchEventType): void;
   fail(): void;
   released: boolean;
 }
@@ -26,14 +28,17 @@ function makeFakeWatch() {
     abs: string,
     _recursive: boolean,
     ignore: readonly string[] | undefined,
-    listener: {onEvent(rel: string | null): void; onError(): void},
+    listener: {
+      onEvent(rel: string | null, eventType?: WatchEventType): void;
+      onError(): void;
+    },
   ) => {
     const handle: FakeWatcherHandle = {
       abs,
       ignore,
       released: false,
-      emit: rel => {
-        if (!handle.released) listener.onEvent(rel);
+      emit: (rel, eventType) => {
+        if (!handle.released) listener.onEvent(rel, eventType);
       },
       fail: () => {
         if (!handle.released) listener.onError();
@@ -649,5 +654,83 @@ test('WorkspaceFileIndex caches cloud directory listings with TTL and invalidati
     assert.equal(fetchCount, 3);
   } finally {
     index.dispose();
+  }
+});
+
+test('WorkspaceFileIndex ignores content-only change events except ignore-rules files and skips refresh wait on large repos', async () => {
+  let scanCount = 0;
+  let releaseRefresh!: () => void;
+  const refreshGate = new Promise<void>(resolve => {
+    releaseRefresh = resolve;
+  });
+
+  const {watch, handles} = makeFakeWatch();
+  const index = new WorkspaceFileIndex({
+    sweepIntervalMs: 0,
+    refreshWaitMs: 5_000,
+    largeRepoThreshold: 2,
+    watch,
+    listLocal: async () => {
+      scanCount++;
+      if (scanCount === 1) return ['src/a.ts', 'src/b.ts', 'src/c.ts'];
+      if (scanCount === 2) return ['src/a.ts', 'src/b.ts', 'src/c.ts'];
+      await refreshGate;
+
+      return ['src/a.ts', 'src/b.ts', 'src/c.ts', 'src/brand-new.ts'];
+    },
+  });
+
+  try {
+    await search(index, '/repo', 'repo', 'a');
+    assert.equal(scanCount, 1);
+
+    // Content-only edit ('change') on a normal source file does NOT mark dirty or trigger a rescan.
+    handles[0]!.emit('src/a.ts', 'change');
+    await search(index, '/repo', 'repo', 'a');
+    assert.equal(scanCount, 1);
+
+    // Editing .gitignore ('change') DOES mark dirty.
+    handles[0]!.emit('.gitignore', 'change');
+    await search(index, '/repo', 'repo', 'a');
+    assert.equal(scanCount, 2);
+
+    // On a large repo (count > largeRepoThreshold), dirty search returns stale hits immediately (0ms wait)
+    // instead of waiting refreshWaitMs (5,000ms), while still awaiting refresh on 0 stale matches.
+    handles[0]!.emit('src/brand-new.ts', 'rename');
+    const t0 = Date.now();
+    const stale = await search(index, '/repo', 'repo', 'b');
+    const elapsed = Date.now() - t0;
+
+    assert.deepEqual(stale, ['repo/src/b.ts']);
+    assert.ok(elapsed < 500, `expected immediate stale hit, took ${elapsed}ms`);
+
+    const freshSearch = search(index, '/repo', 'repo', 'brand-new');
+    releaseRefresh();
+    assert.deepEqual(await freshSearch, ['repo/src/brand-new.ts']);
+  } finally {
+    index.dispose();
+  }
+});
+
+test('scorePathCaseInsensitive matches scoreIndexedPath across ASCII and Unicode paths', () => {
+  const paths = [
+    'src/App.tsx',
+    'packages/Host/src/File-Index.ts',
+    'docs/Café/Übung-Guide.md',
+    'src/UPPER_CASE_NAME.ts',
+    'a/b/c/index.ts',
+  ];
+
+  const queries = ['app', 'fileindex', 'cafe', 'übung', 'upper', 'abci', 'zzz'];
+
+  for (const rawQuery of queries) {
+    const q = normalizeFileQuery(rawQuery);
+
+    for (const p of paths) {
+      const offset = p.lastIndexOf('/') + 1;
+      const expected = scoreIndexedPath(q, p.toLowerCase(), offset, 0);
+      const actual = scorePathCaseInsensitive(q, p, offset, 0);
+      assert.equal(actual, expected, `mismatch for query="${q}" path="${p}"`);
+    }
   }
 });

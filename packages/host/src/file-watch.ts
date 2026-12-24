@@ -1,6 +1,11 @@
 import {join, resolve} from 'node:path';
 
-import {dirExists, type DirWatch, watchDir} from './dir-watch';
+import {
+  dirExists,
+  type DirWatch,
+  watchDir,
+  type WatchEventType,
+} from './dir-watch';
 import {git} from './git/git';
 
 /** How long changes are gathered before the folders they touched are pushed. */
@@ -114,7 +119,7 @@ export function throttle(
 const RELEASE_DELAY_MS = 10_000;
 
 interface SharedListener {
-  onEvent(rel: string | null): void;
+  onEvent(rel: string | null, eventType?: WatchEventType): void;
   onError(): void;
 }
 
@@ -153,8 +158,8 @@ export function acquireWatch(
       watcher: watch(
         dir,
         {recursive, ignore},
-        rel => {
-          for (const l of Array.from(listeners)) l.onEvent(rel);
+        (rel, eventType) => {
+          for (const l of Array.from(listeners)) l.onEvent(rel, eventType);
         },
         () => {
           if (shared.get(key) === created) shared.delete(key);

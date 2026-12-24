@@ -16,8 +16,10 @@ export interface ToWatchThread {
 }
 
 /** From the thread: a change in a watched folder, or a watch that couldn't start or broke (it's closed by then). */
+export type WatchEventType = 'change' | 'rename';
+
 export type FromWatchThread =
-  | {id: number; name: string | null}
+  | {id: number; name: string | null; eventType?: WatchEventType}
   | {id: number; failed: true};
 
 if (!parentPort) throw new Error('dir-watch-thread runs as a thread only.');
@@ -48,10 +50,14 @@ port.on('message', ({id, open}: ToWatchThread) => {
   };
 
   try {
-    const watcher = watch(open.dir, {recursive: open.recursive}, (_, name) => {
-      if (name && ignored(name, ignore)) return;
-      post({id, name});
-    });
+    const watcher = watch(
+      open.dir,
+      {recursive: open.recursive},
+      (eventType, name) => {
+        if (name && ignored(name, ignore)) return;
+        post({id, name, eventType});
+      },
+    );
 
     watcher.on('error', failed);
     watchers.set(id, watcher);
