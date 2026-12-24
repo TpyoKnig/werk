@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {afterEach, describe, it} from 'node:test';
+import {after, afterEach, before, describe, it} from 'node:test';
 import {gunzipSync} from 'node:zlib';
 
 import type {CoreEvent} from '@n8n-werk/protocol';
@@ -89,6 +89,21 @@ function mockFetchFor(
 }
 
 describe('remote-storage (Cloud SQL single source of truth RPC)', () => {
+  // embedded-postgres' exit hook ends the process at `beforeExit` with `process.exitCode`, 0 unless set: a test left
+  // waiting on nothing that keeps Node running would cut the suite short and still pass. Make that fail.
+  // Only once the suite has started: a name filter that skips it runs neither hook.
+  let started = false;
+  let finished = false;
+  process.prependListener('beforeExit', () => {
+    if (started && !finished) process.exitCode = 1;
+  });
+  before(() => {
+    started = true;
+  });
+  after(() => {
+    finished = true;
+  });
+
   it('round-trips workspace, threadLog, documents, logs, and blobs', async () => {
     const backing: Storage = {
       ...memoryStorage(),
@@ -244,7 +259,10 @@ describe('remote-storage (Cloud SQL single source of truth RPC)', () => {
       init?: RequestInit,
     ) =>
       new Promise<Response>((_resolve, reject) => {
+        // A real request's socket keeps Node running until the client gives up; AbortSignal.timeout's timer doesn't.
+        const socket = setInterval(() => {}, 1000);
         init?.signal?.addEventListener('abort', () => {
+          clearInterval(socket);
           reject(
             init.signal?.reason ?? new DOMException('Aborted', 'TimeoutError'),
           );
