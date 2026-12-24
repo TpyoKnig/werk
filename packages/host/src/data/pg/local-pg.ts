@@ -1,3 +1,4 @@
+import {execFile} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {
   existsSync,
@@ -231,6 +232,25 @@ export async function startEmbeddedPostgres(options: {
   const port = await findFreePort();
   const errorLines: string[] = [];
   const forwardError = options.onError ?? (err => console.error('[pg]', err));
+  const postgresFlags = [
+    '-c',
+    'listen_addresses=127.0.0.1',
+    '-c',
+    'random_page_cost=1.1',
+    ...(persistent && !process.env.NODE_TEST_CONTEXT
+      ? [
+          '-c',
+          'shared_buffers=256MB',
+          '-c',
+          'effective_cache_size=2GB',
+          '-c',
+          'work_mem=16MB',
+          '-c',
+          'maintenance_work_mem=128MB',
+        ]
+      : []),
+  ];
+
   const pg = new EmbeddedPostgres({
     databaseDir,
     port,
@@ -245,24 +265,7 @@ export async function startEmbeddedPostgres(options: {
     initdbFlags: ['-E', 'UTF8', '--no-locale'],
     // Keep Postgres strictly on loopback and tune planner defaults for local SSD/NVMe.
     // Only allocate larger buffer pools for persistent non-test clusters so parallel test clusters stay lightweight.
-    postgresFlags: [
-      '-c',
-      'listen_addresses=127.0.0.1',
-      '-c',
-      'random_page_cost=1.1',
-      ...(persistent && !process.env.NODE_TEST_CONTEXT
-        ? [
-            '-c',
-            'shared_buffers=256MB',
-            '-c',
-            'effective_cache_size=2GB',
-            '-c',
-            'work_mem=16MB',
-            '-c',
-            'maintenance_work_mem=128MB',
-          ]
-        : []),
-    ],
+    postgresFlags,
     onLog: line => {
       const text = String(line ?? '');
 
@@ -313,9 +316,79 @@ export async function startEmbeddedPostgres(options: {
     await runPg('initialise', () => pg.initialise());
   }
 
+  const url = `postgres://${PG_USER}:${PG_PASSWORD}@127.0.0.1:${port}/postgres`;
+
+  // On Windows, spawn via `pg_ctl.exe` instead of `embedded-postgres`'s direct `postgres.exe` spawn: `pg_ctl.exe`
+  // automatically drops elevated Administrator tokens via CreateRestrictedToken (just like `initdb.exe`), hides
+  // the console window, waits cleanly with `-w`, and performs a clean fast shutdown instead of `taskkill /F`.
+  if (process.platform === 'win32') {
+    const winPkg = '@embedded-postgres/windows-x64';
+    const {pg_ctl: pgCtl} = (await import(winPkg)) as {pg_ctl: string};
+    const pgLogFile = join(databaseDir, 'postgres.log');
+    const pgOpts = ['-p', String(port), ...postgresFlags].join(' ');
+    const runPgCtl = (args: string[]) =>
+      new Promise<void>((resolveCtl, rejectCtl) => {
+        execFile(
+          pgCtl,
+          args,
+          {
+            windowsHide: true,
+            env: {...process.env, LC_MESSAGES: 'C'},
+          },
+          (err, stdout, stderr) => {
+            if (!err) {
+              resolveCtl();
+
+              return;
+            }
+
+            const logTail = existsSync(pgLogFile)
+              ? readFileSync(pgLogFile, 'utf8')
+                  .split(/\r?\n/)
+                  .filter(Boolean)
+                  .slice(-5)
+                  .join(' | ')
+              : '';
+
+            const detail = [stderr.trim(), stdout.trim(), logTail]
+              .filter(Boolean)
+              .join(' | ');
+
+            rejectCtl(new Error(detail || err.message));
+          },
+        );
+      });
+
+    await runPg('start', () =>
+      runPgCtl([
+        'start',
+        '-D',
+        databaseDir,
+        '-l',
+        pgLogFile,
+        '-w',
+        '-o',
+        pgOpts,
+      ]),
+    );
+
+    let stopped = false;
+
+    return {
+      url,
+      port,
+      stop: async () => {
+        if (stopped) return;
+        stopped = true;
+        await runPgCtl(['stop', '-D', databaseDir, '-m', 'fast']).catch(
+          () => {},
+        );
+      },
+    };
+  }
+
   await runPg('start', () => pg.start());
 
-  const url = `postgres://${PG_USER}:${PG_PASSWORD}@127.0.0.1:${port}/postgres`;
   let stopped = false;
 
   return {
