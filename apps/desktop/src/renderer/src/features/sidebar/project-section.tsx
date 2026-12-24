@@ -22,6 +22,7 @@ import {
   useModUiContext,
 } from '@/features/mods';
 import {archiveThreads} from '@/lib/archive';
+import {deletedFiles} from '@/lib/delete-warning';
 import {host} from '@/lib/host';
 import {type ShortcutId, shortcutHint} from '@/lib/shortcuts';
 
@@ -128,7 +129,7 @@ export function ProjectMenu({
           onClick={() => {
             if (
               confirm(
-                `Delete "${project.name}" and all of its threads? Nothing on disk is touched.`,
+                `Delete "${project.name}" and all of its threads? ${deletedFiles(project)}`,
               )
             ) {
               void host.deleteWorkspace(project.id);
