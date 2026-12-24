@@ -28,7 +28,8 @@ RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
 COPY THIRD_PARTY_NOTICES.txt ./
 COPY packages ./packages
 COPY apps/desktop ./apps/desktop
-RUN pnpm --filter @n8n-werk/desktop build:web
+# Bundling with source maps needs more than Node's default heap of about 2 GB.
+RUN NODE_OPTIONS=--max-old-space-size=4096 pnpm --filter @n8n-werk/desktop build:web
 
 # Stage 2: target-arch runtime image with only server + shared workspace dependencies.
 FROM node:24-slim
