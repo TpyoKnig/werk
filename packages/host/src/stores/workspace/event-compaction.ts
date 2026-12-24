@@ -9,6 +9,89 @@ export const MAX_EVENT_CALL_ID_LEN = 64;
 /** Maximum persisted characters kept for a coalesced `tool.output` when a tool never produced `tool.finished.output`. */
 export const MAX_PERSISTED_TOOL_OUTPUT = 16 * 1024;
 
+/** What a running call's streamed output keeps in memory. A client shows no more than the end of it. */
+const KEPT_OUTPUT = 256 * 1024;
+
+/**
+ * By log, what each call's streamed output still holds there: how long it is, and where its oldest chunk is. `size` is
+ * how long the log was when an event was last added.
+ */
+const streamed = new WeakMap<
+  CoreEvent[],
+  {size: number; calls: Map<string, {from: number; chars: number}>}
+>();
+
+/**
+ * What the first `end` events of a log hold of each call's output. A log is counted when its first chunk is added: one
+ * a rewind made while a command went on printing already has some of that command's output in it. It is counted again
+ * after events were taken off it.
+ */
+function held(
+  events: readonly CoreEvent[],
+  end: number,
+): Map<string, {from: number; chars: number}> {
+  const calls = new Map<string, {from: number; chars: number}>();
+
+  for (let at = 0; at < end; at++) {
+    const e = events[at]!;
+    if (e.type === 'tool.started') calls.delete(e.callId);
+    if (e.type !== 'tool.output') continue;
+    const call = calls.get(e.callId);
+    if (call) call.chars += e.chunk.length;
+    else calls.set(e.callId, {from: at, chars: e.chunk.length});
+  }
+
+  return calls;
+}
+
+/**
+ * Adds an event to a thread's log, emptying the chunks of its call that are older than the last KEPT_OUTPUT characters:
+ * a long command would otherwise be held whole until its turn ends. The events stay, so sequence numbers and positions
+ * in the log don't move. Of one chunk longer than that the log holds the end; `given` itself, which clients are sent,
+ * keeps all of it.
+ */
+export function appendEvent(events: CoreEvent[], given: CoreEvent): void {
+  let log = streamed.get(events);
+
+  // Events were taken off the log, as when a turn is taken back with what a background command printed in it: what
+  // was counted no longer matches, and may point past the log's end.
+  if (log && events.length < log.size) {
+    streamed.delete(events);
+    log = undefined;
+  }
+
+  const event =
+    given.type === 'tool.output' && given.chunk.length > KEPT_OUTPUT
+      ? {...given, chunk: given.chunk.slice(-KEPT_OUTPUT)}
+      : given;
+
+  events.push(event);
+  if (log) log.size = events.length;
+  // An id some models use again is a new call from here: its output leaves the earlier call's alone.
+  if (event.type === 'tool.started') log?.calls.delete(event.callId);
+  if (event.type !== 'tool.output') return;
+
+  if (!log) {
+    log = {size: events.length, calls: held(events, events.length - 1)};
+    streamed.set(events, log);
+  }
+
+  let call = log.calls.get(event.callId);
+  if (!call)
+    log.calls.set(event.callId, (call = {from: events.length - 1, chars: 0}));
+  call.chars += event.chunk.length;
+
+  // The newest chunk is never emptied.
+  for (; call.from < events.length - 1; call.from++) {
+    const old = events[call.from]!;
+    if (old.type !== 'tool.output' || old.callId !== event.callId) continue;
+    // A chunk goes only once what came after it is enough on its own.
+    if (call.chars - old.chunk.length < KEPT_OUTPUT) break;
+    call.chars -= old.chunk.length;
+    events[call.from] = {...old, chunk: ''};
+  }
+}
+
 /** Inline size threshold (chars) for tool `input` / `output` / `scriptSteps` in tail views; larger payloads load on expand. */
 export const INLINE_DETAIL_BYTES = 1024;
 
