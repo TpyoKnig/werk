@@ -145,9 +145,7 @@ function splitCommandArgs(cmd: string): string[] {
   return args;
 }
 
-function extractPgDataDirArg(cmd: string): string | null {
-  const args = splitCommandArgs(cmd);
-
+function extractPgDataDirFromArgv(args: readonly string[]): string | null {
   for (let i = 1; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === '-D' || arg === '--pgdata') return args[i + 1] ?? null;
@@ -158,25 +156,69 @@ function extractPgDataDirArg(cmd: string): string | null {
   return null;
 }
 
+function escapeRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Classifies whether a live `postgres` command line owns `pgDir` / `targetDir`:
+ * - `'match'`: verified to own this exact data directory (handles spaces on macOS/Linux `ps` output
+ *   and quoted paths on Windows without matching prefix-colliding sibling paths like `pg-backup`).
+ * - `'other'`: verified to have a `-D`/`--pgdata` argument pointing at a different directory.
+ * - `'unknown'`: command line has no identifiable `-D`/`--pgdata` argument; caller must preserve the lock.
+ */
+export function classifyPostgresDataDir(
+  cmd: string,
+  pgDir: string,
+  targetDir: string,
+): 'match' | 'other' | 'unknown' {
+  const norm = (s: string) =>
+    osPlatform.matchFold(s.replaceAll('\\', '/').replace(/\/+$/, ''));
+
+  const dirCandidates = [...new Set([pgDir, resolve(pgDir), targetDir])]
+    .map(norm)
+    .filter(Boolean);
+
+  // 1. NUL-delimited argv (e.g. Linux /proc/<pid>/cmdline) or quoted command line (Windows Win32_Process):
+  // exact argument boundaries are preserved.
+  if (cmd.includes('\0') || cmd.includes('"') || cmd.includes("'")) {
+    const argv = cmd.includes('\0')
+      ? cmd.split('\0').filter(Boolean)
+      : splitCommandArgs(cmd);
+
+    const pgDataArg = extractPgDataDirFromArgv(argv);
+    if (!pgDataArg) return 'unknown';
+
+    const actual = norm(pgDataArg);
+
+    return dirCandidates.some(d => actual === d) ? 'match' : 'other';
+  }
+
+  // 2. Unquoted POSIX `ps -o command=` output (e.g. macOS): spaces inside paths like
+  // `/Users/alice/Library/Application Support/n8n Werk/pg` are not quoted, so match the full
+  // candidate immediately after `-D` / `--pgdata` and require a whitespace or end-of-string boundary.
+  const hasDataFlag = /(?:^|\s)(?:-D\s*\S|--pgdata(?:=|\s+)\S)/.test(cmd);
+  if (!hasDataFlag) return 'unknown';
+
+  const cmdNorm = norm(cmd);
+
+  const matched = dirCandidates.some(d => {
+    const pattern = new RegExp(
+      `(?:^|\\s)(?:-D\\s*|--pgdata(?:=|\\s+))${escapeRegex(d)}/?(?=$|\\s+-)`,
+    );
+
+    return pattern.test(cmdNorm);
+  });
+
+  return matched ? 'match' : 'other';
+}
+
 export function commandMatchesDataDir(
   cmd: string,
   pgDir: string,
   targetDir: string,
 ): boolean {
-  const pgDataArg = extractPgDataDirArg(cmd);
-  if (!pgDataArg) return false;
-
-  const norm = (s: string) =>
-    osPlatform.matchFold(s.replaceAll('\\', '/').replace(/\/+$/, ''));
-
-  const actual = norm(pgDataArg);
-  const dirCandidates = new Set([pgDir, resolve(pgDir), targetDir]);
-
-  return [...dirCandidates].some(dir => {
-    const d = norm(dir);
-
-    return Boolean(d) && actual === d;
-  });
+  return classifyPostgresDataDir(cmd, pgDir, targetDir) === 'match';
 }
 
 function resolveWindowsPgCtl(): string {
@@ -264,8 +306,11 @@ export async function clearStalePid(
 
     // Independently verify from the live process's command line that it owns this exact data directory
     // (never trust recordedDir from a potentially stale postmaster.pid alone, in case the PID was recycled
-    // by another Postgres cluster).
-    if (!commandMatchesDataDir(cmd, pgDir, targetDir)) {
+    // by another Postgres cluster). Preserve the lock if the data directory cannot be identified.
+    const ownership = classifyPostgresDataDir(cmd, pgDir, targetDir);
+    if (ownership === 'unknown') return;
+
+    if (ownership === 'other') {
       unlinkSync(pidFile);
 
       return;

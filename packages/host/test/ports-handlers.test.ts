@@ -220,6 +220,14 @@ test('isCommandOwnedByPlace requires a path boundary and does not match sibling 
     ),
     false,
   );
+
+  assert.equal(
+    isCommandOwnedByPlace(
+      'ruby -I C:\\Projects\\app\\lib C:\\Projects\\other\\server.rb',
+      folders,
+    ),
+    false,
+  );
 });
 
 test(

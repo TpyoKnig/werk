@@ -14,6 +14,7 @@ import {test} from 'node:test';
 
 import {
   assertSupportedCluster,
+  classifyPostgresDataDir,
   clearStalePid,
   commandMatchesDataDir,
   startEmbeddedPostgres,
@@ -45,6 +46,34 @@ test('commandMatchesDataDir matches exact -D/--pgdata argument and rejects prefi
       '/tmp/pg-data',
     ),
     true,
+  );
+
+  // macOS ps -o command= output does not quote spaces in Application Support paths.
+  assert.equal(
+    classifyPostgresDataDir(
+      '/Applications/n8n Werk.app/postgres -D /Users/alice/Library/Application Support/n8n Werk/pg -p 5432',
+      '/Users/alice/Library/Application Support/n8n Werk/pg',
+      '/Users/alice/Library/Application Support/n8n Werk/pg',
+    ),
+    'match',
+  );
+
+  assert.equal(
+    classifyPostgresDataDir(
+      '/Applications/n8n Werk.app/postgres -D /Users/alice/Library/Application Support/n8n Werk/pg-backup -p 5432',
+      '/Users/alice/Library/Application Support/n8n Werk/pg',
+      '/Users/alice/Library/Application Support/n8n Werk/pg',
+    ),
+    'other',
+  );
+
+  assert.equal(
+    classifyPostgresDataDir(
+      '/usr/bin/postgres',
+      '/Users/alice/Library/Application Support/n8n Werk/pg',
+      '/Users/alice/Library/Application Support/n8n Werk/pg',
+    ),
+    'unknown',
   );
 });
 
