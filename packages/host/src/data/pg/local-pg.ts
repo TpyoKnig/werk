@@ -10,7 +10,7 @@ import {
 } from 'node:fs';
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
+import {dirname, join, resolve} from 'node:path';
 
 import EmbeddedPostgresImport from 'embedded-postgres';
 
@@ -324,7 +324,9 @@ export async function startEmbeddedPostgres(options: {
   if (process.platform === 'win32') {
     const winPkg = '@embedded-postgres/windows-x64';
     const {pg_ctl: pgCtl} = (await import(winPkg)) as {pg_ctl: string};
-    const pgLogFile = join(databaseDir, 'postgres.log');
+    // Keep postgres.log outside databaseDir: on Windows, crash-recovery SyncDataDirectory() walks every file
+    // inside PGDATA and hits a sharing violation if pg_ctl holds postgres.log open there.
+    const pgLogFile = join(dirname(databaseDir), 'postgres.log');
     const pgOpts = ['-p', String(port), ...postgresFlags].join(' ');
     // Use `spawn` with `stdio: 'ignore'` instead of `execFile`: on Windows, `postgres.exe` inherits open
     // stdout/stderr pipes from `pg_ctl.exe`, which would keep `execFile` waiting forever after `pg_ctl` exits.
