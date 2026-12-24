@@ -186,8 +186,11 @@ async function launch(restart) {
               say: 'Writing agent proof file.',
               tools: [
                 {
-                  name: 'write_file',
-                  args: {path: 'agent-proof.txt', content: 'agent-win-ok\n'},
+                  name: 'run_script',
+                  args: {
+                    title: 'Write Windows proof and run shell command',
+                    code: "const r = await sh('echo win-shell-ok'); await fs.write('agent-proof.txt', 'agent-win-ok:' + r.output.trim() + '\\n'); return r.output;",
+                  },
                 },
               ],
             },
@@ -216,7 +219,7 @@ async function launch(restart) {
 
     const agentProof = join(folder, 'agent-proof.txt');
     await until('agent proof file', () => existsSync(agentProof));
-    assert.match(readFileSync(agentProof, 'utf8'), /agent-win-ok/);
+    assert.match(readFileSync(agentProof, 'utf8'), /agent-win-ok:win-shell-ok/);
     console.log('Windows agent turn and file tool execution verified');
   } catch (err) {
     // Dump server/host logs under dataDir so CI shows the root cause.
