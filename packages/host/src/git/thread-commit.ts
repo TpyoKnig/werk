@@ -585,6 +585,15 @@ export function porcelainNames(out: string): string[] {
   return names.filter(Boolean);
 }
 
+/** Whether a merge has started in the repository and isn't committed yet. */
+async function merging(root: string): Promise<boolean> {
+  return Boolean(
+    await git(root, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).catch(
+      () => '',
+    ),
+  );
+}
+
 /**
  * Commits the files in a scratch index that starts from HEAD, so whatever else is staged stays out and partial files
  * commit just their own part. Hooks run as usual. Afterwards the real index catches up for those files, leaving
@@ -614,6 +623,13 @@ export async function commitFiles(
     await stage(root, files, env);
     const tree = (await git(root, ['write-tree'], env)).trim();
     if (tree === head) return false;
+
+    // As `git commit -- <paths>` refuses to: the merge would be recorded as done without the rest of what it brought.
+    if (await merging(root))
+      throw new Error(
+        'The repository is in the middle of a merge. Finish the merge instead, so it keeps all of its changes.',
+      );
+
     await git(root, ['commit', '-q', '-m', message], env);
   } finally {
     rmSync(index, {force: true});
@@ -729,11 +745,7 @@ export async function commitStagedIn(
   if (!prefix) return void (await git(root, ['commit', '-q', '-m', message]));
 
   // A merge committed from here would be recorded as done while leaving out what it brought outside the folder.
-  if (
-    await git(root, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).catch(
-      () => '',
-    )
-  )
+  if (await merging(root))
     throw new Error(
       "The repository is in the middle of a merge. Commit it from the repository's top folder, so the merge keeps its changes outside this one.",
     );
