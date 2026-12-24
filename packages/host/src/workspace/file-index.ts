@@ -1,11 +1,7 @@
 import {spawn} from 'node:child_process';
 import {isAbsolute, relative, resolve, sep} from 'node:path';
 
-import {
-  acquireWatch,
-  isIgnoredChange,
-  WATCH_IGNORED_SEGMENTS,
-} from '../file-watch';
+import {acquireWatch} from '../file-watch';
 
 /** Upper bound per root, matching workspace-fs.ts. */
 export const MAX_FILES_LISTED = 200_000;
@@ -22,6 +18,7 @@ export const MAX_FILE_MATCHES = 100;
 const DEFAULT_MAX_CACHED_ROOTS = 3;
 const DEFAULT_MAX_TOTAL_FILES = 150_000;
 const DEFAULT_IDLE_TTL_MS = 2 * 60_000;
+const DEFAULT_WATCHED_TTL_MS = 30_000;
 const DEFAULT_UNWATCHED_TTL_MS = 15_000;
 const DEFAULT_CLOUD_TTL_MS = 60_000;
 const DEFAULT_REFRESH_WAIT_MS = 150;
@@ -371,6 +368,8 @@ export interface WorkspaceFileIndexOptions {
   maxCachedRoots?: number;
   maxTotalFiles?: number;
   idleTtlMs?: number;
+  /** Max age before a watched root refreshes lazily on warm/search (catches external changes in watcher-ignored dirs). */
+  watchedTtlMs?: number;
   unwatchedTtlMs?: number;
   cloudTtlMs?: number;
   /** Max time a dirty search waits for an in-flight refresh before returning stale matches. */
@@ -392,7 +391,7 @@ export interface WorkspaceFileIndexOptions {
 /**
  * Bounded, stale-while-revalidate in-memory filename index for Quick Open and `@` mentions.
  *
- * - Shares `FileWatch`'s FSEvents stream (`WATCH_IGNORED_SEGMENTS`) so builds/tests cause zero extra watcher CPU.
+ * - Watches with the same `.git` exclusion as `rg --files`, marking dirty in O(1) without background rescans.
  * - Never rescans in the background while idle; marks dirty lazily and refreshes on warm/search.
  * - Awaits fast refreshes up to `refreshWaitMs` (and always awaits if stale search finds 0 matches) so recently
  *   introduced or renamed files are found reliably without blocking huge monorepos.
@@ -402,6 +401,7 @@ export class WorkspaceFileIndex {
   private readonly maxCachedRoots: number;
   private readonly maxTotalFiles: number;
   private readonly idleTtlMs: number;
+  private readonly watchedTtlMs: number;
   private readonly unwatchedTtlMs: number;
   private readonly cloudTtlMs: number;
   private readonly refreshWaitMs: number;
@@ -437,6 +437,7 @@ export class WorkspaceFileIndex {
     this.maxCachedRoots = opts.maxCachedRoots ?? DEFAULT_MAX_CACHED_ROOTS;
     this.maxTotalFiles = opts.maxTotalFiles ?? DEFAULT_MAX_TOTAL_FILES;
     this.idleTtlMs = opts.idleTtlMs ?? DEFAULT_IDLE_TTL_MS;
+    this.watchedTtlMs = opts.watchedTtlMs ?? DEFAULT_WATCHED_TTL_MS;
     this.unwatchedTtlMs = opts.unwatchedTtlMs ?? DEFAULT_UNWATCHED_TTL_MS;
     this.cloudTtlMs = opts.cloudTtlMs ?? DEFAULT_CLOUD_TTL_MS;
     this.refreshWaitMs = opts.refreshWaitMs ?? DEFAULT_REFRESH_WAIT_MS;
@@ -620,10 +621,9 @@ export class WorkspaceFileIndex {
 
   private needsRefresh(entry: LocalRootEntry): boolean {
     if (entry.dirty) return true;
-    if (!entry.watched && this.now() - entry.scannedAt >= this.unwatchedTtlMs)
-      return true;
+    const ttl = entry.watched ? this.watchedTtlMs : this.unwatchedTtlMs;
 
-    return false;
+    return this.now() - entry.scannedAt >= ttl;
   }
 
   private findIndexedAncestor(
@@ -664,7 +664,11 @@ export class WorkspaceFileIndex {
 
     // Stale-while-revalidate: kick off (or join) one coalesced refresh, wait up to refreshWaitMs so fast repos
     // return fresh results immediately, and fall back to stale results only if the scan is slow.
-    const refreshPromise = this.refreshLocal(entry).catch(() => {});
+    let refreshFailed = false;
+    const refreshPromise = this.refreshLocal(entry).catch(() => {
+      refreshFailed = true;
+    });
+
     const settled = await this.waitUpTo(
       refreshPromise,
       this.refreshWaitMs,
@@ -681,10 +685,33 @@ export class WorkspaceFileIndex {
       subPrefix,
     );
 
-    // If the stale snapshot had 0 matches while a refresh is still running, the user may be searching for a
-    // brand-new file: wait for the refresh to finish and re-score so newly introduced files are never missed.
-    if (!settled && matched === 0) {
-      await this.awaitWithAbort(refreshPromise, signal);
+    // If the snapshot had 0 matches while a refresh was still running or changes arrived mid-refresh, finish the
+    // refresh (plus at most one follow-up if changeSeq advanced mid-refresh) before returning 0 matches.
+    if (matched === 0 && !refreshFailed && (!settled || entry.dirty)) {
+      if (!settled) {
+        await this.awaitWithAbort(refreshPromise, signal);
+        if (signal?.aborted) return;
+      }
+
+      if (entry.dirty && !refreshFailed) {
+        await this.awaitWithAbort(
+          this.refreshLocal(entry).catch(() => {
+            refreshFailed = true;
+          }),
+          signal,
+        );
+
+        if (signal?.aborted) return;
+      }
+
+      this.scoreEntry(entry, mountName, normalizedQuery, topK, subPrefix);
+    }
+
+    // If another change arrived while that refresh was scanning and we still have 0 matches, run one follow-up
+    // refresh so a file created mid-refresh is found immediately.
+    if (matched === 0 && entry.dirty && !refreshFailed) {
+      const followUp = this.refreshLocal(entry).catch(() => {});
+      await this.awaitWithAbort(followUp, signal);
       if (signal?.aborted) return;
       this.scoreEntry(entry, mountName, normalizedQuery, topK, subPrefix);
     }
@@ -740,9 +767,9 @@ export class WorkspaceFileIndex {
     let watchRelease: (() => void) | undefined;
 
     try {
-      watchRelease = this.watchFn(abs, true, WATCH_IGNORED_SEGMENTS, {
+      watchRelease = this.watchFn(abs, true, ['.git'], {
         onEvent: rel => {
-          if (rel && isIgnoredChange(rel)) return;
+          if (rel && rel.split(/[\\/]/).includes('.git')) return;
           if (entryRef.current) this.markDirty(entryRef.current);
           else midScanChanged = true;
         },

@@ -4,7 +4,6 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
 
-import {WATCH_IGNORED_SEGMENTS} from '../src/file-watch';
 import {
   normalizeFileQuery,
   scoreIndexedPath,
@@ -135,7 +134,7 @@ test('WorkspaceFileIndex caches scans and coalesces concurrent in-flight scans',
 
     // Watcher uses the exact shared ignore list from FileWatch.
     assert.equal(handles.length, 1);
-    assert.deepEqual(handles[0]!.ignore, WATCH_IGNORED_SEGMENTS);
+    assert.deepEqual(handles[0]!.ignore, ['.git']);
   } finally {
     index.dispose();
   }
@@ -356,6 +355,63 @@ test('WorkspaceFileIndex detects mid-scan changes and preserves stale table on f
       'repo/src/recovered.ts',
     ]);
 
+    assert.equal(scanCount, 4);
+  } finally {
+    index.dispose();
+  }
+});
+
+test('WorkspaceFileIndex finds files created during an in-flight refresh and refreshes watched roots after watchedTtlMs', async () => {
+  let clock = 1_000;
+  let scanCount = 0;
+  let releaseRefresh!: () => void;
+  const refreshGate = new Promise<void>(resolve => {
+    releaseRefresh = resolve;
+  });
+
+  const {watch, handles} = makeFakeWatch();
+  const index = new WorkspaceFileIndex({
+    sweepIntervalMs: 0,
+    watchedTtlMs: 5_000,
+    now: () => clock,
+    watch,
+    listLocal: async () => {
+      scanCount++;
+
+      if (scanCount === 1) return ['src/a.ts', 'dist/main.js'];
+
+      if (scanCount === 2) {
+        await refreshGate;
+
+        return ['src/a.ts', 'dist/main.js'];
+      }
+
+      if (scanCount === 3) {
+        return ['src/a.ts', 'src/created-mid-refresh.ts', 'dist/main.js'];
+      }
+
+      return ['src/a.ts', 'src/created-mid-refresh.ts'];
+    },
+  });
+
+  try {
+    await search(index, '/repo', 'repo', 'a');
+    assert.equal(scanCount, 1);
+
+    // Trigger refresh #2, then emit a mid-refresh creation before refresh #2 resolves.
+    handles[0]!.emit('src/other.ts');
+    const pendingSearch = search(index, '/repo', 'repo', 'created-mid-refresh');
+    await Promise.resolve();
+    handles[0]!.emit('src/created-mid-refresh.ts');
+    releaseRefresh();
+
+    // Waiting search completes a follow-up refresh (#3) and finds the file immediately.
+    assert.deepEqual(await pendingSearch, ['repo/src/created-mid-refresh.ts']);
+    assert.equal(scanCount, 3);
+
+    // Even when an external deletion in watcher-ignored dist/ emits no event, watchedTtlMs refreshes lazily on search.
+    clock += 6_000;
+    assert.deepEqual(await search(index, '/repo', 'repo', 'dist/main'), []);
     assert.equal(scanCount, 4);
   } finally {
     index.dispose();
