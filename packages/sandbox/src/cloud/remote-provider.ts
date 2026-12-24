@@ -255,7 +255,8 @@ export async function dispatchCloudProviderRpc(
         >?,
       ];
 
-      return provider.exec(id, command, opts);
+      // No options arrive as JSON's `null`, which providers' own default doesn't cover.
+      return provider.exec(id, command, opts ?? {});
     }
 
     case 'readFile':

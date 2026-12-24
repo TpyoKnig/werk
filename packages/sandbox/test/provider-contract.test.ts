@@ -36,6 +36,18 @@ export function runCloudProviderContract(
   }>,
 ): void {
   describe(`CloudProvider contract (${label})`, () => {
+    it('runs a command given no options', async () => {
+      const {provider, cleanup} = await factory();
+
+      try {
+        const id = await provider.create({labels: {suite: 'contract'}});
+        const result = await provider.exec(id, 'echo bare');
+        assert.equal(result.stdout.trim(), 'bare');
+      } finally {
+        await cleanup();
+      }
+    });
+
     it('supports lifecycle create, file I/O, stat, list, stop, start, and delete', async () => {
       const {provider, cleanup} = await factory();
 
