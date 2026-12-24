@@ -98,6 +98,20 @@ test('only paired devices get in, and a pairing code works once', async () => {
   );
 });
 
+test('guessing cancels the pairing code, however the path is spelled', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const {code} = server.devices!.newPairingCode();
+
+  // A proxy's limit on /api/pair misses this spelling; the server reads it as the same route.
+  for (let i = 0; i < 10; i++)
+    assert.equal(
+      (await post('//x/api/pair', {code: 'wrong', name: 'Guess'})).status,
+      403,
+    );
+
+  assert.equal((await post('/api/pair', {code, name: 'Late'})).status, 403);
+});
+
 test('serves portable calls and refuses desktop-only ones', async () => {
   const {token} = await pair();
 

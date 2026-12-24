@@ -2,6 +2,8 @@ import {createHash, randomBytes, randomInt, timingSafeEqual} from 'node:crypto';
 import {mkdirSync, readFileSync, renameSync, writeFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 
+import {API_ROUTES} from '@n8n-werk/protocol/constants';
+
 /** A paired device as the admin sees it; its token is never stored or shown again. */
 export interface Device {
   id: string;
@@ -22,6 +24,8 @@ interface PairingCode {
 
 /** How long a pairing code works. */
 const PAIRING_MS = 10 * 60 * 1000;
+/** Wrong codes before every live code is cancelled: a six-digit code only holds against a few guesses. */
+const MAX_MISSES = 10;
 
 const hash = (token: string) =>
   createHash('sha256').update(token).digest('hex');
@@ -41,6 +45,8 @@ function sameHash(a: string, b: string): boolean {
 export class DeviceStore {
   private devices: StoredDevice[];
   private codes: PairingCode[] = [];
+  /** Wrong codes in a row, counted here so no spelling of the path, client address or proxy gets around it. */
+  private misses = 0;
   private readonly file: string;
 
   constructor(
@@ -60,6 +66,7 @@ export class DeviceStore {
     const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
     const pairing = {code, expiresAt: this.now() + PAIRING_MS};
     this.codes = [...this.live(), pairing];
+    this.misses = 0;
 
     return pairing;
   }
@@ -69,8 +76,21 @@ export class DeviceStore {
     code: string,
     name: string,
   ): {device: Device; token: string} | undefined {
-    const match = this.live().find(c => c.code === code.trim());
-    if (!match) return undefined;
+    this.codes = this.live();
+    const match = this.codes.find(c => c.code === code.trim());
+
+    if (!match) {
+      if (++this.misses >= MAX_MISSES && this.codes.length) {
+        this.codes = [];
+        console.warn(
+          `Pairing codes cancelled after ${MAX_MISSES} wrong guesses. For a new one, restart the server or send POST ${API_ROUTES.pairings} from a paired device.`,
+        );
+      }
+
+      return undefined;
+    }
+
+    this.misses = 0;
     this.codes = this.codes.filter(c => c !== match);
 
     const token = randomBytes(32).toString('base64url');
