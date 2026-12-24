@@ -38,6 +38,7 @@ import type {
   ThreadMeta,
   WorkspaceStore,
 } from '../stores/workspace-store';
+import {appendEvent} from '../stores/workspace/thread-log';
 import {INITIAL_EVENT_TAIL} from '../views/workspace';
 import {reviewerSession} from './agent-review';
 import {attachmentReader, saveAttachment} from './attachments';
@@ -1365,7 +1366,7 @@ export class ThreadRegistry {
     if (this.quitting) return;
     const t = this.live.get(threadId);
     if (!t) return;
-    t.events.push(event);
+    appendEvent(t.events, event);
     this.deps.onEvent(event);
     this.deps.onThreadEvent?.(threadId, event);
 

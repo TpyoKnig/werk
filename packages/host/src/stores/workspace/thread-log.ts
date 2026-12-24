@@ -350,6 +350,42 @@ export class FileThreadLog implements ThreadLog {
   }
 }
 
+/** What a running call's streamed output keeps in memory. A client shows no more than the end of it. */
+const KEPT_OUTPUT = 256 * 1024;
+
+/** By log, what each call's streamed output still holds there: how long it is, and where its oldest chunk is. */
+const streamed = new WeakMap<
+  CoreEvent[],
+  Map<string, {from: number; chars: number}>
+>();
+
+/**
+ * Adds an event to a thread's log, emptying the chunks of its call that are older than the last KEPT_OUTPUT characters:
+ * a long command would otherwise be held whole until its turn ends. The events stay, so sequence numbers and positions
+ * in the log don't move.
+ */
+export function appendEvent(events: CoreEvent[], event: CoreEvent): void {
+  events.push(event);
+  if (event.type !== 'tool.output') return;
+
+  let calls = streamed.get(events);
+  if (!calls) streamed.set(events, (calls = new Map()));
+  let call = calls.get(event.callId);
+  if (!call)
+    calls.set(event.callId, (call = {from: events.length - 1, chars: 0}));
+  call.chars += event.chunk.length;
+
+  // The newest chunk stays whole, however long.
+  for (; call.from < events.length - 1; call.from++) {
+    const old = events[call.from]!;
+    if (old.type !== 'tool.output' || old.callId !== event.callId) continue;
+    // A chunk goes only once what came after it is enough on its own.
+    if (call.chars - old.chunk.length < KEPT_OUTPUT) break;
+    call.chars -= old.chunk.length;
+    events[call.from] = {...old, chunk: ''};
+  }
+}
+
 /** Drops streamed tool output that a later `tool.finished` repeats, and merges consecutive text deltas. */
 export function compactEvents(events: CoreEvent[]): CoreEvent[] {
   const finished = new Set(
