@@ -6,7 +6,10 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach, beforeEach, test} from 'node:test';
 
+import {callRemoteHost} from '@n8n-werk/protocol/host-api/http-transport';
 import type {MobileAccessState} from '@n8n-werk/protocol/host-api/ipc';
+import type {Viewing} from '@n8n-werk/protocol/host-api/open-thread';
+import type {SessionInfo} from '@n8n-werk/protocol/host-api/types';
 import {
   API_VERSION_HEADER,
   HOST_API_VERSION,
@@ -18,11 +21,13 @@ import {DeviceStore} from '../src/http/devices';
 import {MobileAccess} from '../src/http/mobile-access';
 import {privateAddresses, privateKind} from '../src/http/network-addresses';
 import {showOnHost} from '../src/http/show-on-host';
+import {createHost} from '../src/index';
+import {testEnv} from './host-env';
 
 let dir: string;
 let events: HostEvents;
 let states: MobileAccessState[];
-const open: MobileAccess[] = [];
+const open: {close(): Promise<void>}[] = [];
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'werk-mobile-'));
@@ -210,6 +215,26 @@ test('what was chosen survives a restart, and a broken file means off', async ()
   assert.equal(third.state.status, 'off');
 });
 
+test('turning it off again works after the first try could not be saved', async () => {
+  const port = await freePort();
+  const mobile = access();
+  await mobile.set({port, enabled: true});
+
+  // A folder in the file's place, so the write fails.
+  const file = join(dir, 'mobile-access.json');
+  rmSync(file);
+  mkdirSync(file);
+  await assert.rejects(mobile.set({enabled: false}));
+  assert.equal(mobile.state.enabled, true);
+  assert.equal(mobile.state.status, 'on');
+  assert.equal((await fetch(`http://127.0.0.1:${port}/`)).status, 200);
+
+  rmSync(file, {recursive: true});
+  const {enabled, status} = await mobile.set({enabled: false});
+  assert.deepEqual({enabled, status}, {enabled: false, status: 'off'});
+  await assert.rejects(fetch(`http://127.0.0.1:${port}/`));
+});
+
 test('a port in use is reported, and it starts once the port is free', async () => {
   const {server, port} = await occupy();
   const mobile = access();
@@ -264,7 +289,12 @@ test('ten wrong guesses end a code, but not the secret in its link', () => {
 
 test('a call from a phone showing another thread opens that thread first', () => {
   const opened: string[] = [];
-  const store = {activeThreadId: 'b' as string | null, activeProjectId: 'p'};
+  const store = {
+    activeThreadId: 'b' as string | null,
+    activeProjectId: 'p',
+    draftRevision: '1',
+  };
+
   const show = showOnHost(store, {
     callSync: (_: string, [id]: string[]) => {
       opened.push(id!);
@@ -278,8 +308,63 @@ test('a call from a phone showing another thread opens that thread first', () =>
   assert.deepEqual(opened, ['a']);
 
   // A new thread can't be brought back, so its message must not go to the one open now.
-  assert.throws(() => show({projectId: 'p', threadId: null}), /Start the new/);
+  const draft = {projectId: 'p', threadId: null, draftRevision: '1'};
+  assert.throws(() => show(draft), /Start the new/);
   store.activeThreadId = null;
-  show({projectId: 'p', threadId: null});
-  assert.throws(() => show({projectId: 'q', threadId: null}), /Start the new/);
+  show(draft);
+  assert.throws(() => show({...draft, projectId: 'q'}), /Start the new/);
+  assert.throws(() => show({...draft, draftRevision: '0'}), /Start the new/);
+  assert.throws(() => show({projectId: 'p', threadId: null}), /Start the new/);
+});
+
+test("a new thread's message never starts it in the worktree another device has since picked", async t => {
+  const host = await createHost({
+    env: {...testEnv(join(dir, 'data')), webClientDir: join(dir, 'web')},
+    loadCatalog: false,
+  });
+
+  const {handlers, context: ctx} = host;
+  open.push({close: () => host.dispose()});
+  t.mock.method(ctx, 'runtime', () => ({}));
+  t.mock.method(ctx, 'startTurn', async () => {});
+  await handlers.createProject({
+    name: 'App',
+    sources: [{kind: 'folder', path: dir}],
+  });
+
+  const projectId = ctx.store.activeProjectId!;
+  for (const id of ['a', 'b'])
+    ctx.store.addWorktree(projectId, {id, createdAt: 0, repos: []});
+
+  const mobile = ctx.mobile!;
+  const port = await freePort();
+  await mobile.set({port, enabled: true});
+  const {code} = mobile.pair();
+  const {token} = (await (
+    await post(port, '/api/pair', {code, name: 'iPhone'})
+  ).json()) as {token: string};
+
+  const phone = <T>(name: string, args: unknown[], viewing?: Viewing) =>
+    callRemoteHost<T>({base: `http://127.0.0.1:${port}`, token}, name, args, {
+      viewing,
+    });
+
+  const message = [{text: 'Hi', attachments: []}];
+  const started = await phone<string>('newThread', [projectId, 'a']);
+  const {threadId, draftRevision} = await phone<SessionInfo>('getSession', []);
+  assert.equal(draftRevision, started);
+
+  // The computer starts one in the other worktree, and the phone doesn't hear of it.
+  await handlers.newThread(projectId, 'b');
+  const viewing = {projectId, threadId, draftRevision};
+  await assert.rejects(phone('sendMessage', message, viewing), /Start the new/);
+  assert.equal(ctx.store.threads.length, 0);
+  assert.equal(ctx.store.draftWorktreeId, 'b');
+
+  await phone('newThread', [projectId, 'a']);
+  await phone('sendMessage', message, viewing);
+  assert.deepEqual(
+    ctx.store.threads.map(thread => thread.worktreeId),
+    ['a'],
+  );
 });

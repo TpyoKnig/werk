@@ -37,6 +37,20 @@ export class SelectionState {
     return this.file.data.draftGroupId;
   }
 
+  /**
+   * Which blank thread is open: it changes whenever that thread would start somewhere else. Made from the place itself
+   * rather than counted, so no way of changing the place is missed and it still holds after a restart.
+   */
+  get draftRevision(): string {
+    return JSON.stringify([
+      this.projectId,
+      this.draftWorktreeId,
+      this.draftPlacement,
+      this.draftParentId,
+      this.draftGroupId ?? null,
+    ]);
+  }
+
   /** Whether the project's Overview is open: no thread, not even a blank one. */
   get overview(): boolean {
     return Boolean(this.file.data.overview);

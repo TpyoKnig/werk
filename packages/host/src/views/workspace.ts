@@ -471,6 +471,8 @@ export async function sessionView(
   const {settings, store} = ctx;
   const projectId = store.activeProjectId;
   const threadId = store.activeThreadId;
+  // Read now, with the ids: the open thread may change while the events load.
+  const draftRevision = threadId ? undefined : store.draftRevision;
   const own = threadId ? store.thread(threadId) : undefined;
   let events: CoreEvent[] = [];
   let hasEarlierEvents: boolean | undefined;
@@ -548,6 +550,7 @@ export async function sessionView(
   const info: SessionInfo = {
     projectId,
     threadId,
+    ...(draftRevision !== undefined && {draftRevision}),
     modelLabel: null,
     modelId: threadId
       ? (settings.modelFor(store.thread(threadId)?.modelId)?.id ?? null)

@@ -37,8 +37,22 @@ test('a thread that could not be opened gives way to the next session', () => {
   assert.deepEqual(viewing.current, session('a'));
 });
 
+test('a new thread is told apart from another one in the same project', () => {
+  const viewing = new ViewingTracker();
+  viewing.pushed({...session(null), draftRevision: '1'});
+  assert.deepEqual(viewing.current, {...session(null), draftRevision: '1'});
+
+  // Started while a thread was still opening: it's the one shown now.
+  viewing.opened('b');
+  viewing.fetched({...session(null), draftRevision: '2'});
+  assert.deepEqual(viewing.current, {...session(null), draftRevision: '2'});
+  viewing.pushed(session('a'));
+  assert.deepEqual(viewing.current, session('a'));
+});
+
 test('what a client sends is checked', () => {
   assert.equal(parseViewing(undefined), undefined);
   assert.equal(parseViewing({threadId: 3, projectId: null}), undefined);
+  assert.equal(parseViewing({...session(null), draftRevision: 3}), undefined);
   assert.deepEqual(parseViewing(session(null)), session(null));
 });

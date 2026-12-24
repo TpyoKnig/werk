@@ -1107,6 +1107,11 @@ export interface ThreadEventsSince {
 export interface SessionInfo {
   projectId: string | null;
   threadId: string | null;
+  /**
+   * Which new thread is open when `threadId` is null: it changes whenever that thread would start somewhere else. A
+   * client on another device sends it back with its message (see open-thread.ts).
+   */
+  draftRevision?: string;
   modelLabel: string | null;
   /** The model this thread runs on, matching `ModelSummary.id`. */
   modelId: string | null;

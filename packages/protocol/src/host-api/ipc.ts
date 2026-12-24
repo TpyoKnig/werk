@@ -520,9 +520,10 @@ export const invokes = {
    * Selects the project with a blank thread; the thread is created when its first message is sent. With a worktree id
    * the thread will work there, else in Local. With `cloud` placement it runs in its own cloud sandbox instead. With a
    * parent thread's id it's a sub-thread of that thread: it works where the parent does and starts linked to it.
-   * Without a worktree or parent, the fifth argument selects its named project.
+   * Without a worktree or parent, the fifth argument selects its named project. Returns its `draftRevision`, so a
+   * message sent before the session is pushed still says which new thread it's for.
    */
-  newThread: returns()(
+  newThread: returns<string>()(
     z.tuple([
       Id,
       Id.nullable().optional(),

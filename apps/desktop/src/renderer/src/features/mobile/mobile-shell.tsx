@@ -737,7 +737,7 @@ export function MobileShell({
                 <ComposeIcon size={15} />
               </button>
             )}
-            {tab === 'workspaces' && (
+            {tab === 'workspaces' && canAddWorkspace && (
               <button
                 type="button"
                 onClick={handleNewProject}

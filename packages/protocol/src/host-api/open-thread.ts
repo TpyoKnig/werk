@@ -5,6 +5,8 @@
 export interface Viewing {
   projectId: string | null;
   threadId: string | null;
+  /** Which new thread it shows, when `threadId` is null: the `draftRevision` of the session it got. */
+  draftRevision?: string;
 }
 
 /**
@@ -40,10 +42,14 @@ export function actsOnOpenThread(
 /** Reads what a client sent; undefined for one that sends nothing (an older client) or nonsense. */
 export function parseViewing(raw: unknown): Viewing | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
-  const {projectId, threadId} = raw as Record<string, unknown>;
+  const {projectId, threadId, draftRevision} = raw as Record<string, unknown>;
   const id = (value: unknown) => value === null || typeof value === 'string';
 
-  return id(projectId) && id(threadId) ? (raw as Viewing) : undefined;
+  return id(projectId) &&
+    id(threadId) &&
+    (draftRevision === undefined || typeof draftRevision === 'string')
+    ? (raw as Viewing)
+    : undefined;
 }
 
 /**
@@ -74,9 +80,13 @@ export class ViewingTracker {
     this.fetched(session);
   }
 
-  /** The session the client asked for, which it shows whatever was open. */
-  fetched({projectId, threadId}: Viewing): void {
+  /** The session, or the new thread, the client asked for, which it shows whatever was open. */
+  fetched({projectId, threadId, draftRevision}: Viewing): void {
     this.opening = null;
-    this.shown = {projectId, threadId};
+    this.shown = {
+      projectId,
+      threadId,
+      ...(draftRevision !== undefined && {draftRevision}),
+    };
   }
 }

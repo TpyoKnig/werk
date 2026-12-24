@@ -203,6 +203,11 @@ export class WorkspaceStore {
     return this.selection.draftParentId;
   }
 
+  /** Which blank thread is open; see `SelectionState.draftRevision`. */
+  get draftRevision(): string {
+    return this.selection.draftRevision;
+  }
+
   /** Whether the open project's Overview is showing instead of a thread. */
   get overview(): boolean {
     return this.selection.overview;

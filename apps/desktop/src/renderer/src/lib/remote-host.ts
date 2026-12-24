@@ -152,6 +152,18 @@ export function remoteHost({
     }
   };
 
+  // Known before its session is pushed, as a message may follow at once.
+  api.newThread = async (projectId: string, ...rest: unknown[]) => {
+    const draftRevision = await transport.call<string>('newThread', [
+      projectId,
+      ...rest,
+    ]);
+
+    viewing.fetched({projectId, threadId: null, draftRevision});
+
+    return draftRevision;
+  };
+
   for (const name of Object.keys(pushChannels)) {
     api[`on${name[0]!.toUpperCase()}${name.slice(1)}`] = (
       listener: Listener,

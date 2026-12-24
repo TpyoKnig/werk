@@ -112,7 +112,7 @@ export class MobileAccess {
       throw new Error("This build doesn't include the mobile app.");
 
     const before = this.saved;
-    this.saved = {
+    const next: Saved = {
       ...before,
       ...Object.fromEntries(
         Object.entries(update).filter(([, value]) => value !== undefined),
@@ -120,13 +120,14 @@ export class MobileAccess {
       ...(update.publicUrl && {publicUrl: new URL(update.publicUrl).origin}),
     };
 
-    writeFileAtomic(this.file, JSON.stringify(this.saved, null, 2));
-    const {enabled, port} = this.saved;
+    // Saved first: if that fails nothing has changed, so trying again still sees what to change.
+    writeFileAtomic(this.file, JSON.stringify(next, null, 2));
+    this.saved = next;
 
     if (
-      enabled !== before.enabled ||
-      port !== before.port ||
-      this.saved.address !== before.address
+      next.enabled !== before.enabled ||
+      next.port !== before.port ||
+      next.address !== before.address
     )
       await this.restart();
     else this.changed();

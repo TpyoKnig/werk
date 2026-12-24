@@ -447,11 +447,18 @@ export function projectHandlers(ctx: AppContext): ProjectHandlers {
           );
 
         const active = store.activeThreadId;
+        const {draftRevision} = store;
         const archived = store.deleteWorkspaceGroup(id, groupId);
 
         for (const threadId of archived) ctx.queue.clear(threadId);
+
         if (active && archived.includes(active)) ctx.activate(id, null);
-        else ctx.broadcastWorkspace();
+        else {
+          ctx.broadcastWorkspace();
+          // A new thread open in it now starts outside it.
+          if (!active && store.draftRevision !== draftRevision)
+            void ctx.broadcastSession(false);
+        }
 
         await Promise.all(
           archived.map(threadId => ctx.drainOrchestrator(threadId)),
