@@ -3,6 +3,7 @@ import {existsSync} from 'node:fs';
 import {delimiter, join} from 'node:path';
 import {test} from 'node:test';
 
+import {isWindowsHolderImage} from '../src/data-lock.ts';
 import {
   appendBundledBinToPath,
   bundledBinDir,
@@ -104,4 +105,33 @@ test('openExternalCommand uses rundll32 on win32 so OAuth URLs with & are not tr
     command: 'xdg-open',
     args: [url],
   });
+});
+
+test('isWindowsHolderImage recognizes Werk/Electron/Node processes and ignores recycled system PIDs', () => {
+  assert.equal(
+    isWindowsHolderImage('"n8n Werk.exe","4812","Console","1","120,000 K"'),
+    true,
+  );
+
+  assert.equal(
+    isWindowsHolderImage('"electron.exe","1234","Console","1","90,000 K"'),
+    true,
+  );
+
+  assert.equal(
+    isWindowsHolderImage('"node.exe","999","Console","1","45,000 K"'),
+    true,
+  );
+
+  assert.equal(
+    isWindowsHolderImage('"svchost.exe","4812","Services","0","12,000 K"'),
+    false,
+  );
+
+  assert.equal(
+    isWindowsHolderImage(
+      'INFO: No tasks are running which match the specified criteria.',
+    ),
+    false,
+  );
 });

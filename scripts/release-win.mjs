@@ -46,6 +46,11 @@ assert.match(
   /app\.asar\.unpacked/,
 );
 
+assert.ok(
+  existsSync(join(pg, 'native/bin/vcruntime140.dll')),
+  'Missing bundled vcruntime140.dll beside embedded-postgres binaries.',
+);
+
 for (const binary of ['postgres.exe', 'initdb.exe', 'pg_ctl.exe']) {
   execFileSync(join(pg, 'native/bin', binary), ['--version'], {
     stdio: 'inherit',

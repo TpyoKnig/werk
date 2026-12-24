@@ -285,6 +285,57 @@ const STEPS = [
     },
   },
   {
+    name: 'bundle-vc-runtime',
+    platforms: ['win32'],
+    run({unpackedModules}) {
+      // App-local deployment of MSVC runtime DLLs beside postgres.exe / initdb.exe so bare Windows
+      // machines without VC++ Redistributable installed can start embedded Postgres without UAC.
+      const pgBinDir = join(
+        unpackedModules,
+        '@embedded-postgres',
+        'windows-x64',
+        'native',
+        'bin',
+      );
+
+      if (!existsSync(pgBinDir)) return 0;
+
+      const system32 = join(
+        process.env.SystemRoot || 'C:\\Windows',
+        'System32',
+      );
+
+      let copied = 0;
+
+      for (const [dll, required] of [
+        ['vcruntime140.dll', true],
+        ['vcruntime140_1.dll', false],
+        ['msvcp140.dll', false],
+      ]) {
+        const src = join(system32, dll);
+
+        if (!existsSync(src)) {
+          if (required) {
+            throw new Error(
+              `Missing required VC++ runtime DLL at ${src} for embedded Postgres`,
+            );
+          }
+
+          continue;
+        }
+
+        cpSync(src, join(pgBinDir, dll));
+        copied += 1;
+      }
+
+      console.log(
+        `  • bundled ${copied} VC++ runtime DLLs beside embedded-postgres`,
+      );
+
+      return 0;
+    },
+  },
+  {
     name: 'prune-node-pty-prebuilds',
     platforms: ['darwin', 'linux', 'win32'],
     run({unpackedModules, platform, nodeArch}) {

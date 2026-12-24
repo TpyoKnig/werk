@@ -69,6 +69,7 @@ import {PROJECT_TABS, type ProjectTabId} from './project-tabs';
 import {SourceIcon} from './source-icon';
 import {
   addableKinds,
+  useWslDistros,
   draftName,
   repoInput,
   sourceDetail,
@@ -837,7 +838,8 @@ function AddMenu({
   className?: string;
   variant?: 'ghost' | 'outline';
 }) {
-  const kinds = addableKinds();
+  const wslDistros = useWslDistros();
+  const kinds = addableKinds(wslDistros);
   const [typingUrl, setTypingUrl] = useState(false);
   if (kinds.length === 0) return null;
 
@@ -893,7 +895,10 @@ function AddMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">
         {kinds.map(k => (
-          <DropdownMenuItem key={k.kind} onClick={() => void choose(k)}>
+          <DropdownMenuItem
+            key={k.key ?? k.kind}
+            onClick={() => void choose(k)}
+          >
             <SourceIcon kind={k.kind} size={13} />
             {k.label}
           </DropdownMenuItem>

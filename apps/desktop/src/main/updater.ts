@@ -366,6 +366,9 @@ export class Updater {
         }
 
         if (appImageUpdate) app.quit();
+        else if (process.platform === 'win32')
+          // Per-user NSIS install: upgrade silently without UAC and relaunch automatically.
+          this.updater.quitAndInstall(true, true);
         else this.updater.quitAndInstall();
       },
     };

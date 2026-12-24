@@ -26,6 +26,10 @@ import type {
   RunResult,
   Sandbox,
 } from './types.ts';
+import {
+  spawnWindowsSandbox,
+  windowsSandboxAvailable,
+} from './windows-sandbox.ts';
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_OUTPUT = 64 * 1024;
@@ -35,7 +39,7 @@ export class LocalSandbox implements Sandbox {
   mounts: readonly Mount[];
   readonly description: string;
   readonly platform: Platform;
-  private readonly backend: 'seatbelt' | 'bubblewrap' | 'none';
+  private readonly backend: 'seatbelt' | 'bubblewrap' | 'windows' | 'none';
   readonly canEscalate: boolean;
   readonly longRunning = true;
   private readonly network: NetworkMode;
@@ -64,20 +68,30 @@ export class LocalSandbox implements Sandbox {
 
     const isolation = opts.isolation ?? 'auto';
 
+    const isWslMount =
+      process.platform === 'win32' &&
+      Boolean(parseWslUnc(this.mounts[0]?.path));
+
     if (isolation === 'seatbelt' && !seatbeltAvailable()) {
       throw new Error(
         'Seatbelt isolation requested but sandbox-exec is not available',
       );
     }
 
+    if (isolation === 'windows' && !windowsSandboxAvailable()) {
+      throw new Error(
+        'Windows sandbox isolation requested but helper/csc.exe is not available',
+      );
+    }
+
     if (isolation === 'none') this.backend = 'none';
     else if (isolation === 'bubblewrap') this.backend = 'bubblewrap';
-    else this.backend = seatbeltAvailable() ? 'seatbelt' : 'none';
+    else if (isolation === 'windows') this.backend = 'windows';
+    else if (seatbeltAvailable()) this.backend = 'seatbelt';
+    else if (!isWslMount && windowsSandboxAvailable()) this.backend = 'windows';
+    else this.backend = 'none';
     this.canEscalate = this.backend !== 'none';
     this.readOnly = (opts.readOnly ?? []).map(resolveRealPath);
-    const isWslMount =
-      process.platform === 'win32' &&
-      Boolean(parseWslUnc(this.mounts[0]?.path));
 
     this.platform = {
       os: isWslMount ? 'linux' : process.platform,
@@ -100,11 +114,14 @@ export class LocalSandbox implements Sandbox {
       }[this.network];
 
       this.description = `Linux Bubblewrap required: workspace and approved folders writable, private home and temp dirs, network ${network}`;
+    } else if (this.backend === 'seatbelt') {
+      this.description = `macOS seatbelt: writes limited to workspace and temp dirs, network ${{off: 'blocked', git: 'limited to SSH, HTTP(S) and git ports', full: 'allowed'}[this.network]}`;
+    } else if (this.backend === 'windows') {
+      this.description =
+        'Windows restricted sandbox: privileges dropped, job-object process containment';
     } else {
       this.description =
-        this.backend === 'seatbelt'
-          ? `macOS seatbelt: writes limited to workspace and temp dirs, network ${{off: 'blocked', git: 'limited to SSH, HTTP(S) and git ports', full: 'allowed'}[this.network]}`
-          : "no OS isolation: commands run with your user's full permissions";
+        "no OS isolation: commands run with your user's full permissions";
     }
   }
 
@@ -327,6 +344,7 @@ export class LocalSandbox implements Sandbox {
       opts.cwd === undefined ? this.mounts[0]!.path : this.resolve(opts.cwd);
 
     const linux = sandboxed && this.backend === 'bubblewrap';
+    const winSandboxed = sandboxed && this.backend === 'windows';
     const wsl = process.platform === 'win32' ? parseWslUnc(cwd) : null;
     const child = linux
       ? spawnBubblewrap(
@@ -359,23 +377,29 @@ export class LocalSandbox implements Sandbox {
               windowsHide: true,
             },
           )
-        : (() => {
-            const [file, args] = this.buildCommand(
-              command,
-              sandboxed && this.backend === 'seatbelt',
-            );
-
-            const isWin = process.platform === 'win32';
-
-            return spawn(file, args, {
+        : winSandboxed
+          ? spawnWindowsSandbox(command, {
               cwd,
               env: commandEnv(process.env),
-              stdio: ['ignore', 'pipe', 'pipe'],
-              detached: !isWin,
-              windowsHide: true,
-              ...(isWin && {windowsVerbatimArguments: true}),
-            });
-          })();
+              readOnlyMounts: false,
+            })
+          : (() => {
+              const [file, args] = this.buildCommand(
+                command,
+                sandboxed && this.backend === 'seatbelt',
+              );
+
+              const isWin = process.platform === 'win32';
+
+              return spawn(file, args, {
+                cwd,
+                env: commandEnv(process.env),
+                stdio: ['ignore', 'pipe', 'pipe'],
+                detached: !isWin,
+                windowsHide: true,
+                ...(isWin && {windowsVerbatimArguments: true}),
+              });
+            })();
 
     const output = new CappedBuffer(this.maxOutputBytes);
     let timedOut = false;

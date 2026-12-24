@@ -25,6 +25,7 @@ export const invokeChannels = {
   getWorkspace: 'workspace:get',
   getWorkspaceChanges: 'workspace:changes',
   pickFolders: 'dialog:pick-folders',
+  wslDistros: 'wsl:distros',
   createProject: 'project:create',
   createPersonalProject: 'project:create-personal',
   updateProject: 'project:update',

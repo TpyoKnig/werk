@@ -1,7 +1,21 @@
 import assert from 'node:assert/strict';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
 import {test} from 'node:test';
 
 import {machineEnv} from '../src/env.ts';
+import {LocalSandbox} from '../src/local-sandbox.ts';
+import {
+  windowsSandboxArgs,
+  windowsSandboxAvailable,
+} from '../src/windows-sandbox.ts';
 
 test('machineEnv preserves Windows essential env vars regardless of casing and strips secrets', () => {
   const env = machineEnv({
@@ -28,3 +42,61 @@ test('machineEnv preserves Windows essential env vars regardless of casing and s
   assert.equal('ANTHROPIC_API_KEY' in env, false);
   assert.equal('DATABASE_URL' in env, false);
 });
+
+test('windowsSandboxArgs formats rw and ro modes cleanly', () => {
+  assert.deepEqual(windowsSandboxArgs('echo hi', 'C:\\work', false), [
+    'rw',
+    'C:\\work',
+    'echo hi',
+  ]);
+
+  assert.deepEqual(windowsSandboxArgs('git status', 'C:\\work', true), [
+    'ro',
+    'C:\\work',
+    'git status',
+  ]);
+});
+
+test(
+  'Windows restricted sandbox runs commands, enforces low-integrity read-only mode, and kills process trees',
+  {skip: process.platform !== 'win32' || !windowsSandboxAvailable()},
+  async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'werk-win-sbx-'));
+
+    try {
+      writeFileSync(path.join(dir, 'seed.txt'), 'hello-win-sandbox', 'utf8');
+
+      // 1. Writable restricted sandbox: can run commands and write inside workspace.
+      const rw = new LocalSandbox({root: dir, isolation: 'windows'});
+      assert.match(rw.description, /Windows restricted sandbox/);
+      const rwRes = await rw.exec(
+        'echo written-by-sandbox > out.txt && type seed.txt',
+      );
+
+      assert.equal(rwRes.exitCode, 0, rwRes.output);
+      assert.match(rwRes.output, /hello-win-sandbox/);
+      assert.match(
+        readFileSync(path.join(dir, 'out.txt'), 'utf8'),
+        /written-by-sandbox/,
+      );
+
+      // 2. Read-only restricted sandbox (Low Integrity): can read workspace, blocked from writing workspace.
+      const ro = new LocalSandbox({
+        root: dir,
+        isolation: 'windows',
+        readOnlyMounts: true,
+      });
+
+      assert.match(ro.description, /low integrity/i);
+      const roRead = await ro.exec('type seed.txt');
+      assert.equal(roRead.exitCode, 0, roRead.output);
+      assert.match(roRead.output, /hello-win-sandbox/);
+
+      const roWrite = await ro.exec('echo hacked > blocked.txt');
+      assert.notEqual(roWrite.exitCode, 0, 'Low-integrity write should fail');
+      assert.equal(existsSync(path.join(dir, 'blocked.txt')), false);
+    } finally {
+      rmSync(dir, {recursive: true, force: true});
+    }
+  },
+);

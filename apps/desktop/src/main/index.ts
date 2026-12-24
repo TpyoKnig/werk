@@ -139,8 +139,13 @@ if (
   app.isPackaged &&
   process.platform !== 'darwin' &&
   !app.requestSingleInstanceLock()
-)
+) {
+  console.error(
+    `n8n Werk: another instance holds the single-instance lock for ${app.getPath('userData')}; exiting.`,
+  );
+
   app.exit(0);
+}
 
 // The dev build keeps its own user-wide folder (`~/.n8n-werk-dev`: mcp.json, the sign-in file, themes), so adding or
 // changing MCP servers in dev never touches the stable app's `~/.n8n-werk/mcp.json`. It starts with no servers; the
@@ -577,7 +582,13 @@ async function restart(): Promise<void> {
  */
 async function holdDataFolder(): Promise<boolean> {
   const dir = app.getPath('userData');
-  const got = await lockDataDir(dir, DevData.enabled ? 10_000 : 2_000);
+  const waitMs = DevData.enabled
+    ? 10_000
+    : process.platform === 'win32'
+      ? 5_000
+      : 2_000;
+
+  const got = await lockDataDir(dir, waitMs);
 
   if ('release' in got) {
     dataLock = got;

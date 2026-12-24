@@ -443,7 +443,9 @@ export const invokes = {
         .nullable(),
     ]),
   ),
-  pickFolders: returns<string[]>()(none),
+  pickFolders: returns<string[]>()(z.tuple([z.string().max(1024).optional()])),
+  wslDistros:
+    returns<{name: string; default: boolean; rootPath: string}[]>()(none),
   createProject: returns()(z.tuple([ProjectInput])),
   /** Opens the Personal project on ~/n8n Werk/Personal, creating the folder and the project when they don't exist. */
   createPersonalProject: returns()(none),

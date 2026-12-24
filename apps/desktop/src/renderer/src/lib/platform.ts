@@ -31,7 +31,7 @@ const PLATFORM_UI: Record<string, PlatformUiCopy> = {
     fileManager: 'Explorer',
     barRightPadding: 'pr-[140px]',
     localSandboxDescription:
-      'Native Windows commands currently run unsandboxed. WSL 2 workspaces use Linux Bubblewrap isolation.',
+      'Runs native Windows commands with dropped privileges, job-object process containment, and low-integrity read-only mode. Full access bypasses isolation.',
   },
   linux: {
     fileManager: 'file manager',
