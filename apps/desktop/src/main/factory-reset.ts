@@ -26,11 +26,13 @@ const MARKER = 'factory-reset-pending';
 /** What a reset removed, moved out of the way at once and deleted in the background: worktrees can be gigabytes. */
 const TRASH = 'factory-reset-trash';
 
-/** Stay where they are: this launch's own lock and Chromium's, and the reset's bookkeeping. */
+/** Stay where they are: this launch's own lock and Chromium's, reset bookkeeping, and user workspace/repo folders. */
 const isKept = (name: string): boolean =>
   name === 'host.lock' ||
   name === MARKER ||
   name === TRASH ||
+  name === 'repos' ||
+  name === 'workspaces' ||
   name.startsWith('Singleton');
 
 export function requestReset(dataDir: string): void {

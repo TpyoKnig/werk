@@ -1,5 +1,5 @@
 import {execFile} from 'node:child_process';
-import {existsSync, mkdirSync, readdirSync, rmSync, statSync} from 'node:fs';
+import {existsSync, mkdirSync, readdirSync, statSync} from 'node:fs';
 import path from 'node:path';
 import {promisify} from 'node:util';
 
@@ -51,11 +51,11 @@ export function repoNameFromUrl(rawUrl: string): string {
   return sanitizeFolderName(segment);
 }
 
-function resolveChildDir(baseDir: string, folderName: string): string {
+export function resolveChildDir(baseDir: string, folderName: string): string {
   const base = path.resolve(baseDir);
   const target = path.resolve(base, folderName);
 
-  if (target === base || !target.startsWith(base + path.sep)) {
+  if (target === base || path.dirname(target) !== base) {
     throw new Error('Folder name must stay inside the selected directory.');
   }
 
@@ -206,11 +206,19 @@ export function createWorkspaceFolder(
 
   const target = resolveChildDir(base, safeName);
 
-  if (existsSync(target) && !statSync(target).isDirectory()) {
-    throw new Error(`A file named "${safeName}" already exists in ${base}.`);
-  }
+  mkdirSync(base, {recursive: true});
 
-  mkdirSync(target, {recursive: true});
+  try {
+    mkdirSync(target);
+  } catch (err) {
+    if ((err as {code?: unknown}).code === 'EEXIST') {
+      throw new Error(
+        `A folder or file named "${safeName}" already exists in ${base}. Open it directly or choose a different name.`,
+      );
+    }
+
+    throw err;
+  }
 
   return target;
 }
@@ -220,16 +228,23 @@ export function createWorkspaceFolder(
  */
 export async function cloneGitHubRepo(
   dataDir: string,
-  input: {url: string; parentDir?: string | null},
+  input: {url: string; githubRepo?: string | null; parentDir?: string | null},
   exec: ExecRunner = defaultExec,
 ): Promise<string> {
   const url = input.url.trim();
+  const githubRepo = input.githubRepo?.trim() || null;
 
-  if (!SAFE_GIT_URL_RE.test(url) || url.startsWith('-')) {
+  if (githubRepo && !/^[\w.-]+\/[\w.-]+$/.test(githubRepo)) {
+    throw new Error('Invalid GitHub repository name.');
+  }
+
+  if (!githubRepo && (!SAFE_GIT_URL_RE.test(url) || url.startsWith('-'))) {
     throw new Error('Enter a valid Git repository URL (HTTPS or SSH).');
   }
 
-  const repoName = repoNameFromUrl(url);
+  const repoName = githubRepo
+    ? sanitizeFolderName(githubRepo.split('/')[1] ?? '')
+    : repoNameFromUrl(url);
 
   if (!repoName) {
     throw new Error(
@@ -256,20 +271,22 @@ export async function cloneGitHubRepo(
   mkdirSync(base, {recursive: true});
 
   try {
-    await exec('git', ['clone', '--', url, target], {
-      maxBuffer: 10 * 1024 * 1024,
-      env: {...process.env, GIT_TERMINAL_PROMPT: '0'},
-    });
-  } catch (err) {
-    // Clean up empty directory if git created one before failing.
-    try {
-      if (existsSync(target) && readdirSync(target).length === 0) {
-        rmSync(target, {recursive: true, force: true});
-      }
-    } catch {
-      // Ignore cleanup errors.
+    if (githubRepo) {
+      await exec('gh', ['repo', 'clone', githubRepo, target], {
+        maxBuffer: 10 * 1024 * 1024,
+        env: {
+          ...process.env,
+          GH_PROMPT_DISABLED: '1',
+          GIT_TERMINAL_PROMPT: '0',
+        },
+      });
+    } else {
+      await exec('git', ['clone', '--', url, target], {
+        maxBuffer: 10 * 1024 * 1024,
+        env: {...process.env, GIT_TERMINAL_PROMPT: '0'},
+      });
     }
-
+  } catch (err) {
     const e = err as {stderr?: unknown; message?: unknown};
     const stderr = typeof e.stderr === 'string' ? e.stderr.trim() : '';
     const detail = stderr

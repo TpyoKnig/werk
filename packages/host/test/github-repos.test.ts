@@ -11,6 +11,7 @@ import {
   listGitHubRepos,
   parseGitHubReposJson,
   repoNameFromUrl,
+  resolveChildDir,
   sanitizeFolderName,
 } from '../src/git/github-repos';
 
@@ -183,14 +184,24 @@ describe('createWorkspaceFolder', () => {
     );
   });
 
-  it('rejects when a file exists at the target path', () => {
+  it('rejects when a file or directory already exists at the target path', () => {
     const dataDir = makeTmpDir();
     const parent = makeTmpDir();
     writeFileSync(path.join(parent, 'taken'), 'hello');
     assert.throws(
       () => createWorkspaceFolder(dataDir, {name: 'taken', parentDir: parent}),
-      /file named "taken" already exists/i,
+      /already exists/i,
     );
+
+    createWorkspaceFolder(dataDir, {name: 'notes', parentDir: parent});
+    assert.throws(
+      () => createWorkspaceFolder(dataDir, {name: 'notes', parentDir: parent}),
+      /already exists/i,
+    );
+  });
+
+  it('allows filesystem root as a parent directory', () => {
+    assert.equal(resolveChildDir('/', 'repo'), '/repo');
   });
 });
 
@@ -235,6 +246,58 @@ describe('cloneGitHubRepo', () => {
       () => cloneGitHubRepo(dataDir, {url: 'file:///etc/passwd'}, exec),
       /valid Git repository URL/i,
     );
+  });
+
+  it('uses gh repo clone when githubRepo is supplied so configured protocol is respected', async () => {
+    const dataDir = makeTmpDir();
+    const calls: {cmd: string; args: readonly string[]}[] = [];
+
+    const exec: ExecRunner = async (cmd, args) => {
+      calls.push({cmd, args});
+
+      return {stdout: '', stderr: ''};
+    };
+
+    const target = await cloneGitHubRepo(
+      dataDir,
+      {
+        url: 'https://github.com/n8n-io/n8n-private.git',
+        githubRepo: 'n8n-io/n8n-private',
+      },
+      exec,
+    );
+
+    assert.equal(target, path.join(dataDir, 'repos', 'n8n-private'));
+    assert.equal(calls[0]?.cmd, 'gh');
+    assert.deepEqual(calls[0]?.args, [
+      'repo',
+      'clone',
+      'n8n-io/n8n-private',
+      target,
+    ]);
+  });
+
+  it('leaves an existing empty destination directory intact if clone fails', async () => {
+    const dataDir = makeTmpDir();
+    const customParent = makeTmpDir();
+    const existing = createWorkspaceFolder(dataDir, {
+      name: 'n8n',
+      parentDir: customParent,
+    });
+
+    await assert.rejects(
+      () =>
+        cloneGitHubRepo(
+          dataDir,
+          {url: 'https://github.com/n8n-io/n8n.git', parentDir: customParent},
+          async () => {
+            throw new Error('git not found');
+          },
+        ),
+      /git not found/i,
+    );
+
+    assert.equal(existsSync(existing), true);
   });
 
   it('refuses to overwrite a non-empty existing directory', async () => {

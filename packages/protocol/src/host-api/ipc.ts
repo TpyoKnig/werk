@@ -451,6 +451,13 @@ export const invokes = {
     z.tuple([
       z.strictObject({
         url: z.string().min(1).max(2048),
+        /** Set when picked from the GitHub list so `gh repo clone` uses the user's configured protocol (SSH/HTTPS). */
+        githubRepo: z
+          .string()
+          .regex(/^[\w.-]+\/[\w.-]+$/)
+          .max(256)
+          .nullable()
+          .optional(),
         parentDir: z.string().min(1).max(4096).nullable().optional(),
       }),
     ]),

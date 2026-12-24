@@ -23,6 +23,7 @@ import {
   type ReactNode,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 
@@ -50,6 +51,7 @@ import {Input} from '@/components/ui/input';
 import {WorkspaceMcpSection} from '@/features/mcp';
 import {host, local} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
+import {blockLeave} from '@/lib/unsaved-changes';
 import {cn} from '@/lib/utils';
 
 import {ProjectIconPicker} from './project-icon';
@@ -68,6 +70,8 @@ type WorkspaceItem =
       name: string;
       fullName: string;
       url: string;
+      /** True when selected from the GitHub repo list (cloned via `gh repo clone`). */
+      fromPicker: boolean;
       /** Null means App data (defaultCloneDir). */
       parentDir: string | null;
     }
@@ -149,6 +153,22 @@ export function NewWorkspacePage({onClose}: {onClose: () => void}) {
   // New folder sub-view state
   const [customBlankName, setCustomBlankName] = useState<string | null>(null);
   const [blankParentDir, setBlankParentDir] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // Prevent navigating away while cloning/creating so a finished clone can't close another editor.
+  useEffect(() => {
+    if (!saving) return;
+
+    return blockLeave(() => true);
+  }, [saving]);
 
   useEffect(() => {
     const api = local();
@@ -197,13 +217,20 @@ export function NewWorkspacePage({onClose}: {onClose: () => void}) {
   const handleNameChange = (next: string) => {
     setName(next);
     const nextSlug = slugifyFolder(next) || 'my-workspace';
-    setItems(prev =>
-      prev.map(item =>
-        item.kind === 'blank' && item.autoSynced
-          ? {...item, name: nextSlug}
-          : item,
-      ),
-    );
+    setItems(prev => {
+      const otherIds = new Set(
+        prev.filter(i => !(i.kind === 'blank' && i.autoSynced)).map(i => i.id),
+      );
+
+      return prev.map(item => {
+        if (item.kind !== 'blank' || !item.autoSynced) return item;
+        const nextId = `blank:${item.parentDir ?? 'appdata'}/${nextSlug}`;
+        if (otherIds.has(nextId)) return item;
+        otherIds.add(nextId);
+
+        return {...item, id: nextId, name: nextSlug};
+      });
+    });
   };
 
   const openLocalFolders = async () => {
@@ -259,12 +286,13 @@ export function NewWorkspacePage({onClose}: {onClose: () => void}) {
         name: parsedUrl.name,
         fullName: parsedUrl.fullName,
         url: parsedUrl.url,
+        fromPicker: false,
         parentDir: cloneParentDir,
       };
     }
 
     if (selectedUrl) {
-      const repo = ghState?.repos.find(r => r.url === selectedUrl);
+      const repo = filteredRepos.find(r => r.url === selectedUrl);
 
       if (repo) {
         return {
@@ -273,6 +301,7 @@ export function NewWorkspacePage({onClose}: {onClose: () => void}) {
           name: repo.name,
           fullName: repo.fullName,
           url: repo.url,
+          fromPicker: true,
           parentDir: cloneParentDir,
         };
       }
@@ -382,6 +411,7 @@ export function NewWorkspacePage({onClose}: {onClose: () => void}) {
         } else {
           resolvedPath = await api.cloneGitHubRepo({
             url: item.url,
+            githubRepo: item.fromPicker ? item.fullName : null,
             parentDir: item.parentDir,
           });
         }
@@ -406,11 +436,11 @@ export function NewWorkspacePage({onClose}: {onClose: () => void}) {
         memoryOff: false,
       });
 
-      onClose();
+      if (mountedRef.current) onClose();
     } catch (err) {
-      setError(ipcErrorMessage(err));
+      if (mountedRef.current) setError(ipcErrorMessage(err));
     } finally {
-      setSaving(false);
+      if (mountedRef.current) setSaving(false);
     }
   };
 
@@ -455,7 +485,7 @@ export function NewWorkspacePage({onClose}: {onClose: () => void}) {
     <Page
       className="max-w-[600px] pt-[9vh]"
       onKeyDown={e => {
-        if (e.key !== 'Escape') return;
+        if (e.key !== 'Escape' || saving) return;
 
         if (picker) {
           e.preventDefault();
@@ -678,8 +708,21 @@ export function NewWorkspacePage({onClose}: {onClose: () => void}) {
                       autoFocus
                       value={query}
                       onChange={e => {
-                        setQuery(e.target.value);
-                        if (parseGitUrl(e.target.value)) setSelectedUrl(null);
+                        const next = e.target.value;
+                        setQuery(next);
+
+                        if (parseGitUrl(next)) {
+                          setSelectedUrl(null);
+                        } else if (selectedUrl) {
+                          const q = next.trim().toLowerCase();
+                          const stillVisible = (ghState?.repos ?? []).some(
+                            r =>
+                              r.url === selectedUrl &&
+                              (!q || r.fullName.toLowerCase().includes(q)),
+                          );
+
+                          if (!stillVisible) setSelectedUrl(null);
+                        }
                       }}
                       placeholder="Search repos or paste a Git URL…"
                       aria-label="Search repositories or paste Git URL"
