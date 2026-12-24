@@ -1,6 +1,6 @@
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {mkdirSync, rmSync, statSync} from 'node:fs';
+import {existsSync, mkdirSync, rmSync, statSync} from 'node:fs';
 import {mkdir, readdir, readFile, stat, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 
@@ -51,7 +51,9 @@ export function localBoxes(root: string): CloudProvider & {
     },
     async delete(id) {
       boxes.delete(id);
-      rmSync(workdir, {recursive: true, force: true});
+      // Boxes share the folder, so it goes with the last of them: a late delete of an earlier box, or of one that was
+      // never here, leaves it to the box made since.
+      if (boxes.size === 0) rmSync(workdir, {recursive: true, force: true});
     },
     exec(id, command, opts = {}) {
       live(id);
@@ -175,6 +177,46 @@ export function localBoxes(root: string): CloudProvider & {
       live(id);
 
       return localPty(opts);
+    },
+  };
+}
+
+/**
+ * `localBoxes` for a server with several workspaces: each gets a folder of its own under `root`, so deleting one leaves
+ * the others' checkouts alone, and repositories of the same name don't share one.
+ */
+export function localMachines(root: string): CloudProvider {
+  const workspaces = new Map<string, CloudProvider>();
+  const shared = path.join(root, 'workspace');
+
+  // All workspaces used to work here. Nothing is moved, so say where unpushed work is.
+  if (existsSync(shared))
+    console.warn(
+      `Workspaces now have folders of their own; earlier checkouts stay in ${shared}.`,
+    );
+
+  return {
+    ...localBoxes(root),
+    forWorkspace(workspaceId) {
+      const known = workspaces.get(workspaceId);
+      if (known) return known;
+      // It names a folder that is later deleted whole.
+      if (!/^[\w-]+$/.test(workspaceId))
+        throw new Error(`Can't make a folder for workspace ${workspaceId}.`);
+      const dir = path.join(root, workspaceId);
+      const boxes = localBoxes(dir);
+      const provider: CloudProvider = {
+        ...boxes,
+        async delete(id) {
+          await boxes.delete(id);
+          if (boxes.boxes.size === 0)
+            rmSync(dir, {recursive: true, force: true});
+        },
+      };
+
+      workspaces.set(workspaceId, provider);
+
+      return provider;
     },
   };
 }

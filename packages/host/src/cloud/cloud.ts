@@ -142,10 +142,16 @@ export class CloudThreads {
     return this.cached;
   }
 
+  private workspaceProvider(workspaceId: string): CloudProvider {
+    const provider = this.provider();
+
+    return provider.forWorkspace?.(workspaceId) ?? provider;
+  }
+
   /** The project's machine, made or woken on first use. */
   machine(workspaceId: string): CloudSandbox {
     this.requireSetup();
-    const provider = this.provider();
+    const provider = this.workspaceProvider(workspaceId);
     const known = this.machines.get(workspaceId);
     if (known) return known;
     const project = this.requireProject(workspaceId);
@@ -286,7 +292,7 @@ export class CloudThreads {
 
   /** A URL reaching a port on the project's machine. */
   async previewUrl(workspaceId: string, port: number): Promise<string> {
-    const provider = this.provider();
+    const provider = this.workspaceProvider(workspaceId);
     if (!provider.previewUrl)
       throw new Error("This cloud provider can't forward ports.");
     const id = await this.machine(workspaceId).ready();
@@ -318,7 +324,7 @@ export class CloudThreads {
     this.listeners.delete(workspaceId);
     this.activeProgress.delete(workspaceId);
     if (machine) return machine.destroy();
-    if (boxId) await this.provider().delete(boxId);
+    if (boxId) await this.workspaceProvider(workspaceId).delete(boxId);
   }
 
   /**
@@ -410,7 +416,7 @@ export class CloudThreads {
         ),
     ];
 
-    const home = posix.dirname(this.provider().workdir);
+    const home = posix.dirname(this.workspaceProvider(workspaceId).workdir);
     const out: MachineFile[] = [];
 
     for (const rel of chosen) {
