@@ -214,13 +214,11 @@ function botOnlySandboxes(dataDir: string): SandboxFactory {
 }
 
 /**
- * With a sandbox box, nothing runs in this container, not even a bot's command: whatever asks for a sandbox here is
- * refused.
+ * With a sandbox box, nothing runs in this container, not even a bot's command (bots work in the box too): whatever
+ * asks for a sandbox here is refused.
  */
 const noLocalSandboxes: SandboxFactory = () => {
-  throw new Error(
-    "This server runs commands in its sandbox box only, so bots can't work here yet.",
-  );
+  throw new Error('This server runs commands in its sandbox box only.');
 };
 
 /**

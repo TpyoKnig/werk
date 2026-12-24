@@ -844,3 +844,53 @@ test('after Cloud is reset, a thread that already ran works on a new machine', a
     model.close();
   }
 });
+
+test('bots in box mode each work in a folder of their own on the box, and need no git token', () =>
+  withBoxServer('bot-server-data', async (server, {secretKey, serverData}) => {
+    const {handlers, context: ctx} = server.host!;
+    const make = (name: string) =>
+      handlers.saveBot(null, {
+        name,
+        job: 'Keep notes.',
+        mcpServers: [],
+        policy: 'yolo',
+        routines: [],
+      });
+
+    const mira = await make('Mira');
+    const theo = await make('Theo');
+    // Left from before the box: the server's folder of the same bot, a clone of something. It stays where it is.
+    const before = join(serverData, 'bots', mira.id);
+    mkdirSync(before, {recursive: true});
+    git(before, 'init', '-b', 'main');
+    git(
+      before,
+      'remote',
+      'add',
+      'origin',
+      `file://${repository('bot-before')}`,
+    );
+    const sandbox = ctx.runtime(mira.projectId, mira.threadId).sandbox;
+    const other = ctx.runtime(theo.projectId, theo.threadId).sandbox;
+    const seen = await sandbox.exec('pwd; env; echo note > mine');
+    await other.exec('echo theirs > mine');
+
+    const folder = join(root, mira.projectId, 'workspace', mira.id);
+    assert.ok(seen.output.startsWith(folder), seen.output);
+    // Base64 can hold `+`, so the key isn't a pattern.
+    assert.ok(!seen.output.includes(secretKey.slice(0, 20)), seen.output);
+    assert.doesNotMatch(seen.output, /N8N_WERK/);
+    assert.equal(existsSync(join(folder, '.git')), false);
+    assert.equal(await sandbox.readFile('mine'), 'note\n');
+    assert.equal(await other.readFile('mine'), 'theirs\n');
+    assert.equal(existsSync(join(serverData, 'bots', mira.id, 'mine')), false);
+
+    // The file browser shows the folder on the box.
+    ctx.activate(mira.projectId, mira.threadId);
+    const file = await handlers.readFile('mine');
+    assert.equal(file.type === 'text' && file.text, 'note\n');
+
+    await handlers.deleteBot(mira.id);
+    await until('its folder is gone', () => !existsSync(folder));
+    assert.equal(await other.readFile('mine'), 'theirs\n');
+  }));

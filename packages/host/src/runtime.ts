@@ -43,7 +43,7 @@ export function resolveRuntime(
   writable: readonly string[] = [],
   /** Additional permission rules for this project (e.g. a bot's own rules) whose allowed folders open in the sandbox. */
   extraRules: readonly PermissionRule[] = [],
-  /** A bot's own scratch folder on this host; bots run locally here rather than in a project cloud machine. */
+  /** A bot's own scratch folder on this host. Bots run locally in it, unless the sandbox holds them. */
   botDir?: string,
   /** Extra folders mounted read-only in a local Linux sandbox, e.g. learned skills. */
   readOnly: readonly string[] = [],
@@ -51,12 +51,14 @@ export function resolveRuntime(
   const project = store.project(projectId);
   if (!project) throw new ProjectError('Project not found.');
   // A cloud-only host has nowhere else to run, so a draft left at the store's default 'local' is still a cloud thread.
-  // Bots' own places are scratch folders without git repos, so they run locally in their bot folder.
-  const placement = botDir
-    ? 'local'
-    : cloud?.only
-      ? 'cloud'
-      : store.placement(threadId);
+  // Bots' own places are scratch folders without git repos, so they run locally in their bot folder, except where
+  // nothing may run on this host.
+  const placement =
+    botDir && !cloud?.holdsBots
+      ? 'local'
+      : cloud?.only
+        ? 'cloud'
+        : store.placement(threadId);
 
   const thread = threadId ? store.thread(threadId) : undefined;
   let sandbox: Sandbox;
@@ -65,7 +67,7 @@ export function resolveRuntime(
     if (!cloud) throw new Error('This host has no cloud sandboxes.');
     // Turned off, or a missing Daytona key or GitHub token, are settings problems, not the project's: thrown so the
     // page offers Settings.
-    const problem = cloud.setupProblem();
+    const problem = cloud.setupProblem(projectId);
     if (problem) throw new CloudSetupError(problem);
 
     try {

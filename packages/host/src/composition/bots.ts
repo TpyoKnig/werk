@@ -250,6 +250,17 @@ export async function composeBots(ctx: AppContext): Promise<Bots> {
         for (const thread of store.threads)
           if (thread.projectId === bot.projectId)
             ctx.threads.discard(thread.id);
+
+        // In the sandbox its folder is its project's machine, which goes with it.
+        if (env.sandboxOnly)
+          void ctx.cloud
+            .destroyMachine(bot.projectId, place.cloud?.boxId)
+            .catch(err => {
+              console.warn(
+                `[bots] Couldn't delete ${bot.name}'s folder in the sandbox:`,
+                err,
+              );
+            });
       }
 
       // Before its threads are deleted: that starts git in their folders, which would write here while it's removed.

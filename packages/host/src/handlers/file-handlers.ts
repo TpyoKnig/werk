@@ -95,7 +95,10 @@ export function fileHandlers(
     if (!projectId || !store.project(projectId)) return null;
     const threadId = store.activeThreadId;
 
-    if (!ctx.bots?.ofProject(projectId) && isCloud(threadId)) {
+    // A bot's folder is on this host, unless the sandbox holds it.
+    const here = !ctx.env.sandboxOnly && ctx.bots?.ofProject(projectId);
+
+    if (!here && isCloud(threadId)) {
       return new CloudWorkspaceFS(
         ctx.cloud.sandbox(projectId, threadId),
         ctx.previewStage,

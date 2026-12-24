@@ -88,6 +88,18 @@ export class CloudThreads {
     return Boolean(this.env.cloudOnly);
   }
 
+  /** Whether bots work in the sandbox as project threads do, not in a folder on this host. */
+  get holdsBots(): boolean {
+    return Boolean(this.env.sandboxOnly);
+  }
+
+  /** The bot whose place this project is, when the sandbox holds it. */
+  private boxedBot(projectId: string | undefined): string | undefined {
+    return this.holdsBots && projectId
+      ? this.store.project(projectId)?.botId
+      : undefined;
+  }
+
   /** Whether threads can run in the cloud here: Cloud is on and set up (see `setupProblem`). */
   get available(): boolean {
     return this.setupProblem() === null;
@@ -96,12 +108,13 @@ export class CloudThreads {
   /**
    * Why cloud threads can't run here yet, or null when they can. Every cloud project is a git repository cloned onto
    * a Daytona machine, so both are needed before anything starts: a Daytona API key (or the provider a test gives),
-   * and a GitHub token, without which private repositories fail to clone and nothing can be pushed.
+   * and a GitHub token, without which private repositories fail to clone and nothing can be pushed. A bot's place in
+   * the sandbox is an empty folder, so `projectId` naming one needs no token.
    */
-  setupProblem(): string | null {
+  setupProblem(projectId?: string): string | null {
     if (!this.enabled) return new CloudOffError().message;
     const machines = Boolean(this.env.cloudProvider || this.settings.daytona);
-    const token = Boolean(this.settings.gitToken);
+    const token = Boolean(this.settings.gitToken || this.boxedBot(projectId));
     if (!machines && !token)
       return this.env.cloudOnly
         ? 'Cloud sandboxes are not configured on this server yet, and your account needs a GitHub token.'
@@ -117,8 +130,8 @@ export class CloudThreads {
   }
 
   /** Throws the setup problem, for every path that's about to clone, run or push on a machine. */
-  private requireSetup(): void {
-    const problem = this.setupProblem();
+  private requireSetup(projectId?: string): void {
+    const problem = this.setupProblem(projectId);
     if (problem) throw new CloudSetupError(problem);
   }
 
@@ -235,7 +248,7 @@ export class CloudThreads {
 
   /** The project's machine, made or woken on first use. */
   machine(projectId: string): CloudSandbox {
-    this.requireSetup();
+    this.requireSetup(projectId);
     const provider = this.projectProvider(projectId);
     const known = this.machines.get(projectId);
     if (known) return known;
@@ -592,7 +605,11 @@ export class CloudThreads {
   }
 
   private requireRepos(project: StoredProject): CloudRepo[] {
-    const repos = cloudRepos(project);
+    const botId = this.boxedBot(project.id);
+    // A bot's own folder, named as on this host. `cloudRepos` would ask git about the server's folder of that name.
+    const repos = botId
+      ? [{name: botId, origin: async () => null}]
+      : cloudRepos(project);
     if (repos.length === 0)
       throw new Error(
         'Add at least one folder or repository to run cloud threads.',
