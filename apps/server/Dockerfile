@@ -36,6 +36,9 @@ RUN corepack enable && apt-get update && apt-get install -y --no-install-recomme
   && git clone --depth=1 https://github.com/ohmyzsh/ohmyzsh.git /root/.oh-my-zsh \
   && printf 'export ZSH="$HOME/.oh-my-zsh"\nZSH_THEME="robbyrussell"\nplugins=(git)\nsource "$ZSH/oh-my-zsh.sh"\n' > /root/.zshrc
 ENV SHELL=/bin/zsh
+# Claude subscriptions run through Claude Code; its sign-in is kept in the data folder.
+ARG CLAUDE_CODE_VERSION=2.1.357
+RUN npm install -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} && npm cache clean --force
 WORKDIR /app
 
 COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./

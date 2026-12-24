@@ -113,6 +113,8 @@ const ALLOWED: Record<string, string> = {
     "host: other agents' session files, only read",
   'handlers/agent-sessions-scan.ts':
     "host: other agents' session files, only read",
+  'settings-apply.ts':
+    'host: removes the Claude Code sign-in folder this host made',
   'data/optimize-storage.ts':
     'storage: compacts local Postgres and preview files on disk',
   'handlers/feedback-handlers.ts':

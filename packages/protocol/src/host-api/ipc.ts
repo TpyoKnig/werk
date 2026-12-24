@@ -189,6 +189,8 @@ import {
 import type {
   AccountStatus,
   SubscriptionCliStatus,
+  SubscriptionSignInCheck,
+  SubscriptionSignInStep,
   AgentStaging,
   AgentTranscript,
   AppSettings,
@@ -429,6 +431,21 @@ export const invokes = {
   /** Signs in with a Claude or ChatGPT subscription and saves (or reconnects) the credential. */
   signInSubscription: returns<AppSettings>()(
     z.tuple([SubscriptionProvider, Id.optional()]),
+  ),
+  /** Starts a subscription sign-in on a host the user isn't sitting at: they open the page and paste back what it gives. */
+  startSubscriptionSignIn: returns<SubscriptionSignInStep>()(
+    z.tuple([SubscriptionProvider, Id.optional()]),
+  ),
+  /** Hands over what the sign-in page gave: Claude's code, or the address ChatGPT sent the browser to. */
+  completeSubscriptionSignIn: returns<SubscriptionSignInStep>()(
+    z.tuple([SubscriptionProvider, z.string().trim().min(1).max(8192)]),
+  ),
+  /**
+   * Where a started sign-in stands, for what no call was waiting on: the browser's redirect reached the host itself, an
+   * answer was lost on the way, or the host restarted.
+   */
+  checkSubscriptionSignIn: returns<SubscriptionSignInCheck>()(
+    z.tuple([SubscriptionProvider]),
   ),
   /** Cancels an in-progress Claude or ChatGPT subscription sign-in. */
   cancelSubscriptionSignIn: returns()(z.tuple([SubscriptionProvider])),

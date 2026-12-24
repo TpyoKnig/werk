@@ -46,6 +46,7 @@ import {
   PermissionRule,
   sameRule,
   type SubagentAccess,
+  type SubscriptionProvider,
 } from '@n8n-werk/protocol';
 import type {
   AddModelInput,
@@ -272,6 +273,7 @@ export class SettingsStore {
   private readonly flagDefaults: HostEnv['featureFlags'];
   private readonly cloudManaged: boolean;
   private readonly cloudOnly: boolean;
+  private readonly claudeSubscriptions: boolean;
   private readonly dataDir: string;
   private readonly installHostId: string;
 
@@ -280,6 +282,8 @@ export class SettingsStore {
   }
   private data: StoredSettings;
   private auth: StoredAuth = {};
+  /** Subscription sign-ins under way, here so that removing a connection can end one. */
+  readonly activeSignIns = new Map<SubscriptionProvider, AbortController>();
   /** The versions of the files this copy last read or wrote. */
   private version = 0;
   private authVersion = 0;
@@ -290,7 +294,12 @@ export class SettingsStore {
   private constructor(
     env: Pick<
       HostEnv,
-      'dataDir' | 'cipher' | 'featureFlags' | 'cloudProvider' | 'cloudOnly'
+      | 'dataDir'
+      | 'cipher'
+      | 'featureFlags'
+      | 'cloudProvider'
+      | 'cloudOnly'
+      | 'subscriptionSignIn'
     >,
     docs?: DocumentStore,
   ) {
@@ -299,6 +308,8 @@ export class SettingsStore {
     this.flagDefaults = env.featureFlags;
     this.cloudManaged = Boolean(env.cloudProvider || env.cloudOnly);
     this.cloudOnly = Boolean(env.cloudOnly);
+    this.claudeSubscriptions =
+      !env.cloudOnly || Boolean(env.subscriptionSignIn);
     this.dataDir = env.dataDir;
     this.installHostId = hostId(env.dataDir);
     this.data = {...DEFAULTS, credentials: [], models: []};
@@ -307,7 +318,12 @@ export class SettingsStore {
   static async open(
     env: Pick<
       HostEnv,
-      'dataDir' | 'cipher' | 'featureFlags' | 'cloudProvider' | 'cloudOnly'
+      | 'dataDir'
+      | 'cipher'
+      | 'featureFlags'
+      | 'cloudProvider'
+      | 'cloudOnly'
+      | 'subscriptionSignIn'
     >,
     docs?: DocumentStore,
   ): Promise<SettingsStore> {
@@ -1472,7 +1488,7 @@ export class SettingsStore {
 
   private isLocalSubscriptionUsable(credential: StoredCredential): boolean {
     if (credential.authKind !== 'claude-subscription') return true;
-    if (this.cloudOnly) return false;
+    if (!this.claudeSubscriptions) return false;
 
     if (credential.hostId && credential.hostId !== this.installHostId) {
       return false;

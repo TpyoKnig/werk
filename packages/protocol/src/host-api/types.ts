@@ -34,6 +34,12 @@ export interface SubscriptionCliStatus {
   plan?: string;
 }
 
+/** Where a sign-in on a remote host stands: a page for the user to open, or done. */
+export type SubscriptionSignInStep = {url: string} | {settings: AppSettings};
+
+/** The same when asked for: a failure is an answer, so a call that throws only means the host couldn't be reached. */
+export type SubscriptionSignInCheck = SubscriptionSignInStep | {error: string};
+
 /** A provider n8n Werk can connect to, for creating credentials. */
 export interface ProviderSummary {
   id: string;

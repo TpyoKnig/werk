@@ -1,4 +1,5 @@
 import type {Server} from 'node:http';
+import {join} from 'node:path';
 
 import {
   type BlobStore,
@@ -98,13 +99,19 @@ export async function createCloudServer(
     : undefined;
 
   const host = await bootHost({
-    env: serverEnv(
-      config,
-      options.cloudProvider ?? serverCloudProvider(config, config.dataDir),
-      mcpOAuth,
-      undefined,
-      options.telemetry,
-    ),
+    env: {
+      ...serverEnv(
+        config,
+        options.cloudProvider ?? serverCloudProvider(config, config.dataDir),
+        mcpOAuth,
+        undefined,
+        options.telemetry,
+      ),
+      // Only here: an accounts' server would run several people's personal subscriptions.
+      subscriptionSignIn: {
+        claudeConfigDir: join(config.dataDir, 'claude-code'),
+      },
+    },
     loadCatalog: options.loadCatalog,
   });
 
