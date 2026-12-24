@@ -31,4 +31,6 @@ export interface LocalSandboxOptions {
   readOnly?: readonly string[];
   /** Saved outputs and job logs belonging to this thread, shared across its Bubblewrap sessions. */
   toolOutputFiles?: Set<string>;
+  /** Commands get `machineEnv`, not this process's environment: for a server, whose own holds its secrets. */
+  machineEnvOnly?: boolean;
 }

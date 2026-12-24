@@ -28,6 +28,7 @@ import type {
 } from '@n8n-werk/protocol';
 import {z} from 'zod';
 
+import {gitBaseEnv} from '../git/git-host';
 import {JsonFile} from '../stores/json-file';
 
 const execFileAsync = promisify(execFile);
@@ -206,7 +207,7 @@ async function runGit(args: string[], cwd?: string): Promise<string> {
     const {stdout} = await execFileAsync('git', args, {
       cwd,
       timeout: GIT_TIMEOUT_MS,
-      env: {...process.env, GIT_TERMINAL_PROMPT: '0'},
+      env: {...gitBaseEnv(), GIT_TERMINAL_PROMPT: '0'},
     });
 
     return stdout.trim();

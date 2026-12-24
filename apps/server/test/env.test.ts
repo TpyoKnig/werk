@@ -7,6 +7,61 @@ import {crc32, deflateSync} from 'node:zlib';
 
 import {readConfig, serverEnv} from '../src/env.ts';
 
+// The two places a server runs commands itself: a bot's folder on any server, a workspace's with a folder root.
+for (const kind of ['bot', 'folder workspace'] as const)
+  test(`a ${kind}'s commands on the server don't see its secrets`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'n8n-werk-command-env-'));
+    const dataDir = join(dir, 'data');
+    const foldersRoot = join(dir, 'workspaces');
+    const folder =
+      kind === 'bot'
+        ? join(dataDir, 'bots', 'bot-1')
+        : join(foldersRoot, 'notes');
+
+    mkdirSync(folder, {recursive: true});
+    const secretKey = Buffer.alloc(32).toString('base64');
+    const secrets = {
+      N8N_WERK_SECRET_KEY: secretKey,
+      N8N_WERK_DATABASE_URL: 'postgres://u:database-password@db/werk',
+      GOOGLE_CLIENT_SECRET: 'google-secret',
+    };
+
+    const before = {...process.env};
+    Object.assign(process.env, secrets);
+
+    try {
+      const sandbox = serverEnv({
+        dataDir,
+        secretKey,
+        ...(kind === 'folder workspace' && {foldersRoot}),
+      }).sandboxes({
+        mounts: [{name: 'work', path: folder}],
+        allowNetwork: false,
+      });
+
+      // Both ways a sandbox starts a process: a shell command, and a program such as git or rg. Not `env`: Windows
+      // has none, and a sandbox runs there too.
+      const outputs = [
+        (await sandbox.exec('node -p process.env')).output,
+        (await sandbox.run('node', ['-p', 'process.env'], {cwd: folder}))
+          .stdout,
+      ];
+
+      for (const output of outputs) {
+        for (const value of Object.values(secrets))
+          assert.ok(!output.includes(value), `leaked ${value}`);
+        // Windows spells the first `Path`, and has `USERPROFILE` for the second.
+        assert.match(output, /\bPATH: /i);
+        assert.match(output, /\b(HOME|USERPROFILE): /i);
+      }
+    } finally {
+      for (const name of Object.keys(secrets))
+        if (before[name] === undefined) delete process.env[name];
+        else process.env[name] = before[name];
+      rmSync(dir, {recursive: true, force: true});
+    }
+  });
+
 test('readConfig prefers N8N_WERK_* and falls back to legacy N8N_LOOP_* and ROKURA_*', () => {
   const fromWerk = readConfig({
     N8N_WERK_SECRET_KEY: 'werk-secret',

@@ -3,7 +3,12 @@ import {randomUUID} from 'node:crypto';
 import {posix} from 'node:path';
 import {promisify} from 'node:util';
 
-import {type GitHost, gitTimeoutMs, withGitSlot} from '../git/git-host';
+import {
+  type GitHost,
+  gitBaseEnv,
+  gitTimeoutMs,
+  withGitSlot,
+} from '../git/git-host';
 import {parseWslUncPath, toWslUncPath} from './wsl';
 
 const execFileAsync = promisify(execFile);
@@ -31,10 +36,13 @@ const defaultWslRunner: WslRunner = async (distro, args, opts = {}) => {
       : [];
 
   const fullArgs = ['-d', distro, '--exec', ...envPrefix, ...args];
+  // wsl.exe hands the distro whatever `WSLENV` names, so it starts from what the rest of Werk's git does.
+  const env = gitBaseEnv();
 
   if (opts.input !== undefined) {
     return new Promise<WslExecResult>((resolve, reject) => {
       const child = spawn('wsl.exe', fullArgs, {
+        env,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
       });
@@ -78,6 +86,7 @@ const defaultWslRunner: WslRunner = async (distro, args, opts = {}) => {
   }
 
   const {stdout, stderr} = await execFileAsync('wsl.exe', fullArgs, {
+    env,
     encoding: 'utf8',
     timeout: opts.timeout,
     maxBuffer: opts.maxBuffer ?? 20 * 1024 * 1024,
