@@ -6532,16 +6532,22 @@ export function App() {
                       void host.openBoard(p.id);
                     }}
                     onEditProject={openProject}
-                    // A rail button closes its page when that page is already open.
-                    onTodos={() => (showingTodos ? closeRail() : openTodos())}
+                    // A rail button closes its page when the rail marks it as the page in front.
+                    onTodos={() =>
+                      railView.kind === 'todos' ? closeRail() : openTodos()
+                    }
                     onMemory={() =>
-                      showingMemory ? closeRail() : openMemory()
+                      railView.kind === 'memory' ? closeRail() : openMemory()
                     }
                     onScratchpad={() =>
-                      showingScratchpad ? closeRail() : openScratchpad()
+                      railView.kind === 'scratchpad'
+                        ? closeRail()
+                        : openScratchpad()
                     }
                     onSettings={() =>
-                      rail?.page === 'settings' ? closeRail() : openSettings()
+                      railView.kind === 'settings'
+                        ? closeRail()
+                        : openSettings()
                     }
                     onAccountSettings={() => openSettings('cloud')}
                     onOpenModRail={openModRail}
