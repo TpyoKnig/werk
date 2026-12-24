@@ -31,12 +31,14 @@ export async function waitForPath(path: string): Promise<void> {
 
 /**
  * Async version of `writeFileAtomic`: writes to a sibling temp file, flushes data with `fdatasync`, and renames over
- * `path`, serialized per path so concurrent writes never race.
+ * `path`, serialized per path so concurrent writes never race. `written` sees the finished temp file before the rename,
+ * for what must be about this write and not whatever is at `path` by then.
  */
 export function writeFileAtomicAsync(
   path: string,
   data: string | Uint8Array,
   mode = 0o600,
+  written?: (tmp: string) => void,
 ): Promise<void> {
   return enqueuePath(path, async () => {
     await mkdir(dirname(path), {recursive: true, mode: 0o700});
@@ -52,6 +54,7 @@ export function writeFileAtomicAsync(
         await fh.close();
       }
 
+      written?.(tmp);
       await rename(tmp, path);
     } catch (err) {
       await rm(tmp, {force: true}).catch(() => {});

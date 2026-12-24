@@ -1,5 +1,16 @@
 import assert from 'node:assert/strict';
-import {mkdirSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
+import fsPromises from 'node:fs/promises';
+import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
@@ -9,6 +20,7 @@ import {fileStorage} from '../src/data/file-storage';
 import {MemoryBackend} from '../src/data/memory-backend';
 import {LOCAL_ACCOUNT} from '../src/data/record';
 import {projectHandlers} from '../src/handlers/project-handlers';
+import {fileStamp} from '../src/stores/file-version';
 import {WorkspaceStore} from '../src/stores/workspace-store.ts';
 import {
   migrateWorkspace,
@@ -681,16 +693,65 @@ test('migrateWorkspace v7 -> v8 deduplicates folder sources on projects and pres
   ]);
 });
 
+test('a save another copy lands right after this one is still picked up', async t => {
+  const {dataDir, folder} = fresh();
+  const sources = [{kind: 'folder' as const, path: folder}];
+  const file = path.join(dataDir, 'workspace.json');
+  const store = await WorkspaceStore.open(null, dataDir);
+  store.createProject({name: 'First', sources});
+  await store.flush();
+
+  const rename = fsPromises.rename;
+  let landed = false;
+  t.mock.method(fsPromises, 'rename', async (from: string, to: string) => {
+    await rename(from, to);
+    if (to !== file || landed) return;
+    landed = true;
+    const saved = onDisk(dataDir);
+    saved.projects.push({...saved.projects.at(-1), id: 'other', name: 'Other'});
+    writeFileSync(`${file}.other`, JSON.stringify(saved));
+    renameSync(`${file}.other`, file);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+
+  store.createProject({name: 'Second', sources});
+  await store.flush();
+  store.createProject({name: 'Third', sources});
+  await store.flush();
+
+  assert.ok(landed);
+  assert.ok(onDisk(dataDir).projects.some(p => p.id === 'other'));
+});
+
+test('a file that can’t be looked at has no stamp, rather than failing', () => {
+  const {dataDir} = fresh();
+  const loop = path.join(dataDir, 'loop');
+  symlinkSync(loop, loop);
+
+  assert.throws(() => statSync(loop), {code: 'ELOOP'});
+  assert.equal(fileStamp(loop), '');
+});
+
 test('two WorkspaceStore writers creating projects concurrently preserve both projects on disk', async () => {
   const {dataDir, folder} = fresh();
   const sources = [{kind: 'folder' as const, path: folder}];
   const writerA = await WorkspaceStore.open(null, dataDir);
   const p1 = writerA.createProject({name: 'First', sources});
   await writerA.flush();
+  // Linux stamps files with a coarse clock, so saves a few milliseconds apart can share an mtime.
+  const stamp = () =>
+    utimesSync(path.join(dataDir, 'workspace.json'), new Date(0), new Date(0));
+  stamp();
+  await writerA.refresh();
 
   const writerB = await WorkspaceStore.open(null, dataDir);
   const p2 = writerB.createProject({name: 'From B', sources});
   await writerB.flush();
+  stamp();
 
   // Writer A saves a new project without having reloaded p2; write.order must not drop p2.
   const p3 = writerA.createProject({name: 'From A', sources});
