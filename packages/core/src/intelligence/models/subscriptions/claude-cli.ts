@@ -782,6 +782,8 @@ export function claudeChildEnv(
 
     if (
       upper.startsWith('LOOP_') ||
+      upper.startsWith('N8N_LOOP_') ||
+      upper.startsWith('N8N_WERK_') ||
       upper.startsWith('ROKURA_') ||
       denylist.has(upper) ||
       (mode === 'plan' &&
