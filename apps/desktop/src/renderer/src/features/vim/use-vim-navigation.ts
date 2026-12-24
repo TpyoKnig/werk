@@ -5,7 +5,7 @@ import type {
 import {useEffect, useSyncExternalStore} from 'react';
 
 import {CHAT} from '@/features/panes/layout';
-import {focusComposerIn} from '@/lib/focus';
+import {focusComposerIn, paneContentOf} from '@/lib/focus';
 import {useLatest} from '@/lib/hooks';
 import {local} from '@/lib/host';
 import {IS_MAC} from '@/lib/platform';
@@ -178,6 +178,15 @@ function toNormal() {
   if (at instanceof HTMLElement) at.blur();
 }
 
+/** The tab in the strip that shows what `el` is part of; null in the chat, which has the transcript to land on. */
+function tabShowing(el: Element): HTMLElement | null {
+  const id = paneContentOf(el)?.dataset.paneContent;
+  if (!id || id === CHAT) return null;
+  const tab = document.querySelector<HTMLElement>(NAV.frontTab(id));
+
+  return shown(tab) ? tab : null;
+}
+
 function scroll(by: 'line' | 'half' | 'page' | 'end', sign: 1 | -1): boolean {
   const el = transcriptEl();
   if (!el) return false;
@@ -289,8 +298,10 @@ export function useVimNavigation(
 
     let run: KeyRun = NO_RUN;
     let stayNormalUntil = 0;
-    /** As `stayNormalUntil`, after stepping to another tab, whose page may have a field of its own that takes the keyboard. */
+    /** As `stayNormalUntil`, after stepping to another tab, whose page may take the keyboard: a field, a terminal. */
     let stayFromFieldsUntil = 0;
+    /** What the keyboard was kept from, on its tab instead: Enter there goes in. */
+    let keptFrom: {tab: HTMLElement; el: HTMLElement} | null = null;
     /** When the keyboard last came onto a waiting card from outside it. */
     let onCardSince = document.activeElement?.closest(NAV.card)
       ? performance.now()
@@ -387,8 +398,34 @@ export function useVimNavigation(
 
     /** Steps to another tab and stays in normal mode, so `g t` again goes on to the one after. */
     const stepTab = (action: 'nextTab' | 'previousTab') => () => {
+      // Off the tab it was kept on, which is about to be behind another.
+      if (keptFrom && document.activeElement === keptFrom.tab)
+        keptFrom.tab.blur();
+      keptFrom = null;
       act(action)();
       stayFromFieldsUntil = performance.now() + STAY_NORMAL_MS;
+
+      return true;
+    };
+
+    /** Keeps the keyboard out of what just took it: on its tab, or on the transcript for the chat's composer. */
+    const keepFrom = (el: Element) => {
+      const tab = tabShowing(el);
+
+      if (tab && el instanceof HTMLElement) {
+        keptFrom = {tab, el};
+        tab.focus({preventScroll: true});
+      } else toNormal();
+    };
+
+    /** Enter on the tab the keyboard was kept on goes into what it shows; false anywhere else. */
+    const enterKept = (): boolean => {
+      if (!keptFrom || document.activeElement !== keptFrom.tab) return false;
+      const {tab, el} = keptFrom;
+      keptFrom = null;
+      if (!el.isConnected || tabShowing(el) !== tab) return false;
+      stayFromFieldsUntil = 0;
+      el.focus();
 
       return true;
     };
@@ -522,7 +559,7 @@ export function useVimNavigation(
 
       if (step.kind === 'none') {
         // A run of keys that leads nowhere is dropped whole, its last key with it.
-        if (step.take) takeKey(e);
+        if (step.take || (token === 'Enter' && enterKept())) takeKey(e);
 
         return;
       }
@@ -631,14 +668,20 @@ export function useVimNavigation(
       )
         onCardSince = performance.now();
 
-      if (
-        e.target instanceof Element &&
-        ((performance.now() < stayNormalUntil &&
-          e.target.matches(NAV.composer)) ||
-          (performance.now() < stayFromFieldsUntil &&
-            focusKind(e.target) === 'typing'))
-      )
-        toNormal();
+      if (e.target instanceof Element) {
+        const kind = focusKind(e.target);
+
+        if (
+          performance.now() < stayFromFieldsUntil &&
+          (kind === 'typing' || kind === 'own')
+        )
+          keepFrom(e.target);
+        else if (
+          performance.now() < stayNormalUntil &&
+          e.target.matches(NAV.composer)
+        )
+          toNormal();
+      }
 
       syncMode();
     };

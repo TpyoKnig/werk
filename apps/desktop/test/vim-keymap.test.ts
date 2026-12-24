@@ -130,6 +130,14 @@ test('a key press is named as bindings write it', () => {
   // Caps lock or a layout that sends the capital still names the chord by its letter.
   assert.equal(keyToken(key('H', {ctrlKey: true})), 'C-h');
   assert.equal(keyToken(key('H', {ctrlKey: true, shiftKey: true})), 'C-S-h');
+  // A character says itself that Shift typed it, whichever key that is on the keyboard.
+  assert.equal(keyToken(key('!', {ctrlKey: true, shiftKey: true})), 'C-!');
+  assert.equal(keyToken(key('/', {ctrlKey: true, shiftKey: true})), 'C-/');
+  assert.equal(
+    keyToken(key('Enter', {ctrlKey: true, shiftKey: true})),
+    'C-S-Enter',
+  );
+
   assert.equal(keyToken(key('h', {altKey: true})), 'A-h');
   assert.equal(keyToken(key('H', {altKey: true, shiftKey: true})), 'A-S-h');
 });
@@ -919,6 +927,11 @@ test('keys are read as Vim writes them, and as their own names', () => {
     ['-', '-'],
     ['C-Space', 'C-Space'],
     ['é', 'é'],
+    ['Pause', 'Pause'],
+    ['<C-contextmenu>', 'C-ContextMenu'],
+    ['C-!', 'C-!'],
+    ['<C-S-!>', 'C-!'],
+    ['C-S-Enter', 'C-S-Enter'],
   ];
 
   for (const [written, keys] of cases)
@@ -931,6 +944,8 @@ test('keys are read as Vim writes them, and as their own names', () => {
     '<C-A-k>',
     '<S-Tab>',
     '<S-1>',
+    '<C-S-1>',
+    'A-S-/',
     '<nope>x',
   ])
     assert.ok('problem' in readKeys(wrong), wrong);
@@ -1002,6 +1017,12 @@ test("keys that never arrive where the app runs are said: the app's own, and Opt
     /^map "C-k": "C-k" is the app's own key here \(/,
   );
 
+  // The key left of the 1, with Shift or not, is the terminal's on every platform.
+  for (const env of [mac, other])
+    for (const keys of ['C-`', 'C-~'])
+      assert.match(on(keys, 'pane.up', env)[0] ?? '', /app's own key/, keys);
+
+  assert.deepEqual(on('C-;', 'pane.up', other), []);
   assert.deepEqual(on('C-k', 'pane.up', mac), []);
   assert.match(on('A-x', 'pane.up', mac)[0] ?? '', /Option types/);
   assert.deepEqual(on('A-x', 'pane.up', other), []);

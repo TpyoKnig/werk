@@ -3,6 +3,48 @@
  * a key press has here (`keyToken`): `C-n`, `Space f f`, `g g`. Kept free of the DOM so it can be tested.
  */
 
+import {isLetter} from './keys';
+
+/** Keys a press names that have no other spelling here; the rest of them are in `NAMED`. */
+const OTHER_KEYS = [
+  'Pause',
+  'ScrollLock',
+  'NumLock',
+  'PrintScreen',
+  'ContextMenu',
+  'Help',
+  'Clear',
+  'Cancel',
+  'Select',
+  'Execute',
+  'Again',
+  'Undo',
+  'Redo',
+  'Cut',
+  'Copy',
+  'Paste',
+  'Find',
+  'Open',
+  'New',
+  'Close',
+  'Save',
+  'Print',
+  'AudioVolumeUp',
+  'AudioVolumeDown',
+  'AudioVolumeMute',
+  'MediaPlayPause',
+  'MediaStop',
+  'MediaTrackNext',
+  'MediaTrackPrevious',
+  'BrowserBack',
+  'BrowserForward',
+  'BrowserRefresh',
+  'BrowserStop',
+  'BrowserSearch',
+  'BrowserFavorites',
+  'BrowserHome',
+];
+
 /** Keys with a name, by how they're written in lower case: Vim's names, and the ones a key press gives. */
 const NAMED: Readonly<Record<string, string>> = {
   space: 'Space',
@@ -34,6 +76,7 @@ const NAMED: Readonly<Record<string, string>> = {
   lt: '<',
   bar: '|',
   bslash: '\\',
+  ...Object.fromEntries(OTHER_KEYS.map(key => [key.toLowerCase(), key])),
 };
 
 /** The modifiers a chord is written with, by their names in lower case; `m` is Alt, as in Vim. */
@@ -59,6 +102,9 @@ const MODIFIERS: Readonly<Record<string, 'C' | 'A' | 'S' | 'Cmd'>> = {
 const MAX_RUN_TOGETHER = 3;
 
 export type ReadKeys = {keys: string} | {problem: string};
+
+/** What a US keyboard types with no Shift, letters aside: written with one, it's the wrong character's name. */
+const UNSHIFTED = /^[\d`\-=[\]\\;',./]$/;
 
 const isCharacter = (text: string): boolean => [...text].length === 1;
 
@@ -96,10 +142,20 @@ function readChord(text: string): ReadKeys | null {
   if (mods.has('C')) mod = 'C-';
   else if (mods.has('A')) mod = 'A-';
 
-  if (mod)
+  if (mod) {
+    // A character says itself whether Shift typed it (`keyToken`), so Shift is only told apart on letters and names.
+    if (mods.has('S') && UNSHIFTED.test(key))
+      return {
+        problem: `write the character Shift types with "${key}" itself and no "S-", like "${mod}!"`,
+      };
+
+    const shift = mods.has('S') && (!isCharacter(key) || isLetter(key));
+
     return {
-      keys: `${mod}${mods.has('S') ? 'S-' : ''}${isCharacter(key) ? key.toLowerCase() : key}`,
+      keys: `${mod}${shift ? 'S-' : ''}${isCharacter(key) ? key.toLowerCase() : key}`,
     };
+  }
+
   if (!mods.has('S')) return {keys: key};
   if (/^[a-z]$/i.test(key)) return {keys: key.toUpperCase()};
 

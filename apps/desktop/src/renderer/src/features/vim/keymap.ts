@@ -55,16 +55,43 @@ export function modCommandOf(
 const isModCommand = (id: string): id is ModCommand =>
   modCommandOf(id) !== null;
 
-/** The key press a chord's name stands for (`C-S-k`), to ask the app's shortcuts about. */
+/** A US keyboard's keys for characters other than letters: the code, and what it types without and with Shift. */
+const CHARACTER_KEYS: readonly (readonly [string, string, string])[] = [
+  ['Backquote', '`', '~'],
+  ['Digit1', '1', '!'],
+  ['Digit2', '2', '@'],
+  ['Digit3', '3', '#'],
+  ['Digit4', '4', '$'],
+  ['Digit5', '5', '%'],
+  ['Digit6', '6', '^'],
+  ['Digit7', '7', '&'],
+  ['Digit8', '8', '*'],
+  ['Digit9', '9', '('],
+  ['Digit0', '0', ')'],
+  ['Minus', '-', '_'],
+  ['Equal', '=', '+'],
+  ['BracketLeft', '[', '{'],
+  ['BracketRight', ']', '}'],
+  ['Backslash', '\\', '|'],
+  ['Semicolon', ';', ':'],
+  ['Quote', "'", '"'],
+  ['Comma', ',', '<'],
+  ['Period', '.', '>'],
+  ['Slash', '/', '?'],
+];
+
+/** The key press a chord's name stands for (`C-S-k`, `C-~`), to ask the app's shortcuts about. */
 function pressOf(token: string): KeyPress {
   const [, mod, shift, name = token] =
     /^(?:([CA])-(S-)?)?(.+)$/.exec(token) ?? [];
 
   const letter = /^[a-z]$/.test(name);
 
-  let code = name;
-  if (letter) code = `Key${name.toUpperCase()}`;
-  else if (/^\d$/.test(name)) code = `Digit${name}`;
+  const typedBy = CHARACTER_KEYS.find(
+    ([, plain, shifted]) => name === plain || name === shifted,
+  );
+
+  const code = letter ? `Key${name.toUpperCase()}` : (typedBy?.[0] ?? name);
 
   return {
     key: name === 'Space' ? ' ' : shift && letter ? name.toUpperCase() : name,
@@ -72,7 +99,7 @@ function pressOf(token: string): KeyPress {
     metaKey: false,
     ctrlKey: mod === 'C',
     altKey: mod === 'A',
-    shiftKey: Boolean(shift),
+    shiftKey: Boolean(shift) || typedBy?.[2] === name,
   };
 }
 

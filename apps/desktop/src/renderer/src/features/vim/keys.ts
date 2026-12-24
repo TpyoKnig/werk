@@ -58,11 +58,16 @@ const KEY_NAMES: Readonly<Record<string, string>> = {
   Escape: 'Esc',
 };
 
+/** Whether a character is a letter, which Shift only makes a capital, rather than typing another character. */
+export const isLetter = (character: string): boolean =>
+  character.toLowerCase() !== character.toUpperCase();
+
 /**
  * A key press's name in a binding: the character it types (`j`, `G`, `:`), `Space`, `Esc`, `Enter`, and `C-` before
- * it with Ctrl held or `A-` with Alt. Null for what's never bound here: a modifier alone, a Cmd chord, which is the
- * app's, and Ctrl with Alt, which is AltGr on Windows and types. On macOS Option types a character of its own, which
- * names its chord (Option+h is `A-˙`).
+ * it with Ctrl held or `A-` with Alt. In such a chord Shift is said (`C-S-k`, `C-S-Enter`) but for a character it
+ * typed, which says it already: Ctrl+Shift+1 is `C-!`, and `C-/` is Ctrl with whatever types a slash. Null for what's
+ * never bound here: a modifier alone, a Cmd chord, which is the app's, and Ctrl with Alt, which is AltGr on Windows
+ * and types. On macOS Option types a character of its own, which names its chord (Option+h is `A-˙`).
  */
 export function keyToken(e: KeyLike): string | null {
   if (e.metaKey || (e.ctrlKey && e.altKey) || MODIFIER_KEYS.has(e.key))
@@ -72,7 +77,9 @@ export function keyToken(e: KeyLike): string | null {
   const key = name.length === 1 ? name.toLowerCase() : name;
   const mod = e.ctrlKey ? 'C' : 'A';
 
-  return e.shiftKey ? `${mod}-S-${key}` : `${mod}-${key}`;
+  const shift = e.shiftKey && (name.length > 1 || isLetter(name));
+
+  return shift ? `${mod}-S-${key}` : `${mod}-${key}`;
 }
 
 /**
