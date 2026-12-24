@@ -48,6 +48,7 @@ import type {
   WorkspaceStore,
 } from '../stores/workspace-store';
 import {
+  appendEvent,
   ARTIFACT_CALL_TOOLS,
   extractToolCallDetail,
   hasOmittedDetails,
@@ -2214,7 +2215,7 @@ export class ThreadRegistry {
     }
 
     const event = normalizeEventCallIds(rawEvent, t.artifactCallIds);
-    t.events.push(event);
+    appendEvent(t.events, event);
     this.deps.onEvent(event);
     this.deps.onThreadEvent?.(threadId, event);
 
