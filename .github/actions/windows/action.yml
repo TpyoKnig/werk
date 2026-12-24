@@ -22,8 +22,7 @@ runs:
     - name: Run native Windows unit tests (host platform/WSL/ports, sandbox, desktop)
       shell: bash
       run: |
-        node --import tsx --test packages/host/test/platform.test.ts packages/host/test/wsl.test.ts packages/host/test/ports-handlers.test.ts
-        pnpm --filter @n8n-werk/sandbox test
+        node --import tsx --test packages/host/test/platform.test.ts packages/host/test/wsl.test.ts packages/host/test/ports-handlers.test.ts packages/sandbox/test/windows-compat.test.ts
         pnpm --filter @n8n-werk/desktop test
     - name: Build Windows NSIS installer and verify updater metadata
       shell: bash
