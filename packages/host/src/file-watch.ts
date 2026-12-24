@@ -31,9 +31,6 @@ const IGNORED_SEGMENTS = new Set([
   '.ruff_cache',
 ]);
 
-/** Shared ignore list passed to `acquireWatch` so `FileWatch` and `WorkspaceFileIndex` share one FSEvents stream. */
-export const WATCH_IGNORED_SEGMENTS: readonly string[] = [...IGNORED_SEGMENTS];
-
 export const isIgnoredChange = (rel: string): boolean =>
   rel.split(/[\\/]/).some(s => IGNORED_SEGMENTS.has(s));
 
@@ -216,7 +213,7 @@ export class FileWatch {
     try {
       for (const {name, abs} of roots)
         this.releases.push(
-          acquireWatch(abs, true, WATCH_IGNORED_SEGMENTS, {
+          acquireWatch(abs, true, [...IGNORED_SEGMENTS], {
             onEvent: rel => {
               if (rel && isIgnoredChange(rel)) return;
               batch.add(parentDir(name, rel ?? ''));

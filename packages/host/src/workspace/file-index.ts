@@ -677,7 +677,7 @@ export class WorkspaceFileIndex {
 
     if (signal?.aborted) return;
 
-    const matched = this.scoreEntry(
+    let matched = this.scoreEntry(
       entry,
       mountName,
       normalizedQuery,
@@ -685,26 +685,17 @@ export class WorkspaceFileIndex {
       subPrefix,
     );
 
-    // If the snapshot had 0 matches while a refresh was still running or changes arrived mid-refresh, finish the
-    // refresh (plus at most one follow-up if changeSeq advanced mid-refresh) before returning 0 matches.
-    if (matched === 0 && !refreshFailed && (!settled || entry.dirty)) {
-      if (!settled) {
-        await this.awaitWithAbort(refreshPromise, signal);
-        if (signal?.aborted) return;
-      }
-
-      if (entry.dirty && !refreshFailed) {
-        await this.awaitWithAbort(
-          this.refreshLocal(entry).catch(() => {
-            refreshFailed = true;
-          }),
-          signal,
-        );
-
-        if (signal?.aborted) return;
-      }
-
-      this.scoreEntry(entry, mountName, normalizedQuery, topK, subPrefix);
+    // If the stale snapshot had 0 matches while a refresh was still running, wait for it and re-score.
+    if (matched === 0 && !refreshFailed && !settled) {
+      await this.awaitWithAbort(refreshPromise, signal);
+      if (signal?.aborted) return;
+      matched = this.scoreEntry(
+        entry,
+        mountName,
+        normalizedQuery,
+        topK,
+        subPrefix,
+      );
     }
 
     // If another change arrived while that refresh was scanning and we still have 0 matches, run one follow-up

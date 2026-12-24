@@ -132,7 +132,7 @@ test('WorkspaceFileIndex caches scans and coalesces concurrent in-flight scans',
     assert.deepEqual(r3, ['repo/README.md']);
     assert.equal(scanCount, 1);
 
-    // Watcher uses the exact shared ignore list from FileWatch.
+    // Watcher excludes only .git so changes in any ripgrep-searchable directory mark dirty.
     assert.equal(handles.length, 1);
     assert.deepEqual(handles[0]!.ignore, ['.git']);
   } finally {
@@ -140,7 +140,7 @@ test('WorkspaceFileIndex caches scans and coalesces concurrent in-flight scans',
   }
 });
 
-test('WorkspaceFileIndex ignores build-churn watcher events and does not rescan while idle', async () => {
+test('WorkspaceFileIndex ignores .git watcher events and marks other changes dirty lazily without rescanning while idle', async () => {
   let scanCount = 0;
   const {watch, handles} = makeFakeWatch();
   const index = new WorkspaceFileIndex({
@@ -157,23 +157,28 @@ test('WorkspaceFileIndex ignores build-churn watcher events and does not rescan 
     await search(index, '/repo', 'repo', 'index');
     assert.equal(scanCount, 1);
 
-    // Ignored build/test churn must not mark the root dirty or trigger any rescan.
-    handles[0]!.emit('node_modules/pkg/index.js');
-    handles[0]!.emit('dist/bundle.js');
-    handles[0]!.emit('.turbo/cache/abc');
-    handles[0]!.emit('.vitest/results.json');
+    // .git internal events must not mark the root dirty or trigger any rescan.
     handles[0]!.emit('.git/index.lock');
-
+    handles[0]!.emit('.git/HEAD');
     await search(index, '/repo', 'repo', 'index');
     assert.equal(scanCount, 1);
 
-    // A real source change marks dirty lazily without rescanning while idle.
-    handles[0]!.emit('src/new-file.ts');
+    // Build/non-.git directory events mark dirty lazily without rescanning while idle (matching ripgrep's exclusions).
+    handles[0]!.emit('dist/bundle.js');
+    handles[0]!.emit('node_modules/pkg/index.js');
     assert.equal(scanCount, 1);
 
-    // Warm or search triggers the refresh on demand.
+    // The next search triggers a single coalesced refresh.
     await search(index, '/repo', 'repo', 'index');
     assert.equal(scanCount, 2);
+
+    // A source change also marks dirty lazily without rescanning while idle.
+    handles[0]!.emit('src/new-file.ts');
+    assert.equal(scanCount, 2);
+
+    // Next search refreshes on demand.
+    await search(index, '/repo', 'repo', 'index');
+    assert.equal(scanCount, 3);
   } finally {
     index.dispose();
   }
