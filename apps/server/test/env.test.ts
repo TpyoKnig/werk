@@ -4,7 +4,46 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 
-import {readConfig} from '../src/env.ts';
+import {readConfig, serverEnv} from '../src/env.ts';
+
+test("a bot's commands on the server don't see its secrets", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'n8n-werk-bot-env-'));
+  const botDir = join(dataDir, 'bots', 'bot-1');
+  mkdirSync(botDir, {recursive: true});
+  const secretKey = Buffer.alloc(32).toString('base64');
+  const secrets = {
+    N8N_WERK_SECRET_KEY: secretKey,
+    N8N_WERK_DATABASE_URL: 'postgres://u:database-password@db/werk',
+    GOOGLE_CLIENT_SECRET: 'google-secret',
+  };
+  const before = {...process.env};
+  Object.assign(process.env, secrets);
+
+  try {
+    const sandbox = serverEnv({dataDir, secretKey}).sandboxes({
+      mounts: [{name: 'bot-1', path: botDir}],
+      allowNetwork: false,
+    });
+
+    // Both ways a sandbox starts a process: a shell command, and a program such as git or rg.
+    const outputs = [
+      (await sandbox.exec('env')).output,
+      (await sandbox.run('env', [], {cwd: botDir})).stdout,
+    ];
+
+    for (const output of outputs) {
+      for (const value of Object.values(secrets))
+        assert.ok(!output.includes(value), `leaked ${value}`);
+      assert.match(output, /^PATH=/m);
+      assert.match(output, /^HOME=/m);
+    }
+  } finally {
+    for (const name of Object.keys(secrets))
+      if (before[name] === undefined) delete process.env[name];
+      else process.env[name] = before[name];
+    rmSync(dataDir, {recursive: true, force: true});
+  }
+});
 
 test('readConfig prefers N8N_WERK_* and falls back to legacy N8N_LOOP_* and ROKURA_*', () => {
   const fromWerk = readConfig({

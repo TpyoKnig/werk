@@ -70,6 +70,7 @@ import type {HostEnv} from './env';
 import type {HostEvents} from './events';
 import {CheckoutWatch, FileWatch} from './file-watch';
 import {fullAccessGate} from './full-access-gate';
+import {startGitFromMachineEnv} from './git/git-host';
 import {GitLocks} from './git/git-locks';
 import {GitQueue, type GitPlace} from './git/git-queue';
 import {localThreadRepos} from './git/thread-repos';
@@ -620,8 +621,12 @@ export class AppContext {
       onTabs: tabs => push('tabsChanged', tabs),
     });
 
-    this.scripts = new ScriptRunner(store, projectId =>
-      push('scriptsChanged', {projectId}),
+    // A cloud-only host is a server: what it starts in a bot's folder isn't given the server's environment.
+    if (env.cloudOnly) startGitFromMachineEnv();
+    this.scripts = new ScriptRunner(
+      store,
+      projectId => push('scriptsChanged', {projectId}),
+      {machineEnvOnly: env.cloudOnly},
     );
 
     if (mcpStore) {
