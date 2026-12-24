@@ -347,6 +347,12 @@ export class LocalSandbox implements Sandbox {
     const winSandboxed = sandboxed && this.backend === 'windows';
     const wsl = process.platform === 'win32' ? parseWslUnc(cwd) : null;
 
+    if (wsl && winSandboxed) {
+      throw new Error(
+        'Cannot run sandboxed commands in a WSL folder while the Windows sandbox is active: WSL execution runs outside the Windows restricted token and job object. Approve running this command unsandboxed to continue.',
+      );
+    }
+
     const child = linux
       ? spawnBubblewrap(
           command,

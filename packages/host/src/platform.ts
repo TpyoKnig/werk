@@ -87,6 +87,19 @@ function makePosixAdapter(openCmd: 'open' | 'xdg-open'): PlatformAdapter {
       cleanup: endpoint => rmSync(endpoint, {force: true}),
     },
     processCommand(pid) {
+      if (process.platform === 'linux') {
+        try {
+          const raw = readFileSync(`/proc/${pid}/cmdline`, 'utf8');
+
+          return raw || null;
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException).code;
+          if (code === 'ENOENT' || code === 'ESRCH') return null;
+
+          return undefined;
+        }
+      }
+
       try {
         const out = execFileSync('ps', ['-p', String(pid), '-o', 'command='], {
           encoding: 'utf8',

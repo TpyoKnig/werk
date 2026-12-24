@@ -41,28 +41,56 @@ test('commandMatchesDataDir matches exact -D/--pgdata argument and rejects prefi
 
   assert.equal(
     commandMatchesDataDir(
-      'postgres --pgdata=/tmp/pg-data -p 5432',
+      ['postgres', '--pgdata=/tmp/pg-data', '-p', '5432'].join('\0'),
       '/tmp/pg-data',
       '/tmp/pg-data',
     ),
     true,
   );
 
-  // macOS ps -o command= output does not quote spaces in Application Support paths.
+  // Unquoted POSIX ps output without exact boundaries or liveCwd returns unknown (preserves lock).
   assert.equal(
     classifyPostgresDataDir(
-      '/Applications/n8n Werk.app/postgres -D /Users/alice/Library/Application Support/n8n Werk/pg -p 5432',
-      '/Users/alice/Library/Application Support/n8n Werk/pg',
-      '/Users/alice/Library/Application Support/n8n Werk/pg',
+      '/Applications/n8n Werk.app/postgres -D /tmp/My Database - backup -p 5432',
+      '/tmp/My Database',
+      '/tmp/My Database',
+    ),
+    'unknown',
+  );
+
+  // Kernel-verified liveCwd distinguishes spaces + dashes unambiguously on macOS.
+  assert.equal(
+    classifyPostgresDataDir(
+      '/Applications/n8n Werk.app/postgres -D /tmp/My Database -p 5432',
+      '/tmp/My Database',
+      '/tmp/My Database',
+      '/tmp/My Database',
     ),
     'match',
   );
 
   assert.equal(
     classifyPostgresDataDir(
-      '/Applications/n8n Werk.app/postgres -D /Users/alice/Library/Application Support/n8n Werk/pg-backup -p 5432',
-      '/Users/alice/Library/Application Support/n8n Werk/pg',
-      '/Users/alice/Library/Application Support/n8n Werk/pg',
+      '/Applications/n8n Werk.app/postgres -D /tmp/My Database - backup -p 5432',
+      '/tmp/My Database',
+      '/tmp/My Database',
+      '/tmp/My Database - backup',
+    ),
+    'other',
+  );
+
+  // Linux /proc/<pid>/cmdline NUL-delimited argv preserves exact boundaries.
+  assert.equal(
+    classifyPostgresDataDir(
+      [
+        '/usr/bin/postgres',
+        '-D',
+        '/tmp/My Database - backup',
+        '-p',
+        '5432',
+      ].join('\0'),
+      '/tmp/My Database',
+      '/tmp/My Database',
     ),
     'other',
   );

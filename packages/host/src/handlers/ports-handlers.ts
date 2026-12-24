@@ -215,63 +215,145 @@ function splitCommandLineArgs(command: string): string[] {
   return args;
 }
 
-const SCRIPT_RUNNERS = new Set([
-  'node',
-  'bun',
-  'deno',
-  'python',
-  'python3',
-  'py',
-  'ruby',
-  'php',
-  'tsx',
-  'ts-node',
-  'pwsh',
-  'powershell',
-  'java',
-  'dotnet',
-]);
+interface RunnerFlagSpec {
+  /** Flags whose next argument is a non-entry value (must be skipped, not treated as the entry script). */
+  valueFlags: ReadonlySet<string>;
+  /** Flags whose next argument IS the entry script/jar directly. */
+  entryFlags?: ReadonlySet<string>;
+  /** PowerShell flags are case-insensitive; Unix-style runners are case-sensitive. */
+  caseInsensitive?: boolean;
+}
 
-const FLAGS_WITH_VALUE = new Set([
-  '-r',
-  '--require',
-  '--import',
-  '--loader',
-  '--experimental-loader',
-  '--env-file',
-  '--env-file-if-exists',
-  '--conditions',
-  '--config',
-  '-c',
-  '-e',
-  '--eval',
-  '-p',
-  '--print',
-  '-m',
-  '-i',
-  '-f',
-  '-file',
-  '-command',
-  '-cp',
-  '-classpath',
-  '-jar',
-]);
+const NODE_SPEC: RunnerFlagSpec = {
+  valueFlags: new Set([
+    '-r',
+    '--require',
+    '--import',
+    '--loader',
+    '--experimental-loader',
+    '--env-file',
+    '--env-file-if-exists',
+    '--conditions',
+    '-C',
+    '--config',
+    '--tsconfig',
+    '-e',
+    '--eval',
+    '-p',
+    '--print',
+  ]),
+};
 
-function extractEntryScript(tokens: readonly string[]): string | null {
+const PYTHON_SPEC: RunnerFlagSpec = {
+  // Note: Python -I (isolated mode) and -i (interactive) take NO value.
+  valueFlags: new Set(['-c', '-m', '-W', '-X', '--check-hash-based-pycs']),
+};
+
+const RUBY_SPEC: RunnerFlagSpec = {
+  valueFlags: new Set([
+    '-e',
+    '-I',
+    '-r',
+    '-C',
+    '-F',
+    '-K',
+    '-E',
+    '--encoding',
+    '--external-encoding',
+    '--internal-encoding',
+  ]),
+};
+
+const PWSH_SPEC: RunnerFlagSpec = {
+  valueFlags: new Set([
+    '-command',
+    '-c',
+    '-executionpolicy',
+    '-ep',
+    '-workingdirectory',
+    '-wd',
+    '-inputformat',
+    '-outputformat',
+    '-encodedcommand',
+    '-ec',
+  ]),
+  entryFlags: new Set(['-file', '-f']),
+  caseInsensitive: true,
+};
+
+const SCRIPT_RUNNERS: Record<string, RunnerFlagSpec> = {
+  node: NODE_SPEC,
+  tsx: NODE_SPEC,
+  'ts-node': NODE_SPEC,
+  bun: {
+    valueFlags: new Set([
+      '-e',
+      '--eval',
+      '-p',
+      '--print',
+      '-c',
+      '--config',
+      '--env-file',
+      '--cwd',
+      '-r',
+      '--preload',
+    ]),
+  },
+  deno: {
+    valueFlags: new Set([
+      '-c',
+      '--config',
+      '--import-map',
+      '--env-file',
+      '--eval',
+    ]),
+  },
+  python: PYTHON_SPEC,
+  python3: PYTHON_SPEC,
+  py: PYTHON_SPEC,
+  ruby: RUBY_SPEC,
+  php: {
+    valueFlags: new Set(['-r', '-c', '-d', '-t']),
+    entryFlags: new Set(['-f']),
+  },
+  pwsh: PWSH_SPEC,
+  powershell: PWSH_SPEC,
+  java: {
+    valueFlags: new Set([
+      '-cp',
+      '-classpath',
+      '--class-path',
+      '-p',
+      '--module-path',
+      '-m',
+      '--module',
+    ]),
+    entryFlags: new Set(['-jar']),
+  },
+  dotnet: {
+    valueFlags: new Set([
+      '--project',
+      '--configuration',
+      '-c',
+      '--framework',
+      '-f',
+    ]),
+  },
+};
+
+function extractEntryScript(
+  tokens: readonly string[],
+  spec: RunnerFlagSpec,
+): string | null {
   for (let i = 1; i < tokens.length; i++) {
     const token = tokens[i]!;
     if (token === '--') return tokens[i + 1] ?? null;
 
     if (token.startsWith('-')) {
-      if (!token.includes('=') && FLAGS_WITH_VALUE.has(token.toLowerCase())) {
-        // -f / -file / -jar directly point at the executed script/jar.
-        const lower = token.toLowerCase();
-
-        if (lower === '-f' || lower === '-file' || lower === '-jar') {
-          return tokens[i + 1] ?? null;
-        }
-
-        i++;
+      if (!token.includes('=')) {
+        const key = spec.caseInsensitive ? token.toLowerCase() : token;
+        if (spec.entryFlags?.has(key)) return tokens[i + 1] ?? null;
+        if (spec.valueFlags.has(key)) i++;
       }
 
       continue;
@@ -316,9 +398,10 @@ export function isCommandOwnedByPlace(
     .pop()
     ?.replace(/\.exe$/i, '');
 
-  if (!exeName || !SCRIPT_RUNNERS.has(exeName)) return false;
+  const spec = exeName ? SCRIPT_RUNNERS[exeName] : undefined;
+  if (!spec) return false;
 
-  return matchesRoot(extractEntryScript(tokens));
+  return matchesRoot(extractEntryScript(tokens, spec));
 }
 
 /** Whether a process's working directory is one of the checkout's folders, or sits inside one of them. */

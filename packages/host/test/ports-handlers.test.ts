@@ -228,6 +228,22 @@ test('isCommandOwnedByPlace requires a path boundary and does not match sibling 
     ),
     false,
   );
+
+  assert.equal(
+    isCommandOwnedByPlace(
+      'python -I C:\\Projects\\other\\server.py C:\\Projects\\app\\config.json',
+      folders,
+    ),
+    false,
+  );
+
+  assert.equal(
+    isCommandOwnedByPlace(
+      'python -I C:\\Projects\\app\\server.py C:\\Projects\\other\\config.json',
+      folders,
+    ),
+    true,
+  );
 });
 
 test(

@@ -1,4 +1,4 @@
-import {spawn} from 'node:child_process';
+import {execFileSync, spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {
   existsSync,
@@ -156,21 +156,46 @@ function extractPgDataDirFromArgv(args: readonly string[]): string | null {
   return null;
 }
 
-function escapeRegex(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/**
+ * Reads a POSIX process's kernel-verified working directory (macOS `lsof -a -p <pid> -d cwd -Fn`).
+ * PostgreSQL calls `chdir(DataDir)` at startup before writing `postmaster.pid`, so its CWD gives
+ * the exact, unambiguous data directory even when the path contains spaces and dashes.
+ */
+function posixProcessCwd(pid: number): string | undefined {
+  if (process.platform === 'win32') return undefined;
+
+  try {
+    const out = execFileSync(
+      'lsof',
+      ['-a', '-p', String(pid), '-d', 'cwd', '-Fn'],
+      {
+        encoding: 'utf8',
+        timeout: 2_000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      },
+    );
+
+    const line = out.split(/\r?\n/).find(l => l.startsWith('n'));
+
+    return line ? line.slice(1) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
- * Classifies whether a live `postgres` command line owns `pgDir` / `targetDir`:
- * - `'match'`: verified to own this exact data directory (handles spaces on macOS/Linux `ps` output
- *   and quoted paths on Windows without matching prefix-colliding sibling paths like `pg-backup`).
- * - `'other'`: verified to have a `-D`/`--pgdata` argument pointing at a different directory.
- * - `'unknown'`: command line has no identifiable `-D`/`--pgdata` argument; caller must preserve the lock.
+ * Classifies whether a live `postgres` process owns `pgDir` / `targetDir` using only exact,
+ * unambiguous boundaries:
+ * - Linux `/proc/<pid>/cmdline` (NUL-delimited argv)
+ * - Windows `Win32_Process.CommandLine` (quoted argv)
+ * - macOS kernel-verified `cwd` (`lsof -d cwd`)
+ * Returns `'unknown'` whenever exact boundaries cannot be established so callers preserve the lock.
  */
 export function classifyPostgresDataDir(
   cmd: string,
   pgDir: string,
   targetDir: string,
+  liveCwd?: string,
 ): 'match' | 'other' | 'unknown' {
   const norm = (s: string) =>
     osPlatform.matchFold(s.replaceAll('\\', '/').replace(/\/+$/, ''));
@@ -179,7 +204,7 @@ export function classifyPostgresDataDir(
     .map(norm)
     .filter(Boolean);
 
-  // 1. NUL-delimited argv (e.g. Linux /proc/<pid>/cmdline) or quoted command line (Windows Win32_Process):
+  // 1. NUL-delimited argv (Linux /proc/<pid>/cmdline) or quoted command line (Windows Win32_Process):
   // exact argument boundaries are preserved.
   if (cmd.includes('\0') || cmd.includes('"') || cmd.includes("'")) {
     const argv = cmd.includes('\0')
@@ -194,23 +219,19 @@ export function classifyPostgresDataDir(
     return dirCandidates.some(d => actual === d) ? 'match' : 'other';
   }
 
-  // 2. Unquoted POSIX `ps -o command=` output (e.g. macOS): spaces inside paths like
-  // `/Users/alice/Library/Application Support/n8n Werk/pg` are not quoted, so match the full
-  // candidate immediately after `-D` / `--pgdata` and require a whitespace or end-of-string boundary.
-  const hasDataFlag = /(?:^|\s)(?:-D\s*\S|--pgdata(?:=|\s+)\S)/.test(cmd);
-  if (!hasDataFlag) return 'unknown';
+  // 2. Kernel-verified working directory (e.g. macOS lsof -d cwd): exact path comparison with no
+  // ambiguity even for paths containing spaces and dashes like `/tmp/My Database - backup`.
+  if (liveCwd) {
+    const cwdNorm = norm(normalizePath(liveCwd));
+    const rawCwdNorm = norm(liveCwd);
 
-  const cmdNorm = norm(cmd);
+    return dirCandidates.some(d => cwdNorm === d || rawCwdNorm === d)
+      ? 'match'
+      : 'other';
+  }
 
-  const matched = dirCandidates.some(d => {
-    const pattern = new RegExp(
-      `(?:^|\\s)(?:-D\\s*|--pgdata(?:=|\\s+))${escapeRegex(d)}/?(?=$|\\s+-)`,
-    );
-
-    return pattern.test(cmdNorm);
-  });
-
-  return matched ? 'match' : 'other';
+  // Cannot establish exact argument boundaries from unquoted `ps` output alone.
+  return 'unknown';
 }
 
 export function commandMatchesDataDir(
@@ -304,10 +325,15 @@ export async function clearStalePid(
       return;
     }
 
-    // Independently verify from the live process's command line that it owns this exact data directory
-    // (never trust recordedDir from a potentially stale postmaster.pid alone, in case the PID was recycled
-    // by another Postgres cluster). Preserve the lock if the data directory cannot be identified.
-    const ownership = classifyPostgresDataDir(cmd, pgDir, targetDir);
+    // Independently verify from exact process arguments (Linux /proc/cmdline, Windows CommandLine) or
+    // kernel-verified CWD (macOS lsof) that the live process owns this exact data directory.
+    // Preserve the lock if ownership cannot be established unambiguously.
+    const liveCwd =
+      !cmd.includes('\0') && !cmd.includes('"') && !cmd.includes("'")
+        ? posixProcessCwd(pid)
+        : undefined;
+
+    const ownership = classifyPostgresDataDir(cmd, pgDir, targetDir, liveCwd);
     if (ownership === 'unknown') return;
 
     if (ownership === 'other') {
