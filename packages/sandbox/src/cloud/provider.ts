@@ -25,6 +25,13 @@ export interface BoxExecOptions {
   maxOutputBytes?: number;
 }
 
+/** The connection broke with a command under way. No status, so `CloudSandbox` doesn't run it again. */
+export function connectionLost(): SandboxError {
+  return new SandboxError(
+    'The connection to the sandbox was lost; the command may not have finished.',
+  );
+}
+
 /** An interactive shell to open on a box, at its terminal's size. */
 export interface BoxPtyOptions {
   /** Absolute directory inside the box the shell starts in. */
