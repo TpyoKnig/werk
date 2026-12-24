@@ -2115,12 +2115,16 @@ test('claudeChildEnv scrubs mixed-case secrets/denylist vars and normalizes conf
     Anthropic_Api_Key: process.env.Anthropic_Api_Key,
     anthropic_base_url: process.env.anthropic_base_url,
     Loop_Custom: process.env.Loop_Custom,
+    N8N_WERK_SECRET_KEY: process.env.N8N_WERK_SECRET_KEY,
+    N8N_LOOP_DATABASE_URL: process.env.N8N_LOOP_DATABASE_URL,
     claude_config_dir: process.env.claude_config_dir,
   };
 
   process.env.Anthropic_Api_Key = 'sk-mixed-case';
   process.env.anthropic_base_url = 'https://override.example';
   process.env.Loop_Custom = 'internal';
+  process.env.N8N_WERK_SECRET_KEY = 'encrypts saved keys';
+  process.env.N8N_LOOP_DATABASE_URL = 'postgres://user:pass@db/werk';
   process.env.claude_config_dir = '/ignored';
 
   try {
@@ -2131,6 +2135,8 @@ test('claudeChildEnv scrubs mixed-case secrets/denylist vars and normalizes conf
     assert.equal(withHome.Anthropic_Api_Key, undefined);
     assert.equal(withHome.anthropic_base_url, undefined);
     assert.equal(withHome.Loop_Custom, undefined);
+    assert.equal(withHome.N8N_WERK_SECRET_KEY, undefined);
+    assert.equal(withHome.N8N_LOOP_DATABASE_URL, undefined);
     assert.equal(withHome.claude_config_dir, undefined);
     assert.equal(withHome.CLAUDE_CONFIG_DIR, undefined);
 

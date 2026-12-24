@@ -514,6 +514,8 @@ export function claudeChildEnv(configDir?: string): NodeJS.ProcessEnv {
 
     if (
       upper.startsWith('LOOP_') ||
+      upper.startsWith('N8N_LOOP_') ||
+      upper.startsWith('N8N_WERK_') ||
       upper.startsWith('ROKURA_') ||
       CLAUDE_ENV_DENYLIST.has(upper) ||
       /(?:_API_KEY|_SECRET|_TOKEN|_PASSWORD|_ACCESS_KEY)$/i.test(key)
