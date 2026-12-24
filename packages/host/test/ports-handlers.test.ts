@@ -173,6 +173,39 @@ test('stop is refused for a pid/port the current scan does not report as listeni
   assert.equal(authorizedToStop(ports, 1234, 3000), true);
 });
 
+test('isCommandOwnedByPlace requires a path boundary and does not match sibling projects', () => {
+  const folders = ['C:\\Projects\\app'];
+
+  assert.equal(
+    isCommandOwnedByPlace('node C:\\Projects\\app-other\\server.js', folders),
+    false,
+  );
+
+  assert.equal(
+    isCommandOwnedByPlace(
+      '"C:\\Program Files\\nodejs\\node.exe" "C:\\Projects\\app\\server.js"',
+      folders,
+    ),
+    true,
+  );
+
+  assert.equal(
+    isCommandOwnedByPlace(
+      'C:\\Projects\\app\\bin\\dev.exe --port 3000',
+      folders,
+    ),
+    true,
+  );
+
+  assert.equal(
+    isCommandOwnedByPlace(
+      'node --config=C:\\Projects\\app\\cfg.json C:\\Projects\\other\\server.js',
+      folders,
+    ),
+    false,
+  );
+});
+
 test(
   'a server started in a checkout reached through a symlink is still the checkout’s',
   {skip: process.platform === 'win32'},

@@ -8,6 +8,7 @@ import {
   realpathSync,
   unlinkSync,
 } from 'node:fs';
+import {createRequire} from 'node:module';
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
@@ -105,7 +106,36 @@ function normalizePath(p: string): string {
 const processCommand = (pid: number) => osPlatform.processCommand(pid);
 
 function isPostgresCommand(cmd: string): boolean {
-  return /(?:^|\/|\\)postgres(?:\.exe)?(?:\s|$)/i.test(cmd);
+  return /(?:^|["/\\])postgres(?:\.exe)?(?:["\s]|$)/i.test(cmd);
+}
+
+function commandMatchesDataDir(
+  cmd: string,
+  pgDir: string,
+  targetDir: string,
+): boolean {
+  const norm = (s: string) =>
+    osPlatform.matchFold(s.replaceAll('\\', '/').replace(/\/+$/, ''));
+
+  const cmdNorm = norm(cmd);
+  const dirCandidates = new Set([pgDir, resolve(pgDir), targetDir]);
+
+  return [...dirCandidates].some(dir => {
+    const d = norm(dir);
+
+    return Boolean(d) && cmdNorm.includes(d);
+  });
+}
+
+function resolveWindowsPgCtl(): string {
+  const hostRequire = createRequire(import.meta.url);
+  const embeddedPgEntry = hostRequire.resolve('embedded-postgres');
+  const embeddedPgRequire = createRequire(embeddedPgEntry);
+  const {pg_ctl: pgCtl} = embeddedPgRequire(
+    '@embedded-postgres/windows-x64',
+  ) as {pg_ctl: string};
+
+  return pgCtl.replace(/app\.asar(?=[\\/])/, 'app.asar.unpacked');
 }
 
 async function waitForExit(pid: number, timeoutMs: number): Promise<boolean> {
@@ -130,6 +160,7 @@ async function waitForExit(pid: number, timeoutMs: number): Promise<boolean> {
 export async function clearStalePid(
   pgDir: string,
   onLog?: (line: string) => void,
+  stopOwner?: () => Promise<void>,
 ): Promise<void> {
   const pidFile = join(pgDir, 'postmaster.pid');
   if (!existsSync(pidFile)) return;
@@ -179,27 +210,26 @@ export async function clearStalePid(
       return;
     }
 
-    const dirCandidates = new Set([pgDir, resolve(pgDir), targetDir]);
-    const cmdFold = osPlatform.matchFold(cmd);
-    const matchesThisDir =
-      (recordedDir &&
-        osPlatform.pathKey(normalizePath(recordedDir)) ===
-          osPlatform.pathKey(targetDir)) ||
-      [...dirCandidates].some(dir =>
-        cmdFold.includes(osPlatform.matchFold(dir)),
-      );
-
-    if (!matchesThisDir) {
+    // Independently verify from the live process's command line that it owns this exact data directory
+    // (never trust recordedDir from a potentially stale postmaster.pid alone, in case the PID was recycled
+    // by another Postgres cluster).
+    if (!commandMatchesDataDir(cmd, pgDir, targetDir)) {
       unlinkSync(pidFile);
 
       return;
     }
 
-    // Verified orphaned `postgres` holding this exact data directory: request PostgreSQL fast shutdown (SIGINT).
+    // Verified orphaned `postgres` holding this exact data directory: request PostgreSQL fast shutdown.
     const log = onLog ?? (line => console.error(`[pg] ${line}`));
     log(`stopping orphaned postgres (pid ${pid}) for ${pgDir}`);
 
-    osPlatform.killProcessTree(pid, 'SIGINT');
+    if (stopOwner) {
+      await stopOwner().catch(() => {});
+    }
+
+    if (isProcessAlive(pid)) {
+      osPlatform.killProcessTree(pid, 'SIGINT');
+    }
 
     let exited = await waitForExit(pid, 3_000);
 
@@ -227,7 +257,51 @@ export async function startEmbeddedPostgres(options: {
 }): Promise<{url: string; port: number; stop: () => Promise<void>}> {
   const {databaseDir, persistent = true} = options;
   mkdirSync(databaseDir, {recursive: true, mode: 0o700});
-  await clearStalePid(databaseDir, options.onLog);
+
+  const winPgCtl =
+    process.platform === 'win32' ? resolveWindowsPgCtl() : undefined;
+
+  const pgLogFile = join(dirname(databaseDir), 'postgres.log');
+
+  // Use `spawn` with `stdio: 'ignore'` instead of `execFile`: on Windows, `postgres.exe` inherits open
+  // stdout/stderr pipes from `pg_ctl.exe`, which would keep `execFile` waiting forever after `pg_ctl` exits.
+  const runPgCtl = (args: string[]) =>
+    new Promise<void>((resolveCtl, rejectCtl) => {
+      const child = spawn(winPgCtl!, args, {
+        windowsHide: true,
+        stdio: 'ignore',
+        env: {...process.env, LC_MESSAGES: 'C'},
+      });
+
+      child.once('error', rejectCtl);
+      child.once('exit', code => {
+        if (code === 0) {
+          resolveCtl();
+
+          return;
+        }
+
+        const logTail = existsSync(pgLogFile)
+          ? readFileSync(pgLogFile, 'utf8')
+              .split(/\r?\n/)
+              .filter(Boolean)
+              .slice(-5)
+              .join(' | ')
+          : '';
+
+        rejectCtl(
+          new Error(logTail || `pg_ctl exited with code ${code ?? 'unknown'}`),
+        );
+      });
+    });
+
+  await clearStalePid(
+    databaseDir,
+    options.onLog,
+    winPgCtl
+      ? () => runPgCtl(['stop', '-D', databaseDir, '-m', 'fast'])
+      : undefined,
+  );
 
   const port = await findFreePort();
   const errorLines: string[] = [];
@@ -321,77 +395,66 @@ export async function startEmbeddedPostgres(options: {
   // On Windows, spawn via `pg_ctl.exe` instead of `embedded-postgres`'s direct `postgres.exe` spawn: `pg_ctl.exe`
   // automatically drops elevated Administrator tokens via CreateRestrictedToken (just like `initdb.exe`), hides
   // the console window, waits cleanly with `-w`, and performs a clean fast shutdown instead of `taskkill /F`.
-  if (process.platform === 'win32') {
-    const winPkg = '@embedded-postgres/windows-x64';
-    const {pg_ctl: pgCtl} = (await import(winPkg)) as {pg_ctl: string};
+  if (winPgCtl) {
     // Keep postgres.log outside databaseDir: on Windows, crash-recovery SyncDataDirectory() walks every file
     // inside PGDATA and hits a sharing violation if pg_ctl holds postgres.log open there.
-    const pgLogFile = join(dirname(databaseDir), 'postgres.log');
     const pgOpts = ['-p', String(port), ...postgresFlags].join(' ');
-    // Use `spawn` with `stdio: 'ignore'` instead of `execFile`: on Windows, `postgres.exe` inherits open
-    // stdout/stderr pipes from `pg_ctl.exe`, which would keep `execFile` waiting forever after `pg_ctl` exits.
-    const runPgCtl = (args: string[]) =>
-      new Promise<void>((resolveCtl, rejectCtl) => {
-        const child = spawn(pgCtl, args, {
-          windowsHide: true,
-          stdio: 'ignore',
-          env: {...process.env, LC_MESSAGES: 'C'},
-        });
+    const pidFile = join(databaseDir, 'postmaster.pid');
+    const prevPidContent = existsSync(pidFile)
+      ? readFileSync(pidFile, 'utf8')
+      : null;
 
-        child.once('error', rejectCtl);
-        child.once('exit', code => {
-          if (code === 0) {
-            resolveCtl();
+    try {
+      await runPg('start', () =>
+        runPgCtl([
+          'start',
+          '-D',
+          databaseDir,
+          '-l',
+          pgLogFile,
+          '-w',
+          '-o',
+          pgOpts,
+        ]),
+      );
+    } catch (err) {
+      // If pg_ctl start -w timed out while Postgres is still starting/recovering, stop the server that this
+      // invocation started so it does not keep holding databaseDir without a stop handle.
+      if (existsSync(pidFile)) {
+        const nextPidContent = readFileSync(pidFile, 'utf8');
+        const startedPid = Number(nextPidContent.split(/\r?\n/, 1)[0]?.trim());
 
-            return;
-          }
-
-          const logTail = existsSync(pgLogFile)
-            ? readFileSync(pgLogFile, 'utf8')
-                .split(/\r?\n/)
-                .filter(Boolean)
-                .slice(-5)
-                .join(' | ')
-            : '';
-
-          rejectCtl(
-            new Error(
-              logTail || `pg_ctl exited with code ${code ?? 'unknown'}`,
+        if (nextPidContent !== prevPidContent && isProcessAlive(startedPid)) {
+          await runPgCtl(['stop', '-D', databaseDir, '-m', 'fast']).catch(() =>
+            runPgCtl(['stop', '-D', databaseDir, '-m', 'immediate']).catch(
+              () => {},
             ),
           );
-        });
-      });
+        }
+      }
 
-    if (existsSync(join(databaseDir, 'postmaster.pid'))) {
-      await runPgCtl(['stop', '-D', databaseDir, '-m', 'fast']).catch(() => {});
+      throw err;
     }
 
-    await runPg('start', () =>
-      runPgCtl([
-        'start',
-        '-D',
-        databaseDir,
-        '-l',
-        pgLogFile,
-        '-w',
-        '-t',
-        '15',
-        '-o',
-        pgOpts,
-      ]),
-    );
-
     let stopped = false;
+    let stopping: Promise<void> | null = null;
 
     return {
       url,
       port,
       stop: async () => {
         if (stopped) return;
-        stopped = true;
-        await runPgCtl(['stop', '-D', databaseDir, '-m', 'fast']).catch(
-          () => {},
-        );
+        if (stopping) return stopping;
+
+        stopping = runPgCtl(['stop', '-D', databaseDir, '-m', 'fast'])
+          .then(() => {
+            stopped = true;
+          })
+          .finally(() => {
+            stopping = null;
+          });
+
+        return stopping;
       },
     };
   }

@@ -346,6 +346,13 @@ export class LocalSandbox implements Sandbox {
     const linux = sandboxed && this.backend === 'bubblewrap';
     const winSandboxed = sandboxed && this.backend === 'windows';
     const wsl = process.platform === 'win32' ? parseWslUnc(cwd) : null;
+
+    if (wsl && this.readOnlyMounts) {
+      throw new Error(
+        'Commands are unavailable in WSL folders when the sandbox is read-only: WSL execution cannot enforce read-only isolation from Windows. Files can still be read.',
+      );
+    }
+
     const child = linux
       ? spawnBubblewrap(
           command,
@@ -489,7 +496,10 @@ export class LocalSandbox implements Sandbox {
     sandboxed: boolean,
   ): [string, string[]] {
     if (process.platform === 'win32') {
-      return [process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', command]];
+      return [
+        process.env.ComSpec ?? 'cmd.exe',
+        ['/d', '/s', '/c', `"${command}"`],
+      ];
     }
 
     const shell =

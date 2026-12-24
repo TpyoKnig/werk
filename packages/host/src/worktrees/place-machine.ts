@@ -79,6 +79,14 @@ export function placeMachine(
  * subfolder per repository); in each repository's `.worktrees` folder, or in a folder the user picked, under a folder
  * named for the branch.
  */
+function uniqueRepoName(base: string, used: Set<string>): string {
+  let n = base;
+  for (let i = 2; used.has(n); i++) n = `${base}-${i}`;
+  used.add(n);
+
+  return n;
+}
+
 function localPlace(
   dataDir: string,
   p: StoredProject,
@@ -87,6 +95,7 @@ function localPlace(
 ): WorktreeDir {
   const at = p.worktreeLocation;
   const leaf = branchFolder(branch);
+  const used = new Set<string>();
 
   return async root => {
     // Keep WSL 2 worktrees on WSL 2's native ext4 filesystem rather than crossing into Windows AppData.
@@ -100,7 +109,15 @@ function localPlace(
       );
     }
 
-    if (!at) return join(dataDir, 'worktrees', p.id, id, basename(root));
+    if (!at) {
+      return join(
+        dataDir,
+        'worktrees',
+        p.id,
+        id,
+        uniqueRepoName(basename(root), used),
+      );
+    }
 
     if (at.kind === 'repo') {
       await excludeWorktrees(root);
@@ -108,7 +125,7 @@ function localPlace(
       return freePath(join(root, '.worktrees', leaf));
     }
 
-    return freePath(join(at.path, basename(root), leaf));
+    return freePath(join(at.path, uniqueRepoName(basename(root), used), leaf));
   };
 }
 

@@ -12,11 +12,11 @@ import {
   writeFileSync,
 } from 'node:fs';
 import {tmpdir} from 'node:os';
-import {dirname, join} from 'node:path';
+import {dirname, join, posix} from 'node:path';
 import {promisify} from 'node:util';
 
 import {osPlatform} from '../platform';
-import {parseWslUncPath} from '../wsl/wsl';
+import {parseWslUncPath, toWslUncPath} from '../wsl/wsl';
 import {getWslGitHost} from '../wsl/wsl-git-host';
 
 const run = promisify(execFile);
@@ -117,8 +117,8 @@ export interface GitHost {
   readFile(abs: string): Promise<string>;
   /** The size in bytes of a file, or undefined when nothing is there. */
   size(abs: string): Promise<number | undefined>;
-  /** A path for a scratch file that nothing else uses. */
-  tempPath(): string;
+  /** A path for a scratch file that nothing else uses, scoped to `forDir` when given. */
+  tempPath(forDir?: string): string;
   writeFile(abs: string, data: string): Promise<void>;
   /** Copies a file byte for byte, making the folders it goes in; one already at `to` is left alone. */
   copyFile(from: string, to: string): Promise<void>;
@@ -157,7 +157,7 @@ const READONLY_GIT_CMDS = new Set([
 
 const READONLY_GIT_TIMEOUT_MS = 60_000;
 
-function gitTimeoutMs(args: readonly string[]): number | undefined {
+export function gitTimeoutMs(args: readonly string[]): number | undefined {
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
 
@@ -271,7 +271,13 @@ export const localGit: GitHost = {
       return undefined;
     }
   },
-  tempPath: () => join(tmpdir(), `n8n-werk-${randomUUID()}`),
+  tempPath: forDir => {
+    const wsl = forDir ? parseWslUncPath(forDir) : null;
+
+    return wsl
+      ? toWslUncPath(wsl.distro, posix.join('/tmp', `n8n-werk-${randomUUID()}`))
+      : join(tmpdir(), `n8n-werk-${randomUUID()}`);
+  },
   async writeFile(abs, data) {
     const wsl = wslHostFor(abs);
     if (wsl) return wsl.writeFile(abs, data);

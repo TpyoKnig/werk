@@ -56,7 +56,13 @@ await once(fake, 'listening');
 const port = fake.address().port;
 
 // Silent per-user NSIS install into a temp folder with spaces in the path.
-execFileSync(installer, ['/S', `/D=${installDir}`], {stdio: 'inherit'});
+// NSIS requires /D=... to be the final argument and completely unquoted even when the path contains spaces.
+execFileSync(
+  process.env.ComSpec ?? 'cmd.exe',
+  ['/d', '/s', '/c', `""${installer}" /S /D=${installDir}"`],
+  {stdio: 'inherit', windowsVerbatimArguments: true},
+);
+
 const exe = join(installDir, 'n8n Werk.exe');
 assert.ok(existsSync(exe), `Expected installed executable at ${exe}`);
 

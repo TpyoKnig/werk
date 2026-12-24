@@ -1,6 +1,5 @@
 import {randomUUID} from 'node:crypto';
 import {
-  copyFileSync,
   existsSync,
   readFileSync,
   rmSync,
@@ -19,7 +18,7 @@ import type {LineCount, SharedFile} from '@n8n-werk/protocol/host-api/types';
 import {locateFile} from '../locate-file';
 import {mapLimit} from '../map-limit';
 import {git} from './git';
-import {localGitWithInput} from './git-host';
+import {localGit, localGitWithInput} from './git-host';
 
 /** Takes the paths given to git as names, not patterns: `[id].tsx` must not also match `i.tsx`. */
 const LITERAL = '--literal-pathspecs';
@@ -604,7 +603,7 @@ export async function commitFiles(
   files: Planned[],
   message: string,
 ): Promise<boolean> {
-  const index = join(tmpdir(), `n8n-werk-index-${randomUUID()}`);
+  const index = localGit.tempPath(root);
   const env = {GIT_INDEX_FILE: index};
 
   try {
@@ -632,7 +631,7 @@ export async function commitFiles(
 
     await git(root, ['commit', '-q', '-m', message], env);
   } finally {
-    rmSync(index, {force: true});
+    await localGit.remove(index);
   }
 
   await git(root, [
@@ -759,10 +758,10 @@ export async function commitStagedIn(
     ])
   ).trim();
 
-  const index = join(tmpdir(), `n8n-werk-index-${randomUUID()}`);
+  const index = localGit.tempPath(root);
   const env = {GIT_INDEX_FILE: index};
   const outside = [':(top)', ':(exclude).'];
-  copyFileSync(real, index);
+  await localGit.copyFile(real, index);
 
   try {
     const hasHead = Boolean(
@@ -795,7 +794,7 @@ export async function commitStagedIn(
     await git(root, ['commit', '-q', '-m', message], env);
     if (planned) await takeHookChanges(root, planned);
   } finally {
-    rmSync(index, {force: true});
+    await localGit.remove(index);
   }
 }
 

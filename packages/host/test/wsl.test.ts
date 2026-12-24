@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
+import {localGit} from '../src/git/git-host.ts';
 import {wslGitHost, type WslRunner} from '../src/wsl/wsl-git-host.ts';
 import {
   decodeWslOutput,
@@ -171,4 +172,48 @@ test('wslGitHost translates WSL UNC paths on input and rev-parse/realpath output
   );
 
   assert.equal(real, '\\\\wsl.localhost\\Ubuntu\\home\\dev\\app\\src');
+});
+
+test('wslGitHost translates worktree porcelain output, env UNC paths, and read timeouts', async () => {
+  const calls: Array<{
+    args: readonly string[];
+    env?: Record<string, string>;
+    timeout?: number;
+  }> = [];
+
+  const host = wslGitHost('Ubuntu', async (_distro, args, opts) => {
+    calls.push({args, env: opts?.env, timeout: opts?.timeout});
+
+    if (args.includes('--porcelain')) {
+      return {
+        stdout:
+          'worktree /home/dev/app\nHEAD abc123\nbranch refs/heads/main\n\nworktree /home/dev/app/.worktrees/feat\nHEAD def456\nbranch refs/heads/feat\n',
+        stderr: '',
+      };
+    }
+
+    return {stdout: 'ok\n', stderr: ''};
+  });
+
+  const uncDir = '\\\\wsl.localhost\\Ubuntu\\home\\dev\\app';
+  const porcelain = await host.git(uncDir, ['worktree', 'list', '--porcelain']);
+
+  assert.ok(
+    porcelain.includes('worktree \\\\wsl.localhost\\Ubuntu\\home\\dev\\app'),
+  );
+
+  assert.ok(
+    porcelain.includes(
+      'worktree \\\\wsl.localhost\\Ubuntu\\home\\dev\\app\\.worktrees\\feat',
+    ),
+  );
+
+  assert.equal(calls[0]?.timeout, 60_000);
+
+  const tmp = localGit.tempPath(uncDir);
+  assert.match(tmp, /^\\\\wsl\.localhost\\Ubuntu\\tmp\\n8n-werk-/);
+
+  await host.git(uncDir, ['commit', '-m', 'msg'], {GIT_INDEX_FILE: tmp});
+  assert.match(calls[1]?.env?.GIT_INDEX_FILE ?? '', /^\/tmp\/n8n-werk-/);
+  assert.equal(calls[1]?.timeout, undefined);
 });

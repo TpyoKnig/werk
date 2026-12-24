@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {posix} from 'node:path';
 import {promisify} from 'node:util';
 
-import {type GitHost, withGitSlot} from '../git/git-host';
+import {type GitHost, gitTimeoutMs, withGitSlot} from '../git/git-host';
 import {parseWslUncPath, toWslUncPath} from './wsl';
 
 const execFileAsync = promisify(execFile);
@@ -47,8 +47,22 @@ const PATH_RETURNING_REV_PARSE = new Set([
   '--show-toplevel',
   '--git-common-dir',
   '--git-dir',
+  '--git-path',
   '--show-superproject-working-tree',
 ]);
+
+function isWorktreeListPorcelain(args: readonly string[]): boolean {
+  const wt = args.indexOf('worktree');
+
+  return wt >= 0 && args[wt + 1] === 'list' && args.includes('--porcelain');
+}
+
+function convertWorktreePorcelainToUnc(distro: string, out: string): string {
+  return out.replace(
+    /^worktree (\/.+)$/gm,
+    (_m, p: string) => `worktree ${toWslUncPath(distro, p)}`,
+  );
+}
 
 export function wslGitHost(
   distro: string,
@@ -75,13 +89,28 @@ export function wslGitHost(
     args.includes('rev-parse') &&
     args.some(a => PATH_RETURNING_REV_PARSE.has(a));
 
+  const mapEnv = (env?: Record<string, string>): Record<string, string> => {
+    const out: Record<string, string> = {};
+
+    for (const [k, v] of Object.entries(env ?? {})) {
+      const unc = parseWslUncPath(v);
+      out[k] =
+        unc && unc.distro.toLowerCase() === distro.toLowerCase()
+          ? unc.linuxPath
+          : v;
+    }
+
+    return out;
+  };
+
   const gitEnv = (
     args: readonly string[],
     env?: Record<string, string>,
   ): Record<string, string> | undefined => {
+    const mapped = mapEnv(env);
     const base = args.includes('core.untrackedCache=true')
-      ? {...env}
-      : {GIT_OPTIONAL_LOCKS: '0', ...env};
+      ? mapped
+      : {GIT_OPTIONAL_LOCKS: '0', ...mapped};
 
     return Object.keys(base).length > 0 ? base : undefined;
   };
@@ -96,11 +125,16 @@ export function wslGitHost(
           ['git', '-C', toLinux(cwd), ...mapArgs(args)],
           {
             env: gitEnv(args, env),
+            timeout: gitTimeoutMs(args),
             maxBuffer: 256 * 1024 * 1024,
           },
         );
 
         const trimmed = stdout.trim();
+
+        if (unc && isWorktreeListPorcelain(args)) {
+          return convertWorktreePorcelainToUnc(distro, trimmed);
+        }
 
         return isPathRevParse(args) ? maybeToUnc(unc, trimmed) : trimmed;
       });
@@ -116,9 +150,14 @@ export function wslGitHost(
             ['git', '-C', toLinux(cwd), ...mapArgs(args)],
             {
               env: gitEnv(args, env),
+              timeout: gitTimeoutMs(args),
               maxBuffer: 20 * 1024 * 1024,
             },
           );
+
+          if (unc && isWorktreeListPorcelain(args)) {
+            return convertWorktreePorcelainToUnc(distro, stdout);
+          }
 
           return isPathRevParse(args) && unc
             ? `${maybeToUnc(true, stdout)}\n`

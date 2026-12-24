@@ -185,18 +185,58 @@ export function parseWindowsListeners(
   return out;
 }
 
+function splitCommandLineArgs(command: string): string[] {
+  const args: string[] = [];
+  let current = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!;
+
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      continue;
+    }
+
+    if (!inQuotes && /\s/.test(ch)) {
+      if (current) {
+        args.push(current);
+        current = '';
+      }
+
+      continue;
+    }
+
+    current += ch;
+  }
+
+  if (current) args.push(current);
+
+  return args;
+}
+
 /** Matches a process command line against checkout folders (used on Windows where CWD isn't exposed by Win32_Process). */
 export function isCommandOwnedByPlace(
   command: string | null,
   folders: readonly string[],
 ): boolean {
   if (!command) return false;
-  const cmd = command.replaceAll('\\', '/').toLowerCase();
 
-  return folders.some(folder => {
-    const root = folder.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
+  const norm = (p: string) =>
+    p.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
 
-    return Boolean(root) && cmd.includes(root);
+  const roots = folders.map(norm).filter(Boolean);
+  if (roots.length === 0) return false;
+
+  const tokens = splitCommandLineArgs(command);
+
+  return tokens.some(token => {
+    if (!token || token.startsWith('-')) return false;
+    const candidate = norm(token);
+
+    return roots.some(
+      root => candidate === root || candidate.startsWith(`${root}/`),
+    );
   });
 }
 

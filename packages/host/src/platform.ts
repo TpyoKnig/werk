@@ -174,23 +174,30 @@ const win32Adapter: PlatformAdapter = {
     cleanup() {},
   },
   processCommand(pid) {
-    // Use native `tasklist` (~30ms, works on restricted-token processes like postgres.exe) instead of PowerShell.
+    // Query Win32_Process for the full CommandLine so callers can independently verify the executable and
+    // arguments (e.g. Postgres -D <dataDir>). Returns null if the process does not exist, or undefined if
+    // the command line cannot be read (e.g. elevated/restricted token mismatch).
     try {
       const out = execFileSync(
-        'tasklist',
-        ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'],
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          `$p = Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' -ErrorAction SilentlyContinue; if ($null -eq $p) { 'MISSING' } elseif ($p.CommandLine) { $p.CommandLine } else { 'UNKNOWN' }`,
+        ],
         {
           encoding: 'utf8',
-          timeout: 3_000,
+          timeout: 5_000,
           stdio: ['ignore', 'pipe', 'ignore'],
           windowsHide: true,
         },
       ).trim();
 
-      if (!out || out.startsWith('INFO:')) return null;
-      const match = /^"([^"]+)"/.exec(out);
+      if (!out || out === 'UNKNOWN') return undefined;
+      if (out === 'MISSING') return null;
 
-      return match ? match[1] : out;
+      return out;
     } catch {
       return undefined;
     }
@@ -214,7 +221,7 @@ const win32Adapter: PlatformAdapter = {
   spawnShell(command, {cwd, env}) {
     return spawn(
       env.ComSpec || env.COMSPEC || 'cmd.exe',
-      ['/d', '/s', '/c', command],
+      ['/d', '/s', '/c', `"${command}"`],
       {
         cwd,
         detached: false,
