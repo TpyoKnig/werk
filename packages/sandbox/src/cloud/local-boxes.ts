@@ -4,6 +4,7 @@ import {mkdirSync, rmSync, statSync} from 'node:fs';
 import {mkdir, readdir, readFile, stat, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 
+import {keepTail} from '../capped-buffer.ts';
 import {machineEnv} from '../env.ts';
 import {
   type BoxExecResult,
@@ -12,6 +13,7 @@ import {
   type CloudProvider,
   notFound,
   shq,
+  STREAMED_OUTPUT_KEPT,
 } from './provider.ts';
 
 /**
@@ -71,6 +73,11 @@ export function localBoxes(root: string): CloudProvider & {
         let stdout = '';
         let stderr = '';
         let timedOut = false;
+        // Whoever streams it has had every chunk, so a long output isn't held, or sent back, whole.
+        // Otherwise the result is all the caller gets: it cuts it itself, and can say that it did.
+        const keep = opts.onChunk
+          ? (opts.maxOutputBytes ?? STREAMED_OUTPUT_KEPT)
+          : 0;
 
         const killGroup = () => {
           if (child.pid) {
@@ -108,13 +115,13 @@ export function localBoxes(root: string): CloudProvider & {
 
         child.stdout.on('data', (b: Buffer) => {
           const text = b.toString('utf8');
-          stdout += text;
+          stdout = keepTail(stdout + text, keep);
           opts.onChunk?.(text);
         });
 
         child.stderr.on('data', (b: Buffer) => {
           const text = b.toString('utf8');
-          stderr += text;
+          stderr = keepTail(stderr + text, keep);
           opts.onChunk?.(text);
         });
 
