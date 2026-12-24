@@ -17,8 +17,28 @@ import {
   classifyPostgresDataDir,
   clearStalePid,
   commandMatchesDataDir,
+  isPostgresCommand,
   startEmbeddedPostgres,
 } from '../src/data/pg/local-pg.ts';
+
+test('isPostgresCommand handles NUL-delimited Linux /proc cmdline argv[0]', () => {
+  assert.equal(
+    isPostgresCommand(
+      ['/usr/lib/postgresql/17/bin/postgres', '-D', '/tmp/pg'].join('\0'),
+    ),
+    true,
+  );
+
+  assert.equal(
+    isPostgresCommand(['/usr/bin/python3', '-c', 'postgres'].join('\0')),
+    false,
+  );
+
+  assert.equal(
+    isPostgresCommand('"C:\\Program Files\\n8n Werk\\postgres.exe" -D C:\\pg'),
+    true,
+  );
+});
 
 test('commandMatchesDataDir matches exact -D/--pgdata argument and rejects prefix collisions', () => {
   assert.equal(

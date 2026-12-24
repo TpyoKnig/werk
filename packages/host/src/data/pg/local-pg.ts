@@ -105,8 +105,10 @@ function normalizePath(p: string): string {
 
 const processCommand = (pid: number) => osPlatform.processCommand(pid);
 
-function isPostgresCommand(cmd: string): boolean {
-  return /(?:^|["/\\])postgres(?:\.exe)?(?:["\s]|$)/i.test(cmd);
+export function isPostgresCommand(cmd: string): boolean {
+  const exe = cmd.includes('\0') ? (cmd.split('\0', 1)[0] ?? '') : cmd;
+
+  return /(?:^|["/\\])postgres(?:\.exe)?(?:["\s]|$)/i.test(exe);
 }
 
 function splitCommandArgs(cmd: string): string[] {
