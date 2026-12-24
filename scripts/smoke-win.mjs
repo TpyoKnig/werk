@@ -41,10 +41,12 @@ execFileSync('git', ['config', 'user.email', 'smoke@n8n.io'], {
   cwd: folder,
   stdio: 'ignore',
 });
+
 execFileSync('git', ['config', 'user.name', 'Smoke Test'], {
   cwd: folder,
   stdio: 'ignore',
 });
+
 writeFileSync(join(folder, 'README.md'), '# Windows smoke repo\n');
 execFileSync('git', ['add', 'README.md'], {cwd: folder, stdio: 'ignore'});
 execFileSync('git', ['commit', '-m', 'init'], {cwd: folder, stdio: 'ignore'});
@@ -154,9 +156,15 @@ async function launch(restart) {
       {branch: 'feat/win-smoke'},
     ]);
 
-    const createdWt = wtResult.workspace.projects
+    assert(
+      wtResult.worktreeId,
+      `Expected worktreeId from createWorktree: ${JSON.stringify(wtResult)}`,
+    );
+
+    const afterWt = await call(cdp, 'getWorkspace');
+    const createdWt = afterWt.projects
       .find(p => p.id === projectId)
-      ?.worktrees.find(w => w.branch === 'feat/win-smoke');
+      ?.worktrees.find(w => w.id === wtResult.worktreeId);
 
     assert(createdWt, 'Expected feat/win-smoke worktree to be created');
     assert(
