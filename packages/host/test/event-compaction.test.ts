@@ -4,6 +4,7 @@ import {describe, it} from 'node:test';
 import type {CoreEvent} from '@n8n-werk/protocol';
 
 import {
+  appendEvent,
   compactEvents,
   extractToolCallDetail,
   INLINE_DETAIL_BYTES,
@@ -530,5 +531,67 @@ describe('event-compaction', () => {
       ),
       true,
     );
+  });
+
+  it('appendEvent counts the output a log already holds, as after a rewind while a command still prints', () => {
+    const printed = (seq: number): CoreEvent => ({
+      type: 'tool.output',
+      callId: 'a',
+      chunk: `${seq};`.padEnd(64 * 1024, '.'),
+      sessionId: SID,
+      seq,
+    });
+
+    // 256 KiB of the command's output is there before this log sees its first chunk added.
+    const events = [0, 1, 2, 3].map(printed);
+    appendEvent(events, printed(4));
+    appendEvent(events, printed(5));
+
+    assert.deepEqual(
+      events.map(e => e.type === 'tool.output' && e.chunk.length > 0),
+      [false, false, true, true, true, true],
+    );
+  });
+
+  it('appendEvent leaves an earlier call its output when a later call has the same id', () => {
+    let seq = 0;
+    const started = (): CoreEvent => ({
+      type: 'tool.started',
+      callId: 'a',
+      tool: 'run_command',
+      sessionId: SID,
+      seq: seq++,
+    });
+
+    const printed = (): CoreEvent => ({
+      type: 'tool.output',
+      callId: 'a',
+      chunk: 'x'.repeat(64 * 1024),
+      sessionId: SID,
+      seq: seq++,
+    });
+
+    // Two calls under one id: 256 KiB from the first, and from the second one chunk more than it keeps.
+    const log = [
+      started(),
+      ...Array.from({length: 4}, printed),
+      started(),
+      ...Array.from({length: 5}, printed),
+    ];
+
+    const kept = (events: CoreEvent[]) =>
+      events.map(e => e.type !== 'tool.output' || e.chunk.length > 0);
+
+    // Only the second call's oldest chunk goes.
+    const expected = log.map((_, at) => at !== 6);
+
+    // Added one by one, and found in a log that was there before its last chunk was added.
+    const live: CoreEvent[] = [];
+    for (const e of log) appendEvent(live, e);
+    const found = log.slice(0, -1);
+    appendEvent(found, log.at(-1)!);
+
+    assert.deepEqual(kept(live), expected);
+    assert.deepEqual(kept(found), expected);
   });
 });
