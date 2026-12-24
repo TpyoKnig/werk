@@ -137,6 +137,8 @@ export async function skillsForSession(
     | readonly SkillRoot[]
     | (() => readonly SkillRoot[] | Promise<readonly SkillRoot[]>),
   excludeAppSkills?: readonly string[],
+  /** Whether remote skills load without asking, e.g. under Full access. Read on each call, as the policy may change. */
+  autoApproveRemote?: () => boolean,
 ): Promise<ToolProvider> {
   const scanLocal = async () => {
     const extra =
@@ -179,6 +181,10 @@ export async function skillsForSession(
   const approvalSetKey = (ctx: RunContext, approvalKey: string) =>
     `${ctx.approvalScope ?? ''}\0${approvalKey}`;
 
+  const isApproved = (ctx: RunContext, approvalKey: string) =>
+    approvedRemote.has(approvalSetKey(ctx, approvalKey)) ||
+    autoApproveRemote?.() === true;
+
   const required = (extraSkills ?? [])
     .filter(s => s.required)
     .map(s => `Before starting this task, call ${LOAD_SKILL} for ${s.name}.`);
@@ -219,7 +225,7 @@ export async function skillsForSession(
         subagent: ctx.subagent,
         askApproval: ctx.askApproval,
         approvalScope: ctx.approvalScope,
-        isApproved: key => approvedRemote.has(approvalSetKey(ctx, key)),
+        isApproved: key => isApproved(ctx, key),
       };
 
       const runRemote = async (targetName: string) => {
@@ -235,7 +241,7 @@ export async function skillsForSession(
             return fail(`Skill ${targetName} has no file ${file}.`);
           }
 
-          if (!approvedRemote.has(approvalSetKey(ctx, read.approvalKey))) {
+          if (!isApproved(ctx, read.approvalKey)) {
             return fail(
               `Load and approve skill "${read.name}" before reading its supporting file "${file}".`,
             );
@@ -257,9 +263,8 @@ export async function skillsForSession(
         }
 
         const {skill: loaded} = loadedRes;
-        const setKey = approvalSetKey(ctx, loaded.approvalKey);
 
-        if (!approvedRemote.has(setKey)) {
+        if (!isApproved(ctx, loaded.approvalKey)) {
           if (!ctx.askApproval) {
             return fail(
               `Loading remote skill "${loaded.name}" from ${loaded.server} requires user approval.`,
@@ -291,9 +296,10 @@ export async function skillsForSession(
                 : `User declined loading skill "${loaded.name}".`,
             );
           }
-
-          approvedRemote.add(setKey);
         }
+
+        // Also when loaded without asking: these instructions are in the context now, whatever the policy becomes.
+        approvedRemote.add(approvalSetKey(ctx, loaded.approvalKey));
 
         const output = [
           `Skill: ${loaded.name}`,

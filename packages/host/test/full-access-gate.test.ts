@@ -3,7 +3,7 @@ import {test} from 'node:test';
 
 import type {ApprovalPolicy} from '@n8n-werk/protocol';
 
-import {fullAccessGate} from '../src/full-access-gate.ts';
+import {fullAccessGate, skipsCards} from '../src/full-access-gate.ts';
 
 type Ctx = Parameters<typeof fullAccessGate>[0];
 
@@ -63,6 +63,13 @@ test('only Full access skips the card for app changes', async () => {
     for (const policy of ['read-only', 'ask', 'auto'] as const)
       assert.equal(await decide(id, policy), 'ask');
   }
+});
+
+test("only the user's own Full access threads skip the card for MCP skills", () => {
+  assert.equal(skipsCards(ctx, 'mine', 'yolo'), true);
+  assert.equal(skipsCards(ctx, 'bot-thread', 'yolo'), false);
+  for (const policy of ['read-only', 'ask', 'auto', undefined] as const)
+    assert.equal(skipsCards(ctx, 'mine', policy), false);
 });
 
 test('Full access keeps cards the user has to fill in, other kinds of cards, and refusals', async () => {

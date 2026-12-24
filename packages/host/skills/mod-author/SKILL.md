@@ -125,7 +125,7 @@ export default {
 - `ctx.ui`:
   - `registerPanel({id, title, icon?, badge?, order?, when?, render? | htmlFile? | renderHtml?})`: also listed on the New artefact page, under From mods
   - `registerRailPage({id, title, icon?, badge?, order?, render? | htmlFile? | renderHtml?})`
-  - `registerCommand({id, title, subtitle?, icon?, group?, run})`
+  - `registerCommand({id, title, subtitle?, icon?, group?, run})`: also what a key can run. A mod can't take keys itself; with Vim-style navigation on, the user gives the command one in `keymap.json` (Settings → Editor → Keyboard): `"map": {"Space m r": "mod:<mod id>/<command id>"}`
   - `registerThreadMenu({id, label, icon?, run})`: a thread's right-click menu
   - `registerWorkspaceMenu({id, label, icon?, run})`: the workspace's ••• menu; `run` gets `{projectId, workspacePath}`
   - `registerSourceControlMenu({id, label, run})`: the menu beside Commit in Source Control, without an icon; `run` gets `{projectId, threadId?, branch?}`. For the folder, use `ctx.threads.workspaceDirs(threadId)`, since a thread can work in a worktree. It can't stop or change a commit

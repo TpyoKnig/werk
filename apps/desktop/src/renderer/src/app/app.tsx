@@ -2,6 +2,7 @@ import type {MessageIntent} from '@n8n-werk/protocol';
 import {projectBoardStages} from '@n8n-werk/protocol/host-api/board';
 import type {Bot, BotInput} from '@n8n-werk/protocol/host-api/bots';
 import type {Checkout} from '@n8n-werk/protocol/host-api/inputs';
+import type {ModRenderContext} from '@n8n-werk/protocol/host-api/mods';
 import type {
   BranchPr,
   ChangeStage,
@@ -153,6 +154,7 @@ import {
   ModRightSidebar,
   ModUiContext,
   openModTab,
+  runModCommand,
   useModNotices,
   useMods,
   useModUi,
@@ -329,6 +331,7 @@ import {
   type NavLocation,
   type useNavHistory,
 } from './use-nav-history';
+import {useNextNeedy} from './use-next-needy';
 import {usePlace} from './use-place';
 import {useRightPanel} from './use-right-panel';
 import {useScrollFade} from './use-scroll-fade';
@@ -619,6 +622,7 @@ export function App() {
     queued,
     botQueueState,
     sending,
+    chimed,
     restored,
     clearRestored,
     draft,
@@ -1013,7 +1017,7 @@ export function App() {
       !!currentProject &&
       (placeWorktreeId === null ||
         (placement === 'local' && hasLocalWorktrees)),
-    `${currentProject?.worktrees.map(w => w.id).join()}|${transcript.running}`,
+    `${currentProject?.worktrees.map(w => w.id).join()}|${transcript.running}|${where.gitThreads.filter(t => t.status !== 'idle').length}`,
   );
 
   // Source Control and Ports only appear in workspaces that have git.
@@ -1826,7 +1830,10 @@ export function App() {
     settings(): void;
     cycleTab(step: 1 | -1): void;
     pickWorkspace(n: number): void;
+    nextNeedy(): void;
     panel(action: PanelShortcut): boolean;
+    newWorktree(): void;
+    modContext(): ModRenderContext;
   }>({
     toggleTerminal: () => {},
     close: () => {},
@@ -1836,7 +1843,10 @@ export function App() {
     settings: () => {},
     cycleTab: () => {},
     pickWorkspace: () => {},
+    nextNeedy: () => {},
     panel: () => false,
+    newWorktree: () => {},
+    modContext: () => ({}),
   });
 
   const {palette, quickOpen, setQuickOpen} = useAppShortcuts({
@@ -1863,32 +1873,53 @@ export function App() {
       flushSync(followFrame);
       keys.current.cycleTab(step);
     },
+    onNextNeedy: () => keys.current.nextNeedy(),
     onPickWorkspace: n => keys.current.pickWorkspace(n),
   });
 
   // Vim-style navigation, off unless chosen in Settings. Set up after the shortcuts above, so theirs run first.
   const vimMode = useVimMode();
 
-  useVimNavigation(vimMode, {
-    openPalette: () => {
-      setQuickOpen(false);
-      palette.current?.open();
+  useVimNavigation(
+    vimMode,
+    {
+      openPalette: () => {
+        setQuickOpen(false);
+        palette.current?.open();
+      },
+      switchThread: () => {
+        setQuickOpen(false);
+        palette.current?.close();
+        palette.current?.toggle(THREADS_PAGE);
+      },
+      newThread: () => keys.current.newThread(),
+      findFile: () => {
+        // As Cmd+P: with no project open there are no files to find, and a finder asked for now would open later.
+        if (!canQuickOpen) return;
+        palette.current?.close();
+        setQuickOpen(true);
+      },
+      toggleTerminal: () => keys.current.toggleTerminal(),
+      toggleSidebar: () => toggleSidebarIn('main'),
+      nextTab: () => keys.current.cycleTab(1),
+      previousTab: () => keys.current.cycleTab(-1),
+      newWorktree: () => keys.current.newWorktree(),
     },
-    switchThread: () => {
-      setQuickOpen(false);
-      palette.current?.close();
-      palette.current?.toggle(THREADS_PAGE);
+    {
+      title: (modId, commandId) =>
+        modUi.snapshot.commands.find(
+          c => c.modId === modId && c.id === commandId,
+        )?.title,
+      run: (modId, commandId) =>
+        runModCommand(
+          modUi.snapshot,
+          modId,
+          commandId,
+          keys.current.modContext(),
+          modsOn,
+        ),
     },
-    newThread: () => keys.current.newThread(),
-    findFile: () => {
-      // As Cmd+P: with no project open there are no files to find, and a finder asked for now would open later.
-      if (!canQuickOpen) return;
-      palette.current?.close();
-      setQuickOpen(true);
-    },
-    toggleTerminal: () => keys.current.toggleTerminal(),
-    toggleSidebar: () => toggleSidebarIn('main'),
-  });
+  );
 
   // Cmd+F finds in the window, as in Chrome; an open search follows the window to whatever it shows next.
   const findView = JSON.stringify([
@@ -1977,6 +2008,26 @@ export function App() {
   useEffect(() => {
     void host.coverThread(threadCovered);
   }, [threadCovered]);
+
+  const botConversations = useMemo(
+    () => new Map(botsView?.bots.map(b => [b.id, b.threadId])),
+    [botsView?.bots],
+  );
+
+  const needy = useNextNeedy({
+    threads: workspace?.threads,
+    chimed,
+    botThreads: botConversations,
+    watchingId: threadCovered ? null : (workspace?.activeThreadId ?? null),
+  });
+
+  const openNextNeedy = () => {
+    const id = needy.take()?.target.id;
+    if (!id) return;
+    // Already open under a page: nothing new is shown, so the page has to be left here.
+    if (id === session?.threadId) dispatch({type: 'leave'});
+    void host.openThread(id);
+  };
 
   const showingNewThread =
     Boolean(session && !session.threadId && !session.error) &&
@@ -3050,7 +3101,24 @@ export function App() {
 
   const editProject = () => project && openProject(project);
 
+  /** Where the user is, as a mod's command, panel or page is told. */
+  const modContext: ModRenderContext = {
+    threadId: session.threadId ?? undefined,
+    projectId: project?.id,
+    workspacePath:
+      project?.sources[0]?.kind === 'folder'
+        ? project.sources[0].path
+        : undefined,
+    branch: checkoutGit?.git ? (checkoutGit.branch ?? undefined) : undefined,
+  };
+
   keys.current = {
+    modContext: () => modContext,
+    newWorktree: () => {
+      if (!project || !canNewWorktree(project.id)) return;
+      dispatch({type: 'to-thread'});
+      requestNewWorktree(project.id);
+    },
     // Ctrl+` flips between the conversation and a terminal.
     toggleTerminal: () => {
       if (!showingThreadArea || !shells) return;
@@ -3096,6 +3164,7 @@ export function App() {
       const at = Math.max(0, everyStop.indexOf(frontStop));
       goToStop(everyStop[(at + step + everyStop.length) % everyStop.length]!);
     },
+    nextNeedy: openNextNeedy,
     pickWorkspace: n => {
       const target = listedWorkspace.projects[n - 1];
       if (!target) return;
@@ -3573,17 +3642,7 @@ export function App() {
       modCommands: modUi.snapshot.commands,
       modPanels: openableModPanels,
       modRailPages: modUi.snapshot.railPages,
-      modContext: {
-        threadId: session.threadId ?? undefined,
-        projectId: project?.id,
-        workspacePath:
-          project?.sources[0]?.kind === 'folder'
-            ? project.sources[0].path
-            : undefined,
-        branch: checkoutGit?.git
-          ? (checkoutGit.branch ?? undefined)
-          : undefined,
-      },
+      modContext,
       openModPanel,
       openModRail,
       cycleTab:
@@ -3597,6 +3656,7 @@ export function App() {
               newThread();
             }
           : undefined,
+      nextNeedy: needy.next ? openNextNeedy : undefined,
       newWorktree:
         project && canNewWorktree(project.id)
           ? () => {
@@ -5893,17 +5953,7 @@ export function App() {
                         }
                       : null
                   }
-                  modContext={{
-                    threadId: session.threadId ?? undefined,
-                    projectId: project?.id,
-                    workspacePath:
-                      project?.sources[0]?.kind === 'folder'
-                        ? project.sources[0].path
-                        : undefined,
-                    branch: checkoutGit?.git
-                      ? (checkoutGit.branch ?? undefined)
-                      : undefined,
-                  }}
+                  modContext={modContext}
                   scratchpad={scratchpad}
                   memory={memory}
                   memoryView={memoryView}
@@ -6300,6 +6350,8 @@ export function App() {
                   onToggleSidebar={toggleSidebar}
                   panelOpen={rightOpen}
                   panelDock={panelDock}
+                  nextNeedy={needy.next}
+                  onNextNeedy={openNextNeedy}
                   voiceActive={voiceControlOn ? voice.active : undefined}
                   onToggleVoice={voiceControlOn ? voice.toggle : undefined}
                   onTogglePanel={

@@ -1,3 +1,4 @@
+import {FileThemeIcon} from '@/components/file-theme-icon';
 import {ChevronRightIcon, FileIcon, FolderIcon} from '@/components/icons';
 import {cn} from '@/lib/utils';
 
@@ -98,7 +99,14 @@ function Entries({
                 size={11}
                 className="shrink-0 text-muted-soft transition-transform duration-(--duration-fast) ease-(--ease-out) [[open]>summary>&]:rotate-90"
               />
-              <FolderIcon size={13} className="shrink-0 text-muted-ink" />
+              <FileThemeIcon
+                name={d.name}
+                dir
+                size={13}
+                fallback={
+                  <FolderIcon size={13} className="shrink-0 text-muted-ink" />
+                }
+              />
               <span className="overflow-hidden text-ellipsis">{d.name}</span>
               <span className="ml-auto pl-3 type-caption text-muted-soft tabular-nums">
                 {d.count}
@@ -110,7 +118,13 @@ function Entries({
       ))}
       {files.map(f => (
         <li key={f} className={cn(ROW, 'pl-[23px]')}>
-          <FileIcon size={13} className="shrink-0 text-muted-soft" />
+          <FileThemeIcon
+            name={f}
+            size={13}
+            fallback={
+              <FileIcon size={13} className="shrink-0 text-muted-soft" />
+            }
+          />
           <span className="overflow-hidden text-ellipsis">{f}</span>
         </li>
       ))}

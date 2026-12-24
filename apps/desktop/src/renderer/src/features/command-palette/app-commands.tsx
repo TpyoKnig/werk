@@ -133,6 +133,8 @@ export interface AppCommandsInput {
   /** Set when the open thread has more than one tab to step between. */
   cycleTab?: (step: 1 | -1) => void;
   newThread?: () => void;
+  /** Set when a thread other than the one in sight needs the user. */
+  nextNeedy?: () => void;
   /** Set when the open project is a git repository: picks or names a branch for a new worktree. */
   newWorktree?: () => void;
   /** Set when the open project has git or worktrees: opens the worktree manager. */
@@ -258,6 +260,17 @@ export function appCommands(a: AppCommandsInput): PaletteCommand[] {
       icon: <PlusIcon />,
       meta: NEW_THREAD_KEY,
       run: a.newThread,
+    });
+
+  if (a.nextNeedy)
+    actions.push({
+      id: 'next-needy',
+      group: 'Actions',
+      label: 'Next unread thread',
+      icon: <ArrowRightIcon />,
+      keywords: 'jump waiting failed attention chime sound',
+      meta: shortcutHint('next-needy'),
+      run: a.nextNeedy,
     });
 
   if (a.newWorktree)

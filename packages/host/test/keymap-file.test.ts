@@ -52,6 +52,24 @@ test('a keymap file gives its keys as changes, what it takes away first', () => 
   assert.deepEqual(parse({}), {ops: []});
 });
 
+test('a keymap file can have comments and trailing commas', () => {
+  assert.deepEqual(
+    parseKeymap(`{
+      // As in Neovim.
+      "map": {
+        ";": "palette.open", // the : key
+        "Space r": "mod:rig-panel/refresh", /* a mod's */
+      },
+    }`),
+    {
+      ops: [
+        {op: 'map', keys: ';', command: 'palette.open'},
+        {op: 'map', keys: 'Space r', command: 'mod:rig-panel/refresh'},
+      ],
+    },
+  );
+});
+
 test("a platform's part applies after the rest, and only on that platform", () => {
   const file = {
     map: {']': 'thread.next'},
@@ -112,7 +130,11 @@ test('a file of the wrong shape changes no keys and says where it is wrong', () 
     assert.match(read.error ?? '', error, JSON.stringify(file));
   }
 
-  const syntax = parseKeymap('{"map": {"a": "palette.open",}}');
+  // An error's line and column are the file's own, comments and all.
+  const syntax = parseKeymap(
+    '{\n  /* mine\n     own */ // keys\n  "map": {"a": x}\n}',
+  );
+
   assert.deepEqual(syntax.ops, []);
   assert.match(syntax.error ?? '', /JSON/);
 });

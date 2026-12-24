@@ -49,6 +49,9 @@ export const NAV = {
   active: '[data-active]',
   paneContent: PANE_CONTENT,
   pane: (id: string) => `[data-pane-content="${CSS.escape(id)}"]`,
+  /** The tab in front in the strip of the pane that shows `id`. */
+  frontTab: (id: string) =>
+    `[data-pane][data-front="${CSS.escape(id)}"] [role="tab"][aria-selected="true"]`,
   /** A menu open over the window (`components/app-context-menu.tsx` leaves the keyboard where it was). */
   openMenu: '[role="menu"]',
   /** On the root while voice is on in push-to-talk mode (`features/voice/use-voice-control.ts`), whose Space wins. */

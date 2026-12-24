@@ -381,8 +381,13 @@ test('bot server filter (only) scopes visible MCP skills', async () => {
   assert.doesNotMatch(ctxText, /other:code-review/);
 });
 
-for (const scriptMode of [false, true]) {
-  test(`full Session under yolo policy still shows approval card with noRemember (scriptMode=${scriptMode})`, async () => {
+for (const [scriptMode, autoApprove] of [
+  [false, false],
+  [false, true],
+  [true, false],
+  [true, true],
+] as const) {
+  test(`full Session ${autoApprove ? 'skips' : 'shows'} the approval card for MCP skills with autoApproveRemote=${autoApprove} (scriptMode=${scriptMode})`, async () => {
     const {service, projectDir, homeDir} = setupService({
       n8n: {command: process.execPath, args: [skillsFixture]},
     });
@@ -393,6 +398,7 @@ for (const scriptMode of [false, true]) {
         projectDirs: [projectDir],
         home: homeDir,
         remote: service.skillsForSession(),
+        autoApproveRemote: () => autoApprove,
       },
       services: {
         provider: mcp,
@@ -485,17 +491,20 @@ for (const scriptMode of [false, true]) {
 
     assert.equal(
       approvalRequests.length,
-      1,
-      'yolo policy must still emit an approval.request for MCP skill load',
+      autoApprove ? 0 : 1,
+      'only autoApproveRemote skips the approval.request for an MCP skill load',
     );
 
-    assert.deepEqual(
-      approvalRequests[0]!.suggest ?? [],
-      [],
-      'noRemember must suppress Always Allow suggestions',
-    );
+    if (!autoApprove) {
+      assert.deepEqual(
+        approvalRequests[0]!.suggest ?? [],
+        [],
+        'noRemember must suppress Always Allow suggestions',
+      );
 
-    assert.equal(approvalRequests[0]!.action.kind, 'mcp');
+      assert.equal(approvalRequests[0]!.action.kind, 'mcp');
+    }
+
     assert.equal(toolFinished.length, 1);
     assert.equal(toolFinished[0]!.ok, true);
     assert.match(toolFinished[0]!.output ?? '', /Run deploy script\./);

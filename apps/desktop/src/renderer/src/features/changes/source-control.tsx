@@ -41,6 +41,7 @@ import {
   isNullableString,
   useStoredState,
 } from '@/app/use-stored-state';
+import {FileThemeIcon} from '@/components/file-theme-icon';
 import {PanelAction, PanelEmpty, PanelHeader} from '@/components/panel-header';
 import {Button} from '@/components/ui/button';
 import {
@@ -989,7 +990,7 @@ export const SourceControl = memo(function SourceControl({
           onOpen={() => openBranch(path)}
           onSplit={canSplit ? edge => openBranch(path, true, edge) : undefined}
         >
-          <div>
+          <div className="h-full">
             <FileRow
               path={path}
               status={status}
@@ -1548,6 +1549,7 @@ export const SourceControl = memo(function SourceControl({
                         <TooltipTrigger
                           render={
                             <SidebarAction
+                              className="-mr-1"
                               aria-label="Unstage all"
                               disabled={git.busy !== null}
                               onClick={() =>
@@ -1642,7 +1644,7 @@ export const SourceControl = memo(function SourceControl({
                     open={showWorking || !!query}
                     onToggle={() => setShowWorking(o => !o)}
                     right={
-                      <div className="flex items-center gap-0.5">
+                      <div className="-mr-1 flex items-center gap-0.5">
                         {!cloud && unstaged.length > 0 && (
                           <Tooltip>
                             <TooltipTrigger
@@ -1682,7 +1684,7 @@ export const SourceControl = memo(function SourceControl({
                           <button
                             type="button"
                             onClick={onViewAll}
-                            className="cursor-pointer rounded-(--radius-xs) px-1.5 py-0.5 type-caption whitespace-nowrap text-muted-ink hover:bg-floor-hover hover:text-ink"
+                            className="inline-flex h-6 cursor-pointer items-center rounded-(--radius-xs) px-1.5 text-[11px] font-medium whitespace-nowrap text-muted-ink transition-colors hover:bg-hairline-soft hover:text-ink"
                           >
                             View all
                           </button>
@@ -1784,15 +1786,19 @@ export const SourceControl = memo(function SourceControl({
                         <button
                           type="button"
                           onClick={() => onReviewBranch(base)}
-                          className="cursor-pointer rounded-(--radius-xs) px-1.5 py-0.5 type-caption text-muted-ink hover:bg-floor-hover hover:text-ink"
+                          className="-mr-1 inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-(--radius-xs) px-1 text-[11px] font-medium text-muted-ink transition-colors hover:bg-hairline-soft hover:text-ink"
                         >
+                          <SparklesIcon
+                            size={11}
+                            className="shrink-0 opacity-80"
+                          />
                           Review
                         </button>
                       ) : !files.length && threadId && staged.length > 0 ? (
                         <button
                           type="button"
                           onClick={onViewAll}
-                          className="cursor-pointer rounded-(--radius-xs) px-1.5 py-0.5 type-caption text-muted-ink hover:bg-floor-hover hover:text-ink"
+                          className="-mr-1.5 inline-flex h-6 cursor-pointer items-center rounded-(--radius-xs) px-1.5 text-[11px] font-medium text-muted-ink transition-colors hover:bg-hairline-soft hover:text-ink"
                         >
                           View all
                         </button>
@@ -2017,13 +2023,38 @@ function InlineFilterBar({
 }
 
 const FolderRow = memo(function FolderRow({dir}: {dir: string}) {
+  const slash = dir.lastIndexOf('/');
+  const parent = slash >= 0 ? dir.slice(0, slash) : '';
+  const leaf = slash >= 0 ? dir.slice(slash + 1) : dir;
+
   return (
     <div
       onContextMenu={e => e.stopPropagation()}
-      className="flex h-full items-center gap-1.5 px-2 pt-1 text-[11px] text-muted-soft"
+      title={dir}
+      className="flex h-full items-center gap-1.5 px-2 pt-0.5 text-[11px]"
     >
-      <FolderIcon size={11} className="shrink-0 opacity-70" />
-      <span className="truncate font-mono">{dir}</span>
+      <FileThemeIcon
+        name={dir}
+        dir
+        size={12}
+        fallback={
+          <FolderIcon
+            size={12}
+            className="shrink-0 text-muted-soft opacity-75"
+          />
+        }
+      />
+      <span className="flex min-w-0 items-baseline">
+        {parent && (
+          <>
+            <span className="min-w-0 truncate text-muted-soft opacity-60">
+              {parent}
+            </span>
+            <span className="shrink-0 text-muted-soft opacity-60">/</span>
+          </>
+        )}
+        <span className="shrink-0 font-medium text-muted-ink">{leaf}</span>
+      </span>
     </div>
   );
 });
@@ -2073,8 +2104,10 @@ const FileRow = memo(function FileRow({
       title={path}
       data-file-path={path}
       className={cn(
-        'group/file @container/file flex h-full items-center gap-2 rounded-(--radius-sm) transition-colors hover:bg-floor-hover',
-        indented ? 'pr-2 pl-4' : 'px-2',
+        'group/file @container/file relative flex h-full items-center gap-2 rounded-(--radius-sm) transition-colors hover:bg-floor-hover',
+        indented
+          ? 'pr-2 pl-[26px] before:pointer-events-none before:absolute before:top-0 before:bottom-0 before:left-[13.5px] before:w-px before:bg-hairline before:content-[""]'
+          : 'px-2',
       )}
     >
       <button
@@ -2091,6 +2124,7 @@ const FileRow = memo(function FileRow({
         <StatusIcon status={status} />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
+            <FileThemeIcon name={name} size={14} fallback={null} />
             <span
               className={cn(
                 'truncate text-[13px] leading-tight font-medium',
@@ -2132,7 +2166,7 @@ const FileRow = memo(function FileRow({
         </span>
       )}
       {hasActions && (
-        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/file:opacity-100 focus-within:opacity-100">
+        <div className="pointer-events-none absolute top-1/2 right-1 flex -translate-y-1/2 items-center gap-0.5 rounded-(--radius-xs) bg-floor-hover pl-1 opacity-0 transition-opacity group-focus-within/file:pointer-events-auto group-focus-within/file:opacity-100 group-hover/file:pointer-events-auto group-hover/file:opacity-100">
           {onStage && (
             <SidebarAction
               title="Stage"
@@ -2175,13 +2209,21 @@ const FileRow = memo(function FileRow({
         </div>
       )}
       {additions !== undefined && deletions !== undefined && (
-        <DiffMeter
-          additions={additions}
-          deletions={deletions}
-          nativeTooltip
-          showCounts={showLineCounts}
-          countsClassName="hidden @[300px]/file:inline"
-        />
+        <span
+          className={cn(
+            'shrink-0 transition-opacity',
+            hasActions &&
+              'group-focus-within/file:opacity-0 group-hover/file:opacity-0',
+          )}
+        >
+          <DiffMeter
+            additions={additions}
+            deletions={deletions}
+            nativeTooltip
+            showCounts={showLineCounts}
+            countsClassName="hidden @[300px]/file:inline"
+          />
+        </span>
       )}
     </div>
   );

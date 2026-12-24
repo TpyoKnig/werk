@@ -854,7 +854,7 @@ export function ModSlotMap({
       >
         <TabsList
           aria-label="App surface"
-          className="mb-3 flex h-auto w-full flex-wrap items-center gap-1 rounded-[7px] border border-hairline-soft bg-surface/40 p-1"
+          className="mb-3 flex w-full flex-wrap items-center gap-1 rounded-[7px] border border-hairline-soft bg-surface/40 p-1 group-data-horizontal/tabs:h-auto"
         >
           {MOD_MAP_SURFACES.map(tab => {
             const selected = surface === tab.id;

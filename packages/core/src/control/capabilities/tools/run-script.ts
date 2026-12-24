@@ -138,6 +138,36 @@ function unwrapToolReturn(raw: unknown): unknown {
   return tryParseJson(raw);
 }
 
+const SAFE_SHELL_TOKEN = /^[\w@%+=:,./-]+$/;
+
+/** Quotes a single argv element for POSIX shells, leaving safe barewords unquoted. */
+function shellQuoteArg(arg: string): string {
+  if (arg.length > 0 && SAFE_SHELL_TOKEN.test(arg)) return arg;
+
+  return `'${arg.replace(/'/g, "'\\''")}'`;
+}
+
+/** Converts a `sh()` command string or argv array into a shell command string. */
+function normalizeShellCommand(command: string | readonly string[]): string {
+  if (typeof command === 'string') return command;
+
+  if (!Array.isArray(command) || command.length === 0) {
+    throw new Error(
+      'sh() expects a command string or a non-empty string[] argv.',
+    );
+  }
+
+  return command
+    .map((arg, index) => {
+      if (typeof arg !== 'string') {
+        throw new TypeError(`sh() argv[${index}] must be a string.`);
+      }
+
+      return shellQuoteArg(arg);
+    })
+    .join(' ');
+}
+
 /** Strips the trailing `[exit code N]` / `[timed out]` / `[stopped]` footer added by `run_command` so `sh().output` is clean stdout/stderr. */
 function stripCommandFooter(raw: string): string {
   const stripped = raw.replace(
@@ -228,7 +258,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
       '`fs.multiEdit(path, [{old_string, new_string, replace_all?}])` -> Promise<{ok, path, output?, error?}> (never throws on mismatch), ' +
       '`fs.batchEdit([{path, edits: [{old_string, new_string, replace_all?}]}])` -> Promise<{ok, applied, failed}> (preferred for multi-file edits), ' +
       '`fs.write(path, content)` -> Promise<string>, ' +
-      '`sh(command, {cwd?, timeoutMs?}?)` -> Promise<{ok, exitCode, output, running?, job?}> (clean stdout/stderr; `ok` is `exitCode === 0`; ' +
+      "`sh(command | argv[], {cwd?, timeoutMs?}?)` -> Promise<{ok, exitCode, output, running?, job?}> (pass a string for shell syntax like pipes/redirects/`&&`, or a `string[]` argv like `sh(['gh', 'pr', 'create', '--body', body])` to pass variables/multi-line text safely without shell escaping — never `JSON.stringify` into a shell string; clean stdout/stderr; `ok` is `exitCode === 0`; " +
       "a command still running at timeoutMs (default 120000) or near the script's own timeout keeps running as a background job and returns `{running: true, job}` instead of being killed: " +
       'for long test runs, builds and installs, wait on it with `bg.wait(job, ms)` in this or a later run_script rather than detaching with nohup or &), ' +
       '`call(namespace, tool, args)` (and shorthand `ns.tool(args)` for any catalog/MCP namespace), ' +
@@ -1071,7 +1101,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
         );
 
         const runShell = async (
-          command: string,
+          command: string | readonly string[],
           opts?: {cwd?: string; timeoutMs?: number},
         ): Promise<{
           ok: boolean;
@@ -1081,7 +1111,8 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           job?: string;
         }> => {
           bumpCalls();
-          const label = `sh(${command.length > 48 ? `${command.slice(0, 48)}…` : command})`;
+          const cmd = normalizeShellCommand(command);
+          const label = `sh(${cmd.length > 48 ? `${cmd.slice(0, 48)}…` : cmd})`;
           // With jobs, a command moves to the background before the script's own timeout would kill it.
           const timeoutMs = ctx.jobs
             ? Math.min(opts?.timeoutMs ?? DEFAULT_TIMEOUT_MS, timeLeft())
@@ -1092,7 +1123,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
               runCommandInScript,
               'run_command',
               {
-                command,
+                command: cmd,
                 ...(opts?.cwd !== undefined ? {cwd: opts.cwd} : {}),
                 ...(timeoutMs !== undefined ? {timeout_ms: timeoutMs} : {}),
               },
@@ -1122,7 +1153,14 @@ export function runScriptTool(options: RunScriptOptions = {}) {
         const shFn = traced(
           'run_command',
           runShell,
-          ([command]) => command,
+          ([command]) =>
+            Array.isArray(command)
+              ? command
+                  .map(arg =>
+                    typeof arg === 'string' ? shellQuoteArg(arg) : String(arg),
+                  )
+                  .join(' ')
+              : command,
           (step, result) => {
             if (!result.ok && !result.running) step.status = 'error';
             if (result.exitCode !== null) step.exitCode = result.exitCode;

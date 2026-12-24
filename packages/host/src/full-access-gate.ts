@@ -1,4 +1,5 @@
 import type {Middleware} from '@n8n-werk/core';
+import type {ApprovalPolicy} from '@n8n-werk/protocol';
 
 import type {AppContext} from './app-context';
 import {botForThread} from './composition/bots';
@@ -36,6 +37,15 @@ export function isBotWork(ctx: BotWorkContext, threadId: string): boolean {
   );
 }
 
+/** Whether Full access ("yolo") lets a thread skip cards: only the user's own work, as a bot's may run unwatched. */
+export function skipsCards(
+  ctx: BotWorkContext,
+  threadId: string,
+  policy: ApprovalPolicy | undefined,
+): boolean {
+  return policy === 'yolo' && !isBotWork(ctx, threadId);
+}
+
 /**
  * Lets threads with Full access ("yolo") change n8n Werk itself without a card, unless the card needs something only
  * the user can give. A bot's work may run while nobody watches, so it keeps asking.
@@ -49,9 +59,8 @@ export function fullAccessGate(
     gate: (call, gate) =>
       gate?.action.kind === 'app' &&
       gate.decision === 'ask' &&
-      call.policy === 'yolo' &&
       !gate.needsUser &&
-      !isBotWork(ctx, threadId)
+      skipsCards(ctx, threadId, call.policy)
         ? {...gate, decision: 'allow'}
         : gate,
   };

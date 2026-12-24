@@ -197,6 +197,7 @@ function memoryHost() {
     maxImages: 50,
     botTeamMaxDepth: 4,
     theme: 'n8n',
+    iconTheme: 'default',
     telemetryEnabled: true,
     daytona: {
       hasApiKey: false,
