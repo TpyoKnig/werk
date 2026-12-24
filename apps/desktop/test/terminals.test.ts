@@ -180,7 +180,7 @@ test('configured shell, env vars, and startup command are applied on spawn', asy
             shell: 'powershell.exe',
             args: '-NoProfile',
             startupCommand:
-              'Write-Output "boot:$env:LOOP_CUSTOM:$env:TERM_PROGRAM"',
+              'Write-Output "boot:${env:LOOP_CUSTOM}:${env:TERM_PROGRAM}"',
             env: [{key: 'LOOP_CUSTOM', value: 'hello-hook'}],
           }
         : {
