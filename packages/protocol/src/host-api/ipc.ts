@@ -1324,6 +1324,8 @@ export const invokes = {
   searchFiles: returns<string[]>()(
     z.tuple([z.string().max(4096), z.string().min(1).max(500)]),
   ),
+  /** Warms the in-memory filename index for the open project in the background (fire-and-forget). */
+  warmFileSearch: returns<void>()(z.tuple([z.string().max(4096).optional()])),
   /** Creates an empty file or folder at a path of the open project, given as for listDir; its parent must exist. */
   createEntry: returns()(
     z.tuple([z.string().min(1).max(4096), z.enum(['file', 'folder'])]),

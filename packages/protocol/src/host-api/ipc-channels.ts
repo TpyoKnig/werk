@@ -235,6 +235,7 @@ export const invokeChannels = {
   listDir: 'file:list-dir',
   searchCode: 'file:search-code',
   searchFiles: 'file:search-files',
+  warmFileSearch: 'file:warm-search',
   createEntry: 'file:create',
   renamePath: 'file:rename',
   duplicatePath: 'file:duplicate',

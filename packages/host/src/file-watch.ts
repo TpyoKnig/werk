@@ -10,7 +10,7 @@ const WATCH_DEBOUNCE_MS = 100;
  * Churn nobody browses and build/test caches that flood FSEvents during builds and test runs without changing
  * tracked source files.
  */
-const IGNORED_SEGMENTS = new Set([
+export const IGNORED_SEGMENTS = new Set([
   '.git',
   'node_modules',
   '.DS_Store',

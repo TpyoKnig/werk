@@ -59,7 +59,7 @@ export function fileHandlers(
     AppContext,
     'store' | 'cloud' | 'env' | 'fileWatch' | 'previewStage'
   > &
-    Partial<Pick<AppContext, 'userEdits' | 'bots' | 'telemetry'>>,
+    Partial<Pick<AppContext, 'userEdits' | 'bots' | 'telemetry' | 'fileIndex'>>,
 ): Pick<
   Handlers,
   | 'findFile'
@@ -78,6 +78,7 @@ export function fileHandlers(
   | 'watchFiles'
   | 'unwatchFiles'
   | 'searchFiles'
+  | 'warmFileSearch'
   | 'createEntry'
   | 'renamePath'
   | 'duplicatePath'
@@ -98,12 +99,15 @@ export function fileHandlers(
       return new CloudWorkspaceFS(
         ctx.cloud.sandbox(projectId, threadId),
         ctx.previewStage,
+        ctx.fileIndex,
+        `cloud:${projectId}:${threadId ?? 'main'}`,
       );
     }
 
     return new LocalWorkspaceFS(
       store.mounts(projectId, threadId),
       ctx.previewStage,
+      ctx.fileIndex,
     );
   }
 
@@ -297,6 +301,10 @@ export function fileHandlers(
       return fs ? fs.searchFiles(path, query) : [];
     },
 
+    warmFileSearch(path = ''): void {
+      activeWorkspaceFS()?.warmFiles?.(path);
+    },
+
     filePath(path) {
       return projectFolder(path) ?? findLocal(path, true)?.absolute ?? null;
     },
@@ -336,6 +344,8 @@ export function fileHandlers(
         await mkdir(dirname(abs), {recursive: true});
         await writeFile(abs, '', {flag: 'wx'});
       }
+
+      ctx.fileIndex?.notifyLocalChange(abs);
     },
 
     async renamePath(path, name) {
@@ -356,6 +366,8 @@ export function fileHandlers(
       if (existsSync(dest) && !sameFile(dest, file.absolute))
         throw new Error(`${name} already exists.`);
       await rename(file.absolute, dest);
+      ctx.fileIndex?.notifyLocalChange(file.absolute);
+      ctx.fileIndex?.notifyLocalChange(dest);
     },
 
     async duplicatePath(path) {
@@ -371,7 +383,9 @@ export function fileHandlers(
       for (let n = 2; existsSync(join(dir, destName)); n++)
         destName = `${base} copy ${n}${ext}`;
 
-      await cp(file.absolute, join(dir, destName), {recursive: true});
+      const destAbs = join(dir, destName);
+      await cp(file.absolute, destAbs, {recursive: true});
+      ctx.fileIndex?.notifyLocalChange(destAbs);
 
       const slash = path.lastIndexOf('/');
 
@@ -386,6 +400,7 @@ export function fileHandlers(
 
       if (trash) await trash(file.absolute);
       else await rm(file.absolute, {recursive: true});
+      ctx.fileIndex?.notifyLocalChange(file.absolute);
     },
 
     pagePath(threadId, callId, page) {

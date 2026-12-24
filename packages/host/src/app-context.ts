@@ -136,6 +136,7 @@ import {
   workspaceView,
 } from './views/workspace';
 import {WorkspaceFeed} from './workspace-feed';
+import {WorkspaceFileIndex} from './workspace/file-index';
 
 /** A checkout: a project's main one (`worktreeId` null) or one of its worktrees. */
 export interface Place {
@@ -196,6 +197,8 @@ export class AppContext {
   botEvents?: BotEvents;
   /** The folders the open file tree shows, watched for changes. */
   readonly fileWatch: FileWatch;
+  /** Bounded in-memory filename index shared across workspace file searches. */
+  readonly fileIndex = new WorkspaceFileIndex();
   /** The checkout Source Control shows, watched so it refreshes when anything git status shows changes. */
   readonly checkoutWatch: CheckoutWatch;
   /** Local-only things kept per checkout, e.g. desktop's terminal tabs; set by the app that runs the host. */

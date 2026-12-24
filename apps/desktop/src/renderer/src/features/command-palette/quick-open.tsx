@@ -91,6 +91,12 @@ export function QuickOpen({
     if (open) telemetry.track('command_palette_used', {mode: 'files'});
   }, [open]);
 
+  // Warm the active checkout's filename index as soon as Quick Open opens (or switches workspace/place).
+  useEffect(() => {
+    if (!open) return;
+    void host.warmFileSearch('').catch(() => {});
+  }, [open, currentProjectId, currentWorktreeId]);
+
   const term = query.trim();
   useEffect(() => {
     if (!open || !term || picking) return;
@@ -100,7 +106,7 @@ export function QuickOpen({
         paths => live && setFound({term, paths}),
         () => live && setFound({term, paths: [], error: true}),
       );
-    }, 120);
+    }, 35);
 
     return () => {
       live = false;

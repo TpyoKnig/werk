@@ -18,7 +18,14 @@ export function useMentionResults(
   const dir = useMentionDirectory();
   const term = query?.trim() ?? '';
   const wantsFiles = scope?.chat === 'project' && term !== '';
+  const mentionOpen = scope?.chat === 'project' && query !== null;
   const [found, setFound] = useState<{term: string; paths: string[]}>();
+
+  // Warm the filename index as soon as the user types `@` in a project chat.
+  useEffect(() => {
+    if (!mentionOpen) return;
+    void host.warmFileSearch('').catch(() => {});
+  }, [mentionOpen]);
 
   useEffect(() => {
     if (!wantsFiles) return;
@@ -28,7 +35,7 @@ export function useMentionResults(
         paths => live && setFound({term, paths}),
         () => live && setFound({term, paths: []}),
       );
-    }, 120);
+    }, 35);
 
     return () => {
       live = false;

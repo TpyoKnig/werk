@@ -434,6 +434,7 @@ export async function createHost({
         context.todos.dispose();
         context.queue.dispose();
         context.fileWatch.stop();
+        context.fileIndex.dispose();
         context.checkoutWatch.stop();
         context.dreamer.stop();
         context.scratchpad.stop();

@@ -69,6 +69,8 @@ const ALLOWED: Record<string, string> = {
   'locate-file.ts': "the project's folders",
   'workspace/workspace-fs.ts':
     "the project's folders: LocalWorkspaceFS reads and writes project files",
+  'workspace/file-index.ts':
+    "the project's folders: stats changed files to keep the in-memory filename index up to date",
   'handlers/file-handlers.ts': "the project's folders",
   'dir-watch.ts':
     "the project's folders: watched so the explorer shows changes",
