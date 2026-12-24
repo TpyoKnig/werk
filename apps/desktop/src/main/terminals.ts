@@ -79,12 +79,24 @@ export class Terminals {
 
   private spawn(shell: Shell, cols: number, rows: number): void {
     const config = this.getConfig?.();
-    const command = config?.shell.trim() || shellCommand();
-    const args = config?.args.trim()
-      ? parseShellArgs(config.args)
-      : process.platform === 'win32'
-        ? []
-        : ['-l'];
+    const wslMatch =
+      /^\\\\(?:wsl\.localhost|wsl\$)\\([^\\]+)(?:\\(.*))?$/i.exec(shell.path);
+
+    const useWsl = process.platform === 'win32' && Boolean(wslMatch);
+    const wslDistro = wslMatch?.[1];
+    const wslLinuxPath = wslMatch
+      ? `/${(wslMatch[2] ?? '').replace(/\\+/g, '/').replace(/^\/+/, '')}`
+      : undefined;
+
+    const command = useWsl ? 'wsl.exe' : config?.shell.trim() || shellCommand();
+
+    const args = useWsl
+      ? ['-d', wslDistro!, '--cd', wslLinuxPath!]
+      : config?.args.trim()
+        ? parseShellArgs(config.args)
+        : process.platform === 'win32'
+          ? []
+          : ['-l'];
 
     try {
       ensureSpawnHelper();
@@ -92,7 +104,7 @@ export class Terminals {
         name: 'xterm-256color',
         cols,
         rows,
-        cwd: shell.path,
+        cwd: useWsl ? undefined : shell.path,
         env: shellEnv(config?.env),
       });
     } catch (err) {

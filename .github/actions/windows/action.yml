@@ -19,6 +19,13 @@ runs:
         key: electron-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
         restore-keys: |
           electron-${{ runner.os }}-
+    - name: Run native Windows unit tests (host platform/WSL/ports, sandbox, desktop, cli)
+      shell: bash
+      run: |
+        node --import tsx --test packages/host/test/platform.test.ts packages/host/test/wsl.test.ts packages/host/test/ports-handlers.test.ts
+        pnpm --filter @n8n-werk/sandbox test
+        pnpm --filter @n8n-werk/desktop test
+        pnpm --filter @n8n-werk/cli test
     - name: Build Windows NSIS installer and verify updater metadata
       shell: bash
       env:

@@ -13,6 +13,7 @@ import {gitRoots} from '../git/branch-sync';
 import {type Git, localRepos} from '../git/git';
 import {logger} from '../log';
 import type {StoredProject} from '../stores/workspace-store';
+import {parseWslUncPath, toWslUncPath} from '../wsl/wsl';
 import type {WorktreeDir} from './worktrees';
 
 const log = logger('worktrees');
@@ -85,10 +86,22 @@ function localPlace(
   branch: string,
 ): WorktreeDir {
   const at = p.worktreeLocation;
-  if (!at) return join(dataDir, 'worktrees', p.id, id);
   const leaf = branchFolder(branch);
 
   return async root => {
+    // Keep WSL 2 worktrees on WSL 2's native ext4 filesystem rather than crossing into Windows AppData.
+    const wsl = parseWslUncPath(root);
+
+    if (wsl && (!at || at.kind === 'repo')) {
+      await excludeWorktrees(root);
+
+      return freePath(
+        toWslUncPath(wsl.distro, posix.join(wsl.linuxPath, '.worktrees', leaf)),
+      );
+    }
+
+    if (!at) return join(dataDir, 'worktrees', p.id, id, basename(root));
+
     if (at.kind === 'repo') {
       await excludeWorktrees(root);
 

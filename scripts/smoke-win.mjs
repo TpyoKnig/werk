@@ -11,6 +11,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  writeFileSync,
 } from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
@@ -33,6 +34,20 @@ const installDir = join(root, 'installed');
 const dataDir = join(root, 'user data');
 const folder = join(root, 'my project');
 mkdirSync(folder, {recursive: true});
+
+// Initialize a real git repository in a path with spaces so worktree and git ops are exercised end-to-end.
+execFileSync('git', ['init', '-b', 'main'], {cwd: folder, stdio: 'ignore'});
+execFileSync('git', ['config', 'user.email', 'smoke@n8n.io'], {
+  cwd: folder,
+  stdio: 'ignore',
+});
+execFileSync('git', ['config', 'user.name', 'Smoke Test'], {
+  cwd: folder,
+  stdio: 'ignore',
+});
+writeFileSync(join(folder, 'README.md'), '# Windows smoke repo\n');
+execFileSync('git', ['add', 'README.md'], {cwd: folder, stdio: 'ignore'});
+execFileSync('git', ['commit', '-m', 'init'], {cwd: folder, stdio: 'ignore'});
 
 const fake = createFakeModel().listen(0, '127.0.0.1');
 await once(fake, 'listening');
@@ -96,8 +111,16 @@ async function launch(restart) {
     const workspace = await call(cdp, 'getWorkspace');
 
     if (restart) {
-      assert(workspace.projects.some(p => p.name === 'Smoke'));
-      console.log('Project persisted across Windows NSIS restart');
+      const proj = workspace.projects.find(p => p.name === 'Smoke');
+      assert(proj, 'Expected Smoke project after restart');
+      assert(
+        proj.worktrees.some(w => w.branch === 'feat/win-smoke'),
+        'Expected feat/win-smoke worktree to persist across restart',
+      );
+
+      console.log(
+        'Project and git worktree persisted across Windows NSIS restart',
+      );
 
       return;
     }
@@ -124,6 +147,67 @@ async function launch(restart) {
     await until('terminal proof', () => existsSync(proof));
     assert.match(readFileSync(proof, 'utf8'), /pty-ok/);
     console.log('Windows node-pty terminal verified');
+
+    // Exercise a real git worktree creation on Windows (core.longpaths + path handling).
+    const wtResult = await call(cdp, 'createWorktree', [
+      projectId,
+      {branch: 'feat/win-smoke'},
+    ]);
+
+    const createdWt = wtResult.workspace.projects
+      .find(p => p.id === projectId)
+      ?.worktrees.find(w => w.branch === 'feat/win-smoke');
+
+    assert(createdWt, 'Expected feat/win-smoke worktree to be created');
+    assert(
+      existsSync(createdWt.repos[0].path),
+      `Expected worktree directory on disk at ${createdWt.repos[0].path}`,
+    );
+
+    console.log('Windows git worktree creation verified');
+
+    // Exercise a real agent turn writing a file in the Windows workspace.
+    const scriptRes = await fetch(`http://127.0.0.1:${port}/__fake/script`, {
+      method: 'POST',
+      headers: {'content-type': 'application/json'},
+      body: JSON.stringify({
+        turns: [
+          {
+            expect: 'create windows agent proof',
+            say: 'Writing agent proof file.',
+            tools: [
+              {
+                name: 'write_file',
+                args: {path: 'agent-proof.txt', content: 'agent-win-ok\n'},
+              },
+            ],
+          },
+          {say: 'Done.'},
+        ],
+      }),
+    });
+
+    assert.equal(
+      scriptRes.status,
+      200,
+      'Expected fake model script load to succeed',
+    );
+
+    await call(cdp, 'startThread', [
+      {
+        projectId,
+        text: 'create windows agent proof',
+        attachments: [],
+        policy: 'yolo',
+        autoTitle: false,
+        observeOnFinish: false,
+      },
+    ]);
+
+    const agentProof = join(folder, 'agent-proof.txt');
+    await until('agent proof file', () => existsSync(agentProof));
+    assert.match(readFileSync(agentProof, 'utf8'), /agent-win-ok/);
+    console.log('Windows agent turn and file tool execution verified');
   } catch (err) {
     // Dump server/host logs under dataDir so CI shows the root cause.
     for (const dir of [dataDir, join(dataDir, 'logs'), join(dataDir, 'pg')]) {

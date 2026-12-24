@@ -16,6 +16,8 @@ import {dirname, join} from 'node:path';
 import {promisify} from 'node:util';
 
 import {osPlatform} from '../platform';
+import {parseWslUncPath} from '../wsl/wsl';
+import {getWslGitHost} from '../wsl/wsl-git-host';
 
 const run = promisify(execFile);
 
@@ -176,8 +178,17 @@ function gitTimeoutMs(args: readonly string[]): number | undefined {
   return undefined;
 }
 
+function wslHostFor(path: string): GitHost | null {
+  const wsl = parseWslUncPath(path);
+
+  return wsl ? getWslGitHost(wsl.distro) : null;
+}
+
 export const localGit: GitHost = {
   async git(cwd, args, env = {}) {
+    const wsl = wslHostFor(cwd);
+    if (wsl) return wsl.git(cwd, args, env);
+
     return withGitSlot(async () => {
       const {stdout} = await run('git', gitArgs(['-C', cwd, ...args]), {
         env: gitEnv(args, env),
@@ -190,6 +201,9 @@ export const localGit: GitHost = {
     });
   },
   async gitRaw(cwd, args, env) {
+    const wsl = wslHostFor(cwd);
+    if (wsl) return wsl.gitRaw(cwd, args, env);
+
     return withGitSlot(async () => {
       try {
         const {stdout} = await run('git', gitArgs(args), {
@@ -222,8 +236,15 @@ export const localGit: GitHost = {
       }
     });
   },
-  exists: async abs => existsSync(abs),
+  exists: async abs => {
+    const wsl = wslHostFor(abs);
+
+    return wsl ? wsl.exists(abs) : existsSync(abs);
+  },
   async realpath(abs) {
+    const wsl = wslHostFor(abs);
+    if (wsl) return wsl.realpath(abs);
+
     try {
       return realpathSync(abs);
     } catch {
@@ -231,10 +252,19 @@ export const localGit: GitHost = {
     }
   },
   async mkdir(abs) {
+    const wsl = wslHostFor(abs);
+    if (wsl) return wsl.mkdir(abs);
     mkdirSync(abs, {recursive: true});
   },
-  readFile: async abs => readFileSync(abs, 'utf8'),
+  readFile: async abs => {
+    const wsl = wslHostFor(abs);
+
+    return wsl ? wsl.readFile(abs) : readFileSync(abs, 'utf8');
+  },
   async size(abs) {
+    const wsl = wslHostFor(abs);
+    if (wsl) return wsl.size(abs);
+
     try {
       return statSync(abs).size;
     } catch {
@@ -243,10 +273,14 @@ export const localGit: GitHost = {
   },
   tempPath: () => join(tmpdir(), `n8n-werk-${randomUUID()}`),
   async writeFile(abs, data) {
+    const wsl = wslHostFor(abs);
+    if (wsl) return wsl.writeFile(abs, data);
     mkdirSync(dirname(abs), {recursive: true});
     writeFileSync(abs, data);
   },
   async copyFile(from, to) {
+    const wsl = wslHostFor(to) ?? wslHostFor(from);
+    if (wsl) return wsl.copyFile(from, to);
     mkdirSync(dirname(to), {recursive: true});
 
     try {
@@ -256,6 +290,8 @@ export const localGit: GitHost = {
     }
   },
   async remove(abs) {
+    const wsl = wslHostFor(abs);
+    if (wsl) return wsl.remove(abs);
     osPlatform.rmSync(abs, {recursive: true, force: true});
   },
 };

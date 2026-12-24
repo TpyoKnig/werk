@@ -139,3 +139,36 @@ test('wslGitHost runs git and fs operations inside the target WSL 2 distro', asy
 
   assert.equal(calls[0]?.env?.GIT_OPTIONAL_LOCKS, '0');
 });
+
+test('wslGitHost translates WSL UNC paths on input and rev-parse/realpath output', async () => {
+  const calls: Array<{distro: string; args: readonly string[]}> = [];
+  const host = wslGitHost('Ubuntu', async (distro, args) => {
+    calls.push({distro, args});
+    if (args.includes('--show-toplevel'))
+      return {stdout: '/home/dev/app\n', stderr: ''};
+    if (args[0] === 'realpath')
+      return {stdout: '/home/dev/app/src\n', stderr: ''};
+
+    return {stdout: 'ok\n', stderr: ''};
+  });
+
+  const top = await host.git('\\\\wsl.localhost\\Ubuntu\\home\\dev\\app', [
+    'rev-parse',
+    '--show-toplevel',
+  ]);
+
+  assert.equal(top, '\\\\wsl.localhost\\Ubuntu\\home\\dev\\app');
+  assert.deepEqual(calls[0]?.args, [
+    'git',
+    '-C',
+    '/home/dev/app',
+    'rev-parse',
+    '--show-toplevel',
+  ]);
+
+  const real = await host.realpath(
+    '\\\\wsl.localhost\\Ubuntu\\home\\dev\\app\\src',
+  );
+
+  assert.equal(real, '\\\\wsl.localhost\\Ubuntu\\home\\dev\\app\\src');
+});

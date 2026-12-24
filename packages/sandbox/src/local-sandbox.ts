@@ -75,11 +75,16 @@ export class LocalSandbox implements Sandbox {
     else this.backend = seatbeltAvailable() ? 'seatbelt' : 'none';
     this.canEscalate = this.backend !== 'none';
     this.readOnly = (opts.readOnly ?? []).map(resolveRealPath);
+    const isWslMount =
+      process.platform === 'win32' &&
+      Boolean(parseWslUnc(this.mounts[0]?.path));
+
     this.platform = {
-      os: process.platform,
+      os: isWslMount ? 'linux' : process.platform,
       release: os.release(),
-      shell:
-        process.platform === 'win32'
+      shell: isWslMount
+        ? '/bin/sh'
+        : process.platform === 'win32'
           ? 'cmd.exe'
           : this.backend === 'bubblewrap'
             ? '/bin/bash'
@@ -322,6 +327,7 @@ export class LocalSandbox implements Sandbox {
       opts.cwd === undefined ? this.mounts[0]!.path : this.resolve(opts.cwd);
 
     const linux = sandboxed && this.backend === 'bubblewrap';
+    const wsl = process.platform === 'win32' ? parseWslUnc(cwd) : null;
     const child = linux
       ? spawnBubblewrap(
           command,
@@ -334,23 +340,42 @@ export class LocalSandbox implements Sandbox {
           cwd,
           this.network,
         )
-      : (() => {
-          const [file, args] = this.buildCommand(
-            command,
-            sandboxed && this.backend === 'seatbelt',
-          );
+      : wsl
+        ? spawn(
+            'wsl.exe',
+            [
+              '-d',
+              wsl.distro,
+              '--cd',
+              wsl.linuxPath,
+              '--',
+              'sh',
+              '-lc',
+              command,
+            ],
+            {
+              env: commandEnv(process.env),
+              stdio: ['ignore', 'pipe', 'pipe'],
+              windowsHide: true,
+            },
+          )
+        : (() => {
+            const [file, args] = this.buildCommand(
+              command,
+              sandboxed && this.backend === 'seatbelt',
+            );
 
-          const isWin = process.platform === 'win32';
+            const isWin = process.platform === 'win32';
 
-          return spawn(file, args, {
-            cwd,
-            env: commandEnv(process.env),
-            stdio: ['ignore', 'pipe', 'pipe'],
-            detached: !isWin,
-            windowsHide: true,
-            ...(isWin && {windowsVerbatimArguments: true}),
-          });
-        })();
+            return spawn(file, args, {
+              cwd,
+              env: commandEnv(process.env),
+              stdio: ['ignore', 'pipe', 'pipe'],
+              detached: !isWin,
+              windowsHide: true,
+              ...(isWin && {windowsVerbatimArguments: true}),
+            });
+          })();
 
     const output = new CappedBuffer(this.maxOutputBytes);
     let timedOut = false;
@@ -508,6 +533,18 @@ const inside = (dir: string, p: string) => {
 
   return b === a || b.startsWith(a.endsWith(path.sep) ? a : a + path.sep);
 };
+
+function parseWslUnc(
+  p: string | undefined,
+): {distro: string; linuxPath: string} | null {
+  if (!p) return null;
+  const match = /^\\\\(?:wsl\.localhost|wsl\$)\\([^\\]+)(?:\\(.*))?$/i.exec(p);
+  if (!match) return null;
+  const distro = match[1]!;
+  const rest = (match[2] ?? '').replace(/\\+/g, '/').replace(/^\/+/, '');
+
+  return {distro, linuxPath: rest ? `/${rest}` : '/'};
+}
 
 function expandHome(p: string): string {
   const home = os.homedir();

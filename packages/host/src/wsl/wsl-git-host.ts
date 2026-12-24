@@ -4,6 +4,7 @@ import {posix} from 'node:path';
 import {promisify} from 'node:util';
 
 import {type GitHost, withGitSlot} from '../git/git-host';
+import {parseWslUncPath, toWslUncPath} from './wsl';
 
 const execFileAsync = promisify(execFile);
 
@@ -42,10 +43,38 @@ const defaultWslRunner: WslRunner = async (distro, args, opts = {}) => {
  * A `GitHost` that executes git and filesystem operations natively inside a WSL 2 distro via `wsl.exe`.
  * Keeps all git worktree metadata, file modes, and line endings inside Linux `ext4` with zero `\\wsl.localhost` overhead.
  */
+const PATH_RETURNING_REV_PARSE = new Set([
+  '--show-toplevel',
+  '--git-common-dir',
+  '--git-dir',
+  '--show-superproject-working-tree',
+]);
+
 export function wslGitHost(
   distro: string,
   run: WslRunner = defaultWslRunner,
 ): GitHost {
+  const toLinux = (p: string): string => parseWslUncPath(p)?.linuxPath ?? p;
+  const mapArgs = (args: readonly string[]): string[] =>
+    args.map(a => {
+      const unc = parseWslUncPath(a);
+
+      return unc && unc.distro.toLowerCase() === distro.toLowerCase()
+        ? unc.linuxPath
+        : a;
+    });
+
+  const maybeToUnc = (calledWithUnc: boolean, out: string): string => {
+    if (!calledWithUnc) return out;
+    const trimmed = out.trim();
+
+    return trimmed.startsWith('/') ? toWslUncPath(distro, trimmed) : out;
+  };
+
+  const isPathRevParse = (args: readonly string[]): boolean =>
+    args.includes('rev-parse') &&
+    args.some(a => PATH_RETURNING_REV_PARSE.has(a));
+
   const gitEnv = (
     args: readonly string[],
     env?: Record<string, string>,
@@ -59,25 +88,41 @@ export function wslGitHost(
 
   return {
     async git(cwd, args, env) {
-      return withGitSlot(async () => {
-        const {stdout} = await run(distro, ['git', '-C', cwd, ...args], {
-          env: gitEnv(args, env),
-          maxBuffer: 256 * 1024 * 1024,
-        });
+      const unc = Boolean(parseWslUncPath(cwd));
 
-        return stdout.trim();
+      return withGitSlot(async () => {
+        const {stdout} = await run(
+          distro,
+          ['git', '-C', toLinux(cwd), ...mapArgs(args)],
+          {
+            env: gitEnv(args, env),
+            maxBuffer: 256 * 1024 * 1024,
+          },
+        );
+
+        const trimmed = stdout.trim();
+
+        return isPathRevParse(args) ? maybeToUnc(unc, trimmed) : trimmed;
       });
     },
 
     async gitRaw(cwd, args, env) {
+      const unc = Boolean(parseWslUncPath(cwd));
+
       return withGitSlot(async () => {
         try {
-          const {stdout} = await run(distro, ['git', '-C', cwd, ...args], {
-            env: gitEnv(args, env),
-            maxBuffer: 20 * 1024 * 1024,
-          });
+          const {stdout} = await run(
+            distro,
+            ['git', '-C', toLinux(cwd), ...mapArgs(args)],
+            {
+              env: gitEnv(args, env),
+              maxBuffer: 20 * 1024 * 1024,
+            },
+          );
 
-          return stdout;
+          return isPathRevParse(args) && unc
+            ? `${maybeToUnc(true, stdout)}\n`
+            : stdout;
         } catch (err) {
           const e = err as {
             stderr?: string;
@@ -96,7 +141,7 @@ export function wslGitHost(
 
     async exists(abs) {
       try {
-        await run(distro, ['test', '-e', abs]);
+        await run(distro, ['test', '-e', toLinux(abs)]);
 
         return true;
       } catch {
@@ -105,28 +150,31 @@ export function wslGitHost(
     },
 
     async realpath(abs) {
-      try {
-        const {stdout} = await run(distro, ['realpath', abs]);
+      const unc = Boolean(parseWslUncPath(abs));
 
-        return stdout.trim() || abs;
+      try {
+        const {stdout} = await run(distro, ['realpath', toLinux(abs)]);
+        const resolved = stdout.trim();
+
+        return resolved ? maybeToUnc(unc, resolved) : abs;
       } catch {
         return abs;
       }
     },
 
     async mkdir(abs) {
-      await run(distro, ['mkdir', '-p', abs]);
+      await run(distro, ['mkdir', '-p', toLinux(abs)]);
     },
 
     async readFile(abs) {
-      const {stdout} = await run(distro, ['cat', abs]);
+      const {stdout} = await run(distro, ['cat', toLinux(abs)]);
 
       return stdout;
     },
 
     async size(abs) {
       try {
-        const {stdout} = await run(distro, ['stat', '-c', '%s', abs]);
+        const {stdout} = await run(distro, ['stat', '-c', '%s', toLinux(abs)]);
         const n = Number(stdout.trim());
 
         return Number.isFinite(n) ? n : undefined;
@@ -144,7 +192,7 @@ export function wslGitHost(
         '-c',
         'mkdir -p "$(dirname "$1")" && printf %s "$2" | base64 -d > "$1"',
         '--',
-        abs,
+        toLinux(abs),
         b64,
       ]);
     },
@@ -155,13 +203,28 @@ export function wslGitHost(
         '-c',
         'mkdir -p "$(dirname "$2")" && [ -e "$2" ] || cp -- "$1" "$2"',
         '--',
-        from,
-        to,
+        toLinux(from),
+        toLinux(to),
       ]);
     },
 
     async remove(abs) {
-      await run(distro, ['rm', '-rf', '--', abs]);
+      await run(distro, ['rm', '-rf', '--', toLinux(abs)]);
     },
   };
+}
+
+const cachedHosts = new Map<string, GitHost>();
+
+/** Cached `GitHost` for a WSL 2 distro, shared by `localGit` when dispatching `\\\\wsl.localhost\\...` paths. */
+export function getWslGitHost(distro: string): GitHost {
+  const key = distro.toLowerCase();
+  let host = cachedHosts.get(key);
+
+  if (!host) {
+    host = wslGitHost(distro);
+    cachedHosts.set(key, host);
+  }
+
+  return host;
 }
