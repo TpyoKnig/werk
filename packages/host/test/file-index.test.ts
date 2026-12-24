@@ -397,3 +397,276 @@ test('scoreIndexedPath and TopKMatches preserve filename-over-path ranking', () 
     'packages/cli/src/my-server-handler.ts',
   ]);
 });
+
+test('WorkspaceFileIndex buffers mid-scan watcher events and applies them after scan finishes', async () => {
+  const dir = makeTempDir('file-index-midscan-');
+  let onEvent: ((rel: string | null) => void) | undefined;
+  let finishScan!: () => void;
+
+  try {
+    writeFileSync(join(dir, 'initial.ts'), 'export const i = 1;\n');
+
+    const index = new WorkspaceFileIndex({
+      watch: (_abs, _rec, _ignore, listener) => {
+        onEvent = listener.onEvent;
+
+        return () => {};
+      },
+      listLocal: async () => {
+        await new Promise<void>(resolve => {
+          finishScan = resolve;
+        });
+
+        return ['initial.ts'];
+      },
+    });
+
+    try {
+      const topK = new TopKMatches(10);
+      const searchPromise = index.searchLocalDir(
+        dir,
+        'repo',
+        true,
+        normalizeFileQuery('midscan'),
+        topK,
+      );
+
+      // Watcher is attached before listLocal resolves; create a file mid-scan.
+      writeFileSync(join(dir, 'midscan.ts'), 'export const m = 2;\n');
+      assert.ok(onEvent, 'watcher should be attached before scan finishes');
+      onEvent('midscan.ts');
+
+      finishScan();
+      await searchPromise;
+
+      assert.deepEqual(topK.toSortedPaths(), ['repo/midscan.ts']);
+    } finally {
+      index.dispose();
+    }
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('WorkspaceFileIndex tracks deletions in non-ignored dist/ and honours .ignore on incremental adds', async () => {
+  const dir = makeTempDir('file-index-ignore-');
+  let onEvent: ((rel: string | null) => void) | undefined;
+
+  try {
+    writeFileSync(join(dir, '.ignore'), '*.log\n');
+    mkdirSync(join(dir, 'dist'), {recursive: true});
+    writeFileSync(join(dir, 'dist/main.js'), 'console.log(1);\n');
+    writeFileSync(join(dir, 'app.ts'), 'export const x = 1;\n');
+
+    const index = new WorkspaceFileIndex({
+      watch: (_abs, _rec, _ignore, listener) => {
+        onEvent = listener.onEvent;
+
+        return () => {};
+      },
+    });
+
+    const search = async (q: string) => {
+      const topK = new TopKMatches(20);
+      await index.searchLocalDir(
+        dir,
+        'repo',
+        false,
+        normalizeFileQuery(q),
+        topK,
+      );
+
+      return topK.toSortedPaths();
+    };
+
+    try {
+      assert.deepEqual(await search('main.js'), ['repo/dist/main.js']);
+
+      // Deleting dist/main.js removes it from the index even though dist is in FileWatch's IGNORED_SEGMENTS.
+      rmSync(join(dir, 'dist/main.js'));
+      onEvent?.('dist/main.js');
+      assert.deepEqual(await search('main.js'), []);
+
+      // Creating a file matching .ignore outside a git repo is excluded.
+      writeFileSync(join(dir, 'debug.log'), 'ignored\n');
+      writeFileSync(join(dir, 'keep.ts'), 'kept\n');
+      onEvent?.('debug.log');
+      onEvent?.('keep.ts');
+      assert.deepEqual(await search('debug.log'), []);
+      assert.deepEqual(await search('keep.ts'), ['repo/keep.ts']);
+    } finally {
+      index.dispose();
+    }
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('WorkspaceFileIndex enforces global file limit on incremental additions and preserves prefix case', async () => {
+  const dir1 = makeTempDir('file-index-cap-1-');
+  const dir2 = makeTempDir('file-index-cap-2-');
+  let onEvent2: ((rel: string | null) => void) | undefined;
+  let clock = 1000;
+
+  try {
+    writeFileSync(join(dir2, 'a.ts'), '1');
+    writeFileSync(join(dir2, 'b.ts'), '2');
+
+    const index = new WorkspaceFileIndex({
+      maxTotalFiles: 3,
+      now: () => clock,
+      watch: (abs, _rec, _ignore, listener) => {
+        if (abs === dir2) onEvent2 = listener.onEvent;
+
+        return () => {};
+      },
+      listLocal: async abs =>
+        abs === dir1 ? ['src/a.ts', 'SRC/b.ts'] : ['a.ts'],
+    });
+
+    try {
+      // Index dir1 (2 files) and verify case-sensitive folder prefix filtering.
+      const tk1 = new TopKMatches(10);
+      await index.searchLocalDir(
+        dir1,
+        'r1',
+        true,
+        normalizeFileQuery('a'),
+        tk1,
+      );
+
+      const subTk = new TopKMatches(10);
+      await index.searchLocalDir(
+        join(dir1, 'src'),
+        'r1/src',
+        true,
+        normalizeFileQuery('b.ts'),
+        subTk,
+      );
+
+      // SRC/b.ts must not match src/ prefix.
+      assert.deepEqual(subTk.toSortedPaths(), []);
+
+      // Index dir2 (1 file -> total 3).
+      clock += 100;
+      const tk2 = new TopKMatches(10);
+      await index.searchLocalDir(
+        dir2,
+        'r2',
+        true,
+        normalizeFileQuery('a'),
+        tk2,
+      );
+
+      assert.equal(index.stats().totalFiles, 3);
+
+      // Incrementally add b.ts to dir2 (total would be 4 > 3) -> evicts older dir1.
+      clock += 100;
+      onEvent2?.('b.ts');
+      const tk3 = new TopKMatches(10);
+      await index.searchLocalDir(
+        dir2,
+        'r2',
+        true,
+        normalizeFileQuery('b'),
+        tk3,
+      );
+
+      assert.deepEqual(tk3.toSortedPaths(), ['r2/b.ts']);
+      assert.ok(index.stats().totalFiles <= 3);
+    } finally {
+      index.dispose();
+    }
+  } finally {
+    rmSync(dir1, {recursive: true, force: true});
+    rmSync(dir2, {recursive: true, force: true});
+  }
+});
+
+test('WorkspaceFileIndex notifyLocalRename removes old spelling and cloud invalidation wins over in-flight fetch', async () => {
+  const dir = makeTempDir('file-index-rename-');
+
+  try {
+    writeFileSync(join(dir, 'foo.ts'), 'export const f = 1;\n');
+    const index = new WorkspaceFileIndex({
+      watch: () => () => {},
+    });
+
+    try {
+      const tk1 = new TopKMatches(10);
+      await index.searchLocalDir(
+        dir,
+        'repo',
+        false,
+        normalizeFileQuery('foo'),
+        tk1,
+      );
+
+      assert.deepEqual(tk1.toSortedPaths(), ['repo/foo.ts']);
+
+      // Simulate rename foo.ts -> Foo.ts via explicit rename hint.
+      renameSync(join(dir, 'foo.ts'), join(dir, 'Foo.ts'));
+      index.notifyLocalRename(join(dir, 'foo.ts'), join(dir, 'Foo.ts'));
+
+      const tk2 = new TopKMatches(10);
+      await index.searchLocalDir(
+        dir,
+        'repo',
+        false,
+        normalizeFileQuery('foo'),
+        tk2,
+      );
+
+      assert.deepEqual(tk2.toSortedPaths(), ['repo/Foo.ts']);
+
+      // Cloud invalidation during an in-flight listing prevents caching the stale pre-save list.
+      let releaseFirst!: () => void;
+      let calls = 0;
+
+      const listFiles = async () => {
+        calls++;
+
+        if (calls === 1) {
+          await new Promise<void>(resolve => {
+            releaseFirst = resolve;
+          });
+
+          return ['old.ts'];
+        }
+
+        return ['old.ts', 'saved.ts'];
+      };
+
+      const firstTk = new TopKMatches(10);
+      const firstSearch = index.searchCloudDir(
+        'cloud:p1:t1:/ws',
+        listFiles,
+        'repo',
+        normalizeFileQuery('old'),
+        firstTk,
+      );
+
+      // Invalidate while the first listing is still in flight.
+      index.invalidateCloud('cloud:p1:t1');
+      releaseFirst();
+      await firstSearch;
+
+      // Next search must re-fetch rather than serving the stale pre-invalidation result.
+      const secondTk = new TopKMatches(10);
+      await index.searchCloudDir(
+        'cloud:p1:t1:/ws',
+        listFiles,
+        'repo',
+        normalizeFileQuery('saved'),
+        secondTk,
+      );
+
+      assert.equal(calls, 2);
+      assert.deepEqual(secondTk.toSortedPaths(), ['repo/saved.ts']);
+    } finally {
+      index.dispose();
+    }
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+});

@@ -366,8 +366,7 @@ export function fileHandlers(
       if (existsSync(dest) && !sameFile(dest, file.absolute))
         throw new Error(`${name} already exists.`);
       await rename(file.absolute, dest);
-      ctx.fileIndex?.notifyLocalChange(file.absolute);
-      ctx.fileIndex?.notifyLocalChange(dest);
+      ctx.fileIndex?.notifyLocalRename(file.absolute, dest);
     },
 
     async duplicatePath(path) {

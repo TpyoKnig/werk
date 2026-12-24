@@ -1,8 +1,16 @@
 import {spawn} from 'node:child_process';
 import {lstat} from 'node:fs/promises';
-import {basename, join, relative, resolve} from 'node:path';
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from 'node:path';
 
-import {acquireWatch, IGNORED_SEGMENTS, isIgnoredChange} from '../file-watch';
+import {acquireWatch} from '../file-watch';
 
 /** Upper bound per root, matching workspace-fs.ts. */
 export const MAX_FILES_LISTED = 200_000;
@@ -12,8 +20,8 @@ export const MAX_FILE_MATCHES = 100;
 /**
  * Memory and handle budgets:
  * - At most 8 local roots and 8 cloud roots indexed at once.
- * - At most 300,000 total indexed file entries across all cached roots (~35 MB ceiling).
- * - Unused roots evict after 5 minutes, releasing both memory and their shared watcher handle.
+ * - At most 300,000 total indexed file entries across all cached roots (~35–60 MB ceiling).
+ * - Unused roots evict after 5 minutes, releasing both memory and their watcher handle.
  */
 const DEFAULT_MAX_CACHED_ROOTS = 8;
 const DEFAULT_MAX_TOTAL_FILES = 300_000;
@@ -287,23 +295,49 @@ function removePrefixFromTable(table: IndexedTable, dirPrefix: string): number {
   return removed;
 }
 
+/**
+ * Returns the POSIX relative path from `rootAbs` to `targetAbs` when `targetAbs` is strictly inside `rootAbs`,
+ * or `null` when outside, equal, or on a different Windows drive (where `path.relative` returns an absolute path).
+ */
+function relativeInside(rootAbs: string, targetAbs: string): string | null {
+  const rel = relative(rootAbs, targetAbs);
+
+  if (
+    !rel ||
+    rel === '..' ||
+    rel.startsWith(`..${sep}`) ||
+    rel.startsWith('../') ||
+    isAbsolute(rel)
+  )
+    return null;
+
+  return rel.split('\\').join('/');
+}
+
 /** Runs `rg --files`; entries in `globs` are -g globs, except '--no-ignore'. */
 function rgFiles(
   cwd: string,
   globs: string[],
   hidden = true,
   signal?: AbortSignal,
+  extraArgs: string[] = [],
+  target = '.',
 ): Promise<string[]> {
   if (signal?.aborted) return Promise.resolve([]);
 
-  const args = ['--files', ...(hidden ? ['--hidden'] : []), '--color=never'];
+  const args = [
+    '--files',
+    ...(hidden ? ['--hidden'] : []),
+    '--color=never',
+    ...extraArgs,
+  ];
 
   for (const g of globs)
     if (g === '--no-ignore') args.push(g);
     else args.push('-g', g);
 
   return new Promise((resolvePromise, reject) => {
-    const rg = spawn('rg', [...args, '.'], {
+    const rg = spawn('rg', [...args, target], {
       cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -372,9 +406,9 @@ function rgFiles(
 }
 
 /**
- * Every file in a local folder, as ripgrep sees them (honouring .gitignore, .git out). Git folders include hidden files
- * plus gitignored `.env*` files (scanned in parallel); gitless folders skip dotfiles/dotfolders so internal state like
- * `.n8n-loop` stays hidden.
+ * Every file in a local folder, as ripgrep sees them (honouring .gitignore, .ignore, .rgignore, .git out). Git folders
+ * include hidden files plus gitignored `.env*` files (scanned in parallel); gitless folders skip dotfiles/dotfolders
+ * so internal state like `.n8n-loop` stays hidden.
  */
 export async function listLocalFiles(
   cwd: string,
@@ -408,45 +442,47 @@ export async function listLocalFiles(
   return files;
 }
 
-/** Batched `git check-ignore --stdin` for newly created candidate paths inside a git repo. */
-function gitCheckIgnoredPaths(
-  cwd: string,
-  relPaths: string[],
+/**
+ * Filters newly added candidate paths using ripgrep's exact ignore rules (`.gitignore`, `.ignore`, `.rgignore`,
+ * and hidden-file policy) by scanning only each candidate's immediate parent directory (`--max-depth 1`).
+ */
+async function filterAllowedByRipgrep(
+  rootAbs: string,
+  candidates: string[],
+  hidden: boolean,
 ): Promise<Set<string>> {
-  if (relPaths.length === 0) return Promise.resolve(new Set());
+  const byParent = new Map<string, string[]>();
 
-  return new Promise(resolvePromise => {
-    let done = false;
+  for (const rel of candidates) {
+    const parent = dirname(rel);
+    const key = parent === '.' ? '.' : parent;
+    const list = byParent.get(key);
+    if (list) list.push(rel);
+    else byParent.set(key, [rel]);
+  }
 
-    const finish = (ignored: Set<string>) => {
-      if (!done) {
-        done = true;
-        resolvePromise(ignored);
+  const allowed = new Set<string>();
+
+  await Promise.all(
+    [...byParent.keys()].map(async parent => {
+      try {
+        const listed = await rgFiles(
+          rootAbs,
+          ['!.git'],
+          hidden,
+          undefined,
+          ['--max-depth', '1'],
+          parent,
+        );
+
+        for (const f of listed) allowed.add(f);
+      } catch {
+        // Parent vanished or unreadable; omit its candidates.
       }
-    };
+    }),
+  );
 
-    const git = spawn('git', ['check-ignore', '--stdin'], {
-      cwd,
-      stdio: ['pipe', 'pipe', 'ignore'],
-    });
-
-    let out = '';
-    git.stdout.setEncoding('utf8').on('data', (c: string) => (out += c));
-    git.on('error', () => finish(new Set()));
-    git.on('close', () =>
-      finish(
-        new Set(
-          out
-            .split('\n')
-            .map(l => l.trim().split('\\').join('/'))
-            .filter(Boolean),
-        ),
-      ),
-    );
-
-    git.stdin.write(`${relPaths.join('\n')}\n`);
-    git.stdin.end();
-  });
+  return allowed;
 }
 
 function isAllowedEnvFile(rel: string): boolean {
@@ -457,6 +493,10 @@ function isAllowedEnvFile(rel: string): boolean {
   return !parts.some(p => ENV_EXCLUDED_SEGMENTS.has(p));
 }
 
+function isGitInternalPath(rel: string): boolean {
+  return rel.split('/').includes('.git');
+}
+
 function hasDotSegment(rel: string): boolean {
   return rel.split('/').some(s => s.startsWith('.'));
 }
@@ -465,6 +505,11 @@ function isIgnoreRulesFile(rel: string): boolean {
   const base = basename(rel);
 
   return base === '.gitignore' || base === '.ignore' || base === '.rgignore';
+}
+
+interface ScanBuffer {
+  changes: Set<string>;
+  overflow: boolean;
 }
 
 interface LocalRootEntry {
@@ -480,6 +525,8 @@ interface LocalRootEntry {
   pendingChanges: Set<string>;
   flushTimer?: NodeJS.Timeout;
   applyInFlight?: Promise<void>;
+  /** Active scan buffer: captures watcher events that arrive while a full scan is in flight. */
+  scanBuffer?: ScanBuffer;
 }
 
 interface CloudRootEntry {
@@ -506,9 +553,9 @@ export interface WorkspaceFileIndexOptions {
  *
  * Design goals:
  * - Zero startup or idle CPU/memory cost: roots are indexed lazily on demand or when Quick Open / mentions open.
- * - Shared watchers via `acquireWatch`: reuses the host's existing FSEvents stream per checkout.
+ * - Watcher starts before the scan and buffers in-flight events so files created mid-scan are never missed.
  * - Storm-safe: large bursts (git checkout, codegen, builds) mark the root dirty in O(1) without spawning background
- *   scans; small edits update the index incrementally in-memory.
+ *   scans; small edits update the index incrementally using ripgrep's exact ignore rules.
  * - Strict LRU + idle TTL + global file-count ceiling so many large monorepos cannot bloat memory.
  */
 export class WorkspaceFileIndex {
@@ -520,6 +567,7 @@ export class WorkspaceFileIndex {
   >();
 
   private readonly cloudInFlight = new Map<string, Promise<CloudRootEntry>>();
+  private cloudInvalidationGen = 0;
   private totalFiles = 0;
   private disposed = false;
   private readonly sweepTimer: NodeJS.Timeout;
@@ -603,7 +651,11 @@ export class WorkspaceFileIndex {
       await this.flushPending(entry);
       if (signal?.aborted) return;
 
-      if (!entry.dirty && !this.isLocalStale(entry)) {
+      if (
+        this.local.get(entry.key) === entry &&
+        !entry.dirty &&
+        !this.isLocalStale(entry)
+      ) {
         this.scoreTable(
           entry.table,
           mountName,
@@ -624,6 +676,8 @@ export class WorkspaceFileIndex {
     if (entry.dirty) {
       const refreshed = await this.ensureLocal(abs, hidden, signal);
       if (!refreshed || signal?.aborted) return;
+      await this.flushPending(refreshed);
+      if (signal?.aborted) return;
       this.scoreTable(refreshed.table, mountName, normalizedQuery, topK);
 
       return;
@@ -648,21 +702,51 @@ export class WorkspaceFileIndex {
   }
 
   /**
-   * Hints that a local file or directory changed (e.g. from UI create/rename/delete/save). Queues it on every
+   * Hints that a local file or directory changed (e.g. from UI create/delete/save). Queues it on every
    * indexed root that contains `absPath` so the next search flushes it immediately without waiting for FSEvents.
    */
   notifyLocalChange(absPath: string): void {
     const resolved = resolve(absPath);
 
     for (const entry of this.local.values()) {
-      const rel = relative(entry.abs, resolved).split('\\').join('/');
-      if (!rel || rel.startsWith('..')) continue;
+      const rel = relativeInside(entry.abs, resolved);
+      if (!rel) continue;
       this.queueWatcherPath(entry, rel, true);
+    }
+  }
+
+  /**
+   * Hints an explicit rename/move from `oldAbs` to `newAbs`. Removing `oldRel` explicitly prevents duplicate entries
+   * on case-insensitive filesystems (e.g. `foo.ts` -> `Foo.ts`), where `lstat` still succeeds on the old spelling.
+   */
+  notifyLocalRename(oldAbs: string, newAbs: string): void {
+    const oldResolved = resolve(oldAbs);
+    const newResolved = resolve(newAbs);
+
+    for (const entry of this.local.values()) {
+      const oldRel = relativeInside(entry.abs, oldResolved);
+      const newRel = relativeInside(entry.abs, newResolved);
+
+      if (oldRel && oldRel !== newRel) {
+        if (entry.scanBuffer) {
+          this.recordScanChange(entry.scanBuffer, oldRel);
+        } else if (!entry.dirty) {
+          if (removeFileFromTable(entry.table, oldRel)) {
+            this.totalFiles--;
+          } else {
+            this.totalFiles -= removePrefixFromTable(entry.table, oldRel);
+          }
+        }
+      }
+
+      if (newRel) this.queueWatcherPath(entry, newRel, true);
     }
   }
 
   /** Marks all cloud cache entries matching `prefix` invalid (e.g. after `saveFile` in a cloud sandbox). */
   invalidateCloud(prefix: string): void {
+    this.cloudInvalidationGen++;
+
     for (const [key, entry] of this.cloud) {
       if (key.startsWith(prefix)) {
         this.totalFiles -= entry.table.count;
@@ -705,8 +789,8 @@ export class WorkspaceFileIndex {
     for (const entry of this.local.values()) {
       if (entry.hidden !== hidden || entry.dirty) continue;
       if (entry.abs === abs) continue;
-      const rel = relative(entry.abs, abs).split('\\').join('/');
-      if (!rel || rel.startsWith('..')) continue;
+      const rel = relativeInside(entry.abs, abs);
+      if (!rel) continue;
 
       return {entry, subPrefix: `${rel}/`};
     }
@@ -752,9 +836,75 @@ export class WorkspaceFileIndex {
     hidden: boolean,
     signal: AbortSignal,
   ): Promise<LocalRootEntry> {
-    const files = await this.listLocalFn(abs, hidden, signal);
+    const scanBuffer: ScanBuffer = {changes: new Set(), overflow: false};
+    const existing = this.local.get(key);
+
+    // Start watching BEFORE enumerating so files created/deleted mid-scan are buffered and applied after the scan.
+    const watchState: {
+      entry?: LocalRootEntry;
+      release?: () => void;
+      watched: boolean;
+    } = {watched: false};
+
+    if (existing) {
+      existing.scanBuffer = scanBuffer;
+      if (!existing.watched) this.attachWatcher(existing);
+    } else {
+      try {
+        watchState.release = this.watchFn(abs, true, ['.git'], {
+          onEvent: rel => {
+            if (this.disposed) return;
+
+            if (watchState.entry) {
+              this.handleWatchEvent(watchState.entry, rel);
+
+              return;
+            }
+
+            if (!rel) {
+              scanBuffer.overflow = true;
+              scanBuffer.changes.clear();
+
+              return;
+            }
+
+            const norm = rel.split('\\').join('/');
+            if (isGitInternalPath(norm)) return;
+            this.recordScanChange(scanBuffer, norm);
+          },
+          onError: () => {
+            watchState.watched = false;
+            watchState.release = undefined;
+
+            if (watchState.entry) {
+              watchState.entry.watched = false;
+              watchState.entry.watchRelease = undefined;
+            }
+          },
+        });
+
+        watchState.watched = true;
+      } catch {
+        watchState.watched = false;
+        watchState.release = undefined;
+      }
+    }
+
+    let files: string[];
+
+    try {
+      files = await this.listLocalFn(abs, hidden, signal);
+    } catch (err) {
+      if (existing && existing.scanBuffer === scanBuffer)
+        existing.scanBuffer = undefined;
+      watchState.release?.();
+      throw err;
+    }
 
     if (this.disposed || signal.aborted) {
+      if (existing && existing.scanBuffer === scanBuffer)
+        existing.scanBuffer = undefined;
+      watchState.release?.();
       throw new Error('File index scan aborted.');
     }
 
@@ -763,14 +913,21 @@ export class WorkspaceFileIndex {
     const prev = this.local.get(key);
 
     if (prev) {
+      if (prev.scanBuffer === scanBuffer) prev.scanBuffer = undefined;
+      watchState.release?.();
       this.totalFiles -= prev.table.count;
       prev.table = table;
-      prev.dirty = false;
+      prev.dirty = scanBuffer.overflow;
       prev.indexedAt = now;
       prev.lastUsedAt = now;
       prev.pendingChanges.clear();
       clearTimeout(prev.flushTimer);
       prev.flushTimer = undefined;
+
+      if (!scanBuffer.overflow) {
+        for (const rel of scanBuffer.changes) prev.pendingChanges.add(rel);
+      }
+
       this.totalFiles += table.count;
       if (!prev.watched) this.attachWatcher(prev);
       this.enforceBudgets(key);
@@ -783,47 +940,68 @@ export class WorkspaceFileIndex {
       abs,
       hidden,
       table,
-      dirty: false,
-      watched: false,
+      dirty: scanBuffer.overflow,
+      watched: watchState.watched,
+      watchRelease: watchState.release,
       indexedAt: now,
       lastUsedAt: now,
-      pendingChanges: new Set(),
+      pendingChanges: new Set(scanBuffer.overflow ? [] : scanBuffer.changes),
     };
 
+    watchState.entry = entry;
     this.local.set(key, entry);
     this.totalFiles += table.count;
-    this.attachWatcher(entry);
     this.enforceBudgets(key);
 
     return entry;
   }
 
+  private recordScanChange(buffer: ScanBuffer, rel: string): void {
+    if (buffer.overflow) return;
+
+    if (isIgnoreRulesFile(rel)) {
+      buffer.overflow = true;
+      buffer.changes.clear();
+
+      return;
+    }
+
+    buffer.changes.add(rel);
+
+    if (buffer.changes.size > INCREMENTAL_BATCH_LIMIT) {
+      buffer.overflow = true;
+      buffer.changes.clear();
+    }
+  }
+
+  private handleWatchEvent(entry: LocalRootEntry, rel: string | null): void {
+    if (this.disposed || this.local.get(entry.key) !== entry) return;
+
+    if (!rel) {
+      if (entry.scanBuffer) {
+        entry.scanBuffer.overflow = true;
+        entry.scanBuffer.changes.clear();
+      } else {
+        this.markDirty(entry);
+      }
+
+      return;
+    }
+
+    const norm = rel.split('\\').join('/');
+    if (isGitInternalPath(norm)) return;
+    this.queueWatcherPath(entry, norm, false);
+  }
+
   private attachWatcher(entry: LocalRootEntry): void {
     try {
-      entry.watchRelease = this.watchFn(
-        entry.abs,
-        true,
-        [...IGNORED_SEGMENTS],
-        {
-          onEvent: rel => {
-            if (this.disposed || this.local.get(entry.key) !== entry) return;
-
-            if (!rel) {
-              this.markDirty(entry);
-
-              return;
-            }
-
-            const norm = rel.split('\\').join('/');
-            if (isIgnoredChange(norm)) return;
-            this.queueWatcherPath(entry, norm, false);
-          },
-          onError: () => {
-            entry.watched = false;
-            entry.watchRelease = undefined;
-          },
+      entry.watchRelease = this.watchFn(entry.abs, true, ['.git'], {
+        onEvent: rel => this.handleWatchEvent(entry, rel),
+        onError: () => {
+          entry.watched = false;
+          entry.watchRelease = undefined;
         },
-      );
+      });
 
       entry.watched = true;
     } catch {
@@ -844,6 +1022,12 @@ export class WorkspaceFileIndex {
     rel: string,
     immediate: boolean,
   ): void {
+    if (entry.scanBuffer) {
+      this.recordScanChange(entry.scanBuffer, rel);
+
+      return;
+    }
+
     if (entry.dirty) return;
 
     if (isIgnoreRulesFile(rel)) {
@@ -875,7 +1059,14 @@ export class WorkspaceFileIndex {
     entry.flushTimer = undefined;
 
     if (entry.applyInFlight) await entry.applyInFlight;
-    if (entry.dirty || entry.pendingChanges.size === 0) return;
+
+    if (
+      this.disposed ||
+      this.local.get(entry.key) !== entry ||
+      entry.dirty ||
+      entry.pendingChanges.size === 0
+    )
+      return;
 
     const batch = [...entry.pendingChanges];
     entry.pendingChanges.clear();
@@ -890,8 +1081,19 @@ export class WorkspaceFileIndex {
     }
 
     // Drain any changes that arrived while the batch was running.
-    if (!entry.dirty && entry.pendingChanges.size > 0)
+    if (
+      !this.disposed &&
+      this.local.get(entry.key) === entry &&
+      !entry.dirty &&
+      entry.pendingChanges.size > 0
+    )
       await this.flushPending(entry);
+  }
+
+  private isEntryLive(entry: LocalRootEntry): boolean {
+    return (
+      !this.disposed && this.local.get(entry.key) === entry && !entry.dirty
+    );
   }
 
   private async applyIncrementalBatch(
@@ -900,9 +1102,10 @@ export class WorkspaceFileIndex {
   ): Promise<void> {
     const newCandidates: string[] = [];
     const newDirs: string[] = [];
+    const missing: string[] = [];
 
     for (const rel of batch) {
-      if (this.disposed || entry.dirty) return;
+      if (!this.isEntryLive(entry)) return;
       const absPath = join(entry.abs, rel);
 
       try {
@@ -917,52 +1120,62 @@ export class WorkspaceFileIndex {
 
         if (ensurePathMap(entry.table).has(rel)) continue;
         if (!entry.hidden && hasDotSegment(rel)) continue;
-        if (rel === '.git' || rel.startsWith('.git/') || rel.includes('/.git/'))
-          continue;
+        if (isGitInternalPath(rel)) continue;
 
         newCandidates.push(rel);
       } catch {
-        // File or directory no longer exists: remove exact file or any children under the directory prefix.
-        if (removeFileFromTable(entry.table, rel)) {
-          this.totalFiles--;
-        } else {
-          const removed = removePrefixFromTable(entry.table, rel);
-          this.totalFiles -= removed;
-        }
+        missing.push(rel);
       }
     }
 
-    // Check ignore rules in one batched git check-ignore call for newly added files in git repos.
-    if (newCandidates.length > 0 && !entry.dirty) {
-      if (entry.hidden) {
-        const toCheck: string[] = [];
+    if (!this.isEntryLive(entry)) return;
 
-        for (const rel of newCandidates) {
-          if (isAllowedEnvFile(rel)) {
-            if (addToTable(entry.table, rel)) this.totalFiles++;
-          } else {
-            toCheck.push(rel);
-          }
-        }
-
-        if (toCheck.length > 0) {
-          const ignored = await gitCheckIgnoredPaths(entry.abs, toCheck);
-
-          for (const rel of toCheck) {
-            if (!ignored.has(rel) && addToTable(entry.table, rel))
-              this.totalFiles++;
-          }
-        }
+    // 1. Remove deleted files or directories.
+    for (const rel of missing) {
+      if (removeFileFromTable(entry.table, rel)) {
+        this.totalFiles--;
       } else {
-        for (const rel of newCandidates) {
-          if (addToTable(entry.table, rel)) this.totalFiles++;
+        this.totalFiles -= removePrefixFromTable(entry.table, rel);
+      }
+    }
+
+    let addedCount = 0;
+
+    // 2. Check new candidate files against ripgrep's exact ignore rules (.gitignore, .ignore, .rgignore, hidden).
+    if (newCandidates.length > 0) {
+      const toCheck: string[] = [];
+      const envAllowed: string[] = [];
+
+      for (const rel of newCandidates) {
+        if (entry.hidden && isAllowedEnvFile(rel)) envAllowed.push(rel);
+        else toCheck.push(rel);
+      }
+
+      const allowed =
+        toCheck.length > 0
+          ? await filterAllowedByRipgrep(entry.abs, toCheck, entry.hidden)
+          : new Set<string>();
+
+      if (!this.isEntryLive(entry)) return;
+
+      for (const rel of envAllowed) {
+        if (addToTable(entry.table, rel)) {
+          this.totalFiles++;
+          addedCount++;
+        }
+      }
+
+      for (const rel of toCheck) {
+        if (allowed.has(rel) && addToTable(entry.table, rel)) {
+          this.totalFiles++;
+          addedCount++;
         }
       }
     }
 
-    // For newly created or renamed-in directories, scan just that subdirectory and merge its files.
+    // 3. For newly created or renamed-in directories, scan just that subdirectory and merge its files.
     for (const dirRel of newDirs) {
-      if (this.disposed || entry.dirty) return;
+      if (!this.isEntryLive(entry)) return;
       if (!entry.hidden && hasDotSegment(dirRel)) continue;
 
       try {
@@ -971,13 +1184,23 @@ export class WorkspaceFileIndex {
           entry.hidden,
         );
 
+        if (!this.isEntryLive(entry)) return;
+
         for (const sub of subFiles) {
           const fullRel = `${dirRel}/${sub}`;
-          if (addToTable(entry.table, fullRel)) this.totalFiles++;
+
+          if (addToTable(entry.table, fullRel)) {
+            this.totalFiles++;
+            addedCount++;
+          }
         }
       } catch {
         // Directory vanished before scan completed; ignore.
       }
+    }
+
+    if (addedCount > 0 && this.isEntryLive(entry)) {
+      this.enforceBudgets(entry.key);
     }
   }
 
@@ -997,13 +1220,12 @@ export class WorkspaceFileIndex {
     const active = this.cloudInFlight.get(cacheKey);
     if (active) return active;
 
+    const startGen = this.cloudInvalidationGen;
+
     const task = (async () => {
       const files = await listFiles();
       const t = this.now();
       const table = buildTable(files);
-      const prev = this.cloud.get(cacheKey);
-      if (prev) this.totalFiles -= prev.table.count;
-
       const entry: CloudRootEntry = {
         key: cacheKey,
         table,
@@ -1011,9 +1233,14 @@ export class WorkspaceFileIndex {
         lastUsedAt: t,
       };
 
-      this.cloud.set(cacheKey, entry);
-      this.totalFiles += table.count;
-      this.enforceBudgets(cacheKey);
+      // Discard from cache if an invalidation occurred while the remote listing was in flight.
+      if (!this.disposed && this.cloudInvalidationGen === startGen) {
+        const prev = this.cloud.get(cacheKey);
+        if (prev) this.totalFiles -= prev.table.count;
+        this.cloud.set(cacheKey, entry);
+        this.totalFiles += table.count;
+        this.enforceBudgets(cacheKey);
+      }
 
       return entry;
     })();
@@ -1036,16 +1263,17 @@ export class WorkspaceFileIndex {
     subPrefix?: string,
   ): void {
     const {paths, lowerPaths, nameOffsets, count} = table;
-    const prefixLower = subPrefix ? subPrefix.toLowerCase() : undefined;
-    const prefixLen = prefixLower ? prefixLower.length : 0;
+    const prefixLen = subPrefix ? subPrefix.length : 0;
 
     for (let i = 0; i < count; i++) {
       const lower = lowerPaths[i]!;
 
-      if (prefixLower !== undefined) {
-        if (!lower.startsWith(prefixLower)) continue;
+      if (subPrefix !== undefined) {
+        // Compare original path prefix using filesystem case; keep lowercase matching for the search query only.
+        const orig = paths[i]!;
+        if (!orig.startsWith(subPrefix)) continue;
         const s = scoreIndexedPath(q, lower, nameOffsets[i]!, prefixLen);
-        if (s >= 0) topK.push(`${mountName}/${paths[i]!.slice(prefixLen)}`, s);
+        if (s >= 0) topK.push(`${mountName}/${orig.slice(prefixLen)}`, s);
       } else {
         const s = scoreIndexedPath(q, lower, nameOffsets[i]!, 0);
         if (s >= 0) topK.push(`${mountName}/${paths[i]!}`, s);
