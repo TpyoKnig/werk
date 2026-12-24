@@ -154,6 +154,7 @@ export function NewWorkspacePage({onClose}: {onClose: () => void}) {
   const [customBlankName, setCustomBlankName] = useState<string | null>(null);
   const [blankParentDir, setBlankParentDir] = useState<string | null>(null);
   const mountedRef = useRef(true);
+  const allowLeave = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -167,7 +168,7 @@ export function NewWorkspacePage({onClose}: {onClose: () => void}) {
   useEffect(() => {
     if (!saving) return;
 
-    return blockLeave(() => true);
+    return blockLeave(() => !allowLeave.current);
   }, [saving]);
 
   useEffect(() => {
@@ -436,7 +437,11 @@ export function NewWorkspacePage({onClose}: {onClose: () => void}) {
         memoryOff: false,
       });
 
-      if (mountedRef.current) onClose();
+      if (mountedRef.current) {
+        allowLeave.current = true;
+        onClose();
+        allowLeave.current = false;
+      }
     } catch (err) {
       if (mountedRef.current) setError(ipcErrorMessage(err));
     } finally {
