@@ -179,19 +179,21 @@ async function launch(restart) {
       method: 'POST',
       headers: {'content-type': 'application/json'},
       body: JSON.stringify({
-        turns: [
-          {
-            expect: 'create windows agent proof',
-            say: 'Writing agent proof file.',
-            tools: [
-              {
-                name: 'write_file',
-                args: {path: 'agent-proof.txt', content: 'agent-win-ok\n'},
-              },
-            ],
-          },
-          {say: 'Done.'},
-        ],
+        script: {
+          turns: [
+            {
+              expect: 'create windows agent proof',
+              say: 'Writing agent proof file.',
+              tools: [
+                {
+                  name: 'write_file',
+                  args: {path: 'agent-proof.txt', content: 'agent-win-ok\n'},
+                },
+              ],
+            },
+            {say: 'Done.'},
+          ],
+        },
       }),
     });
 
