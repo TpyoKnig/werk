@@ -26,7 +26,6 @@ const DEFAULT_LARGE_REPO_THRESHOLD = 20_000;
 const DEFAULT_SWEEP_INTERVAL_MS = 60_000;
 const DEFAULT_PRE_LOWER_THRESHOLD = 50_000;
 const MAX_PREFIX_CACHE_INDICES = 20_000;
-const ENV_SCAN_MAX_DEPTH = '4';
 
 /** Fast char-code word-boundary check matching `/[\s/._-]/`. */
 function isWordSep(code: number): boolean {
@@ -309,16 +308,10 @@ function rgFiles(
   globs: string[],
   hidden = true,
   signal?: AbortSignal,
-  extraArgs: string[] = [],
 ): Promise<string[]> {
   if (signal?.aborted) return Promise.resolve([]);
 
-  const args = [
-    '--files',
-    ...(hidden ? ['--hidden'] : []),
-    '--color=never',
-    ...extraArgs,
-  ];
+  const args = ['--files', ...(hidden ? ['--hidden'] : []), '--color=never'];
 
   for (const g of globs)
     if (g === '--no-ignore') args.push(g);
@@ -417,10 +410,18 @@ export async function listLocalFiles(
         '!**/dist',
         '!**/build',
         '!**/.turbo',
+        '!**/.next',
+        '!**/.nuxt',
+        '!**/.cache',
+        '!**/.pnpm-store',
+        '!**/coverage',
+        '!**/target',
+        '!**/vendor',
+        '!**/__pycache__',
+        '!**/.venv',
       ],
       true,
       signal,
-      ['--max-depth', ENV_SCAN_MAX_DEPTH],
     ).catch(() => [] as string[]),
   ]);
 
