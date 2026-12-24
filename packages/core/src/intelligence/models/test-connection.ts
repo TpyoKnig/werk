@@ -1,7 +1,11 @@
 import {APICallError, generateText, type LanguageModel} from 'ai';
 
 import {withTimeout} from '../../shared/signal.ts';
-import type {ProviderOptions} from './model-config.ts';
+import {
+  CUSTOM_ENDPOINT_TIMEOUT_MS,
+  isCustomEndpointModel,
+  type ProviderOptions,
+} from './model-config.ts';
 import {withUsage} from './usage/meter.ts';
 
 /**
@@ -74,13 +78,17 @@ export async function testModelConnection(opts: {
   model: LanguageModel;
   providerOptions?: ProviderOptions;
   abortSignal?: AbortSignal;
-  /** How long the test may take; 30 seconds unless given. */
+  /** How long the test may take; unless given, 30 seconds, or longer for a custom endpoint. */
   timeoutMs?: number;
   /** True when the model connects via a Claude or ChatGPT subscription rather than an API key. */
   subscription?: boolean;
 }): Promise<void> {
   // A caller's signal cancels; it doesn't lift the deadline.
-  const signal = withTimeout(opts.abortSignal, opts.timeoutMs ?? 30_000);
+  const signal = withTimeout(
+    opts.abortSignal,
+    opts.timeoutMs ??
+      (isCustomEndpointModel(opts.model) ? CUSTOM_ENDPOINT_TIMEOUT_MS : 30_000),
+  );
 
   try {
     signal.throwIfAborted();

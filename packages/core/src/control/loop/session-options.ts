@@ -144,7 +144,8 @@ export interface SessionOptions {
   permissions?: Permissions;
   /**
    * Max ms a single model attempt may sit without emitting any response part before aborting. Defaults to
-   * `FIRST_RESPONSE_TIMEOUT_MS` (90s). Mostly overridden in tests.
+   * `FIRST_RESPONSE_TIMEOUT_MS` (90s), or longer for a subscription through Claude Code or a custom endpoint. Mostly
+   * overridden in tests.
    */
   firstResponseTimeoutMs?: number;
   /**

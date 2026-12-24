@@ -378,6 +378,42 @@ test('multiple keys share a catalog and a custom endpoint keeps its own route', 
   assert.ok(alias);
   assert.equal(store.connection(alias)?.keys.model, 'local');
   assert.equal(store.connection(direct)?.keys.model, 'one');
+  // Only the custom endpoint gets longer to answer, in turns and in its status check.
+  assert.equal(store.connection(alias)?.keys.customEndpoint, true);
+  assert.equal(store.connection(direct)?.keys.customEndpoint, undefined);
+  assert.equal(
+    store.credentialProbe(credentialId, catalog)?.keys.customEndpoint,
+    true,
+  );
+  assert.equal(
+    store.credentialProbe(first, catalog)?.keys.customEndpoint,
+    undefined,
+  );
+  // Signed in with Google's ADC it has no key, and is still a custom endpoint.
+  const adc = store.addCredential(
+    {
+      name: 'Local Vertex',
+      providerId: 'custom',
+      adapter: 'google-vertex',
+      project: 'p',
+      location: 'global',
+    },
+    providers,
+  );
+  store.addModels(
+    [
+      {
+        kind: 'custom',
+        credentialId: adc,
+        name: 'Slow',
+        modelId: 'slow',
+        contextWindow: 1000,
+        reasoning: [],
+      },
+    ],
+    catalog,
+  );
+  assert.equal(store.credentialProbe(adc, catalog)?.keys.customEndpoint, true);
   store.updateModel(alias, {credentialId: first});
   const moved = store.toPublic(catalog).models.find(m => m.id === alias);
   assert.equal(moved?.credentialId, first);

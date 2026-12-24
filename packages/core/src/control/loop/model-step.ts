@@ -6,7 +6,11 @@ import {
   type PromptSizes,
 } from '../../intelligence/context/context-breakdown.ts';
 import {modelView} from '../../intelligence/memory/index.ts';
-import {subscriptionKindOf} from '../../intelligence/models/model-config.ts';
+import {
+  CUSTOM_ENDPOINT_TIMEOUT_MS,
+  isCustomEndpointModel,
+  subscriptionKindOf,
+} from '../../intelligence/models/model-config.ts';
 import {type Metered, metered} from '../../intelligence/models/usage/meter.ts';
 import {PART, ROLE} from '../../shared/constants.ts';
 import {errorMessage} from '../../shared/errors.ts';
@@ -234,7 +238,9 @@ export async function runModelStep(
     ctx.opts.firstResponseTimeoutMs ??
     (subKind === 'claude-cli'
       ? Math.max(FIRST_RESPONSE_TIMEOUT_MS, 240_000)
-      : FIRST_RESPONSE_TIMEOUT_MS);
+      : isCustomEndpointModel(params.model)
+        ? CUSTOM_ENDPOINT_TIMEOUT_MS
+        : FIRST_RESPONSE_TIMEOUT_MS);
 
   const stallCapMs = ctx.opts.streamStallTimeoutMs ?? STREAM_STALL_TIMEOUT_MS;
 
