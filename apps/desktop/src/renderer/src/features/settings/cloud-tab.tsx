@@ -37,6 +37,8 @@ import {
   useAccountStatus,
 } from '@/lib/account';
 import {local} from '@/lib/host';
+import {ipcErrorMessage} from '@/lib/ipc-error';
+import {notify} from '@/lib/notify';
 
 import type {Save} from './agent-tab';
 
@@ -82,6 +84,20 @@ export function CloudTab({
   onSave: Save;
 }) {
   const {daytona} = settings;
+  /** What's typed as the token's host and not saved yet. A token saved meanwhile goes to it too. */
+  const [typedHost, setTypedHost] = useState<string>();
+  const tokenHost = typedHost ?? daytona.gitTokenHost ?? '';
+  // Older hosts have no token host, and refuse one.
+  const hostUpdate =
+    daytona.gitTokenHost === undefined ? {} : {gitTokenHost: tokenHost};
+
+  const saveHost = () =>
+    onSave({gitTokenHost: tokenHost}).then(
+      () => setTypedHost(undefined),
+      // What was typed stays, to be put right.
+      (err: unknown) => notify(ipcErrorMessage(err), 'error'),
+    );
+
   const placement = daytona.defaultPlacement ?? 'cloud';
   const size = daytona.machineSize ?? 'medium';
   const isDesktop = Boolean(local());
@@ -174,11 +190,45 @@ export function CloudTab({
             hint="Cloud sandboxes clone and push over HTTPS with this token."
           >
             <SettingsCard>
+              {daytona.gitTokenHost !== undefined && (
+                <SettingsRow
+                  title="Token’s host"
+                  description="The token is sent to this host only. Repositories elsewhere are cloned without it."
+                >
+                  <div className="flex w-80 max-w-full items-center gap-2 max-md:w-full">
+                    <Input
+                      autoComplete="off"
+                      aria-label="Token’s host"
+                      placeholder="github.com"
+                      className="h-8 flex-1"
+                      value={tokenHost}
+                      onChange={e => setTypedHost(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter') void saveHost();
+                      }}
+                    />
+                    <Button
+                      size="sm"
+                      className="h-8 px-3"
+                      disabled={tokenHost === daytona.gitTokenHost}
+                      onClick={() => void saveHost()}
+                    >
+                      Save
+                    </Button>
+                  </div>
+                </SettingsRow>
+              )}
               <SecretRow
-                title="GitHub token"
+                title="Git token"
                 description="Required. Paste what gh auth token prints, or make one with access to your repositories."
                 isSet={daytona.hasGitToken}
-                onSave={value => onSave({gitToken: value})}
+                onSave={value =>
+                  onSave(
+                    value === null
+                      ? {gitToken: null}
+                      : {gitToken: value, ...hostUpdate},
+                  )
+                }
               />
             </SettingsCard>
           </SettingsSection>
@@ -711,7 +761,16 @@ function SecretRow({
 
   const save = async () => {
     if (!value.trim()) return;
-    await onSave(value.trim());
+
+    try {
+      await onSave(value.trim());
+    } catch (err) {
+      // Refused, as a token is with a host that isn't one: what was typed stays.
+      notify(ipcErrorMessage(err), 'error');
+
+      return;
+    }
+
     setValue('');
     setEditing(false);
   };

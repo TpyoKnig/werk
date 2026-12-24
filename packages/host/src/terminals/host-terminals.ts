@@ -34,8 +34,11 @@ export interface HostPlace {
 export interface ShellTarget {
   folder: {name: string; path: string};
   open: ShellOpener;
-  /** The GitHub token, read when git asks for it; undefined when there is none. */
-  gitToken: () => string | undefined;
+  /** The git token if `host` (`URL.host`) is the one it's for, read when git asks for it. */
+  gitToken: (host: string) => string | undefined;
+  gitTokenHost: () => string;
+  /** The web origins of the project's repositories: the only ones git is given the token for. */
+  gitOrigins: () => Promise<string[]>;
 }
 
 export interface TerminalEvents {
@@ -66,7 +69,8 @@ const key = (p: HostPlace) => `${p.projectId}\0${p.worktreeId ?? ''}`;
  * of the host sees the same tabs and output: one shell, many viewers, each lining a snapshot up with what's pushed
  * after it. Shells on the desktop's own computer stay with the desktop app; these are the host's.
  *
- * Git in these shells signs in to GitHub through the host (see git-credential.ts): the token is never on the machine.
+ * Git in these shells signs in to the project's git hosts through the host (see git-credential.ts): the token is never
+ * on the machine.
  */
 export class HostTerminals {
   private readonly shells = new Map<string, Running>();
@@ -223,24 +227,30 @@ export class HostTerminals {
     this.output(s, '\x1b[2mConnecting to the machine…\x1b[0m\r\n');
     const nonce = newNonce();
     let shell: Shell | null = null;
+    // The helper is set up for this host's origins only. Should the token move to another, they get nothing.
+    const host = s.target.gitTokenHost();
 
     const requests = new CredentialRequests(nonce, () => {
-      const token = s.target.gitToken();
+      const token = s.target.gitToken(host);
       if (!token)
         this.output(
           s,
-          '\r\n\x1b[33mNo GitHub token: add one in Settings → Cloud.\x1b[0m\r\n',
+          `\r\n\x1b[33mNo git token for ${host}: add one in Settings → Cloud.\x1b[0m\r\n`,
         );
       // An empty line still answers, so git stops waiting and reports it couldn't sign in.
       shell?.write(`${token ?? ''}\n`);
     });
 
     try {
+      const origins = (await s.target.gitOrigins()).filter(
+        o => new URL(o).host === host,
+      );
+
       shell = await s.target.open({
         cwd: s.target.folder.path,
         cols,
         rows,
-        env: {...TERMINAL_ENV, ...gitCredentialEnv(nonce)},
+        env: {...TERMINAL_ENV, ...gitCredentialEnv(nonce, origins)},
         onData: data => {
           const shown = requests.filter(data);
           if (shown) this.output(s, shown);

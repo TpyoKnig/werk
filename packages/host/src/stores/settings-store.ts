@@ -237,6 +237,19 @@ interface StoredSettings {
   providerKeys?: Record<string, string>;
 }
 
+/** A host as a repository's URL names it (`URL.host`), from what was typed: `git.example.com`, or a whole address. */
+function gitHostName(typed: string): string {
+  const value = typed.trim();
+  const address = value.includes('://') ? value : `https://${value}`;
+  const host = URL.canParse(address) ? new URL(address).host : '';
+  if (!host)
+    throw new Error(
+      `"${value}" isn't a host name. Enter one like git.example.com.`,
+    );
+
+  return host;
+}
+
 /**
  * Every secret, in `auth.json` next to the settings, readable only by the user (0600). Values go through the host's
  * cipher: stored as they are on desktop, encrypted with a given key on a headless host.
@@ -244,8 +257,8 @@ interface StoredSettings {
 interface StoredAuth {
   /** API keys, by credential id. */
   credentials?: Record<string, string>;
-  /** Daytona's API key and the git token its sandboxes use. */
-  daytona?: {apiKey?: string; gitToken?: string};
+  /** Daytona's API key, the git token its sandboxes use, and the one host that token is for (absent: GitHub). */
+  daytona?: {apiKey?: string; gitToken?: string; gitTokenHost?: string};
   /** Values for `${NAME}` in MCP server configs. */
   mcpSecrets?: Record<string, string>;
   /** OAuth registrations and tokens for MCP servers, by server URL. */
@@ -752,23 +765,30 @@ export class SettingsStore {
   }
 
   /** Daytona's connection, decrypted, or undefined when no API key is saved. */
-  get daytona():
-    | {apiKey: string; apiUrl?: string; gitToken?: string}
-    | undefined {
+  get daytona(): {apiKey: string; apiUrl?: string} | undefined {
     const d = this.data.daytona;
     const apiKey = this.decrypt(this.auth.daytona?.apiKey);
     if (!apiKey) return undefined;
-    const gitToken = this.decrypt(this.auth.daytona?.gitToken);
 
-    return {
-      apiKey,
-      ...(d?.apiUrl && {apiUrl: d.apiUrl}),
-      ...(gitToken && {gitToken}),
-    };
+    return {apiKey, ...(d?.apiUrl && {apiUrl: d.apiUrl})};
   }
 
-  /** The GitHub token cloud machines clone and push with, decrypted; saved apart from the Daytona key. */
-  get gitToken(): string | undefined {
+  /** The one host the git token is for: the one saved with it, else GitHub, as for `gh auth token`. */
+  get gitTokenHost(): string {
+    return this.auth.daytona?.gitTokenHost ?? 'github.com';
+  }
+
+  get hasGitToken(): boolean {
+    return Boolean(this.decrypt(this.auth.daytona?.gitToken));
+  }
+
+  /**
+   * The git token cloud machines clone and push with, if `host` (`URL.host`) is the one it's for. It's only read
+   * through here, so it can't be sent anywhere else.
+   */
+  gitTokenFor(host: string): string | undefined {
+    if (host !== this.gitTokenHost) return undefined;
+
     return this.decrypt(this.auth.daytona?.gitToken) || undefined;
   }
 
@@ -1044,6 +1064,10 @@ export class SettingsStore {
       throw new Error(
         'Script mode and Mods run code inside the server, so they stay off while agents work in a sandbox box.',
       );
+    // Read before anything changes: a host that isn't one refuses the whole update.
+    const gitTokenHost = u.gitTokenHost?.trim()
+      ? gitHostName(u.gitTokenHost)
+      : undefined;
     if (u.policy !== undefined) this.data.policy = u.policy;
     if (u.sandbox !== undefined) this.data.sandbox = u.sandbox;
     if (u.network !== undefined) this.data.network = u.network;
@@ -1096,6 +1120,7 @@ export class SettingsStore {
       u.daytonaApiKey !== undefined ||
       u.daytonaApiUrl !== undefined ||
       u.gitToken !== undefined ||
+      u.gitTokenHost !== undefined ||
       u.defaultPlacement !== undefined ||
       u.machineSize !== undefined
     ) {
@@ -1109,6 +1134,12 @@ export class SettingsStore {
 
       if (u.daytonaApiKey !== undefined) set('apiKey', u.daytonaApiKey);
       if (u.gitToken !== undefined) set('gitToken', u.gitToken);
+
+      // A token saved without a host is GitHub's: it never takes over the host of the one it replaces.
+      if (u.gitToken !== undefined || u.gitTokenHost !== undefined) {
+        if (gitTokenHost) secrets.gitTokenHost = gitTokenHost;
+        else delete secrets.gitTokenHost;
+      }
 
       if (u.daytonaApiUrl !== undefined) {
         if (u.daytonaApiUrl?.trim()) d.apiUrl = u.daytonaApiUrl.trim();
@@ -2229,7 +2260,8 @@ export class SettingsStore {
         hasApiKey: Boolean(this.decrypt(this.auth.daytona?.apiKey)),
         apiUrl: this.data.daytona?.apiUrl ?? null,
         managed: this.cloudManaged,
-        hasGitToken: Boolean(this.decrypt(this.auth.daytona?.gitToken)),
+        hasGitToken: this.hasGitToken,
+        gitTokenHost: this.gitTokenHost,
         defaultPlacement: this.defaultPlacement,
         machineSize: this.machineSize,
       },

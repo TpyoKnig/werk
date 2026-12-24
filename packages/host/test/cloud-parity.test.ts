@@ -279,7 +279,9 @@ test('cloud-only host defaults to cloud placement, isolates imports/themes, and 
         open: () => {
           throw new Error('not opened');
         },
-        gitToken: () => host.context.cloud.gitToken,
+        gitToken: h => host.context.cloud.gitToken(h),
+        gitTokenHost: () => host.context.cloud.gitTokenHost,
+        gitOrigins: async () => [],
       },
       'owner-1',
     );

@@ -167,6 +167,7 @@ test('cloud keys saved through updateSettings are kept, and only reported as set
     apiUrl: null,
     managed: true,
     hasGitToken: true,
+    gitTokenHost: 'github.com',
     defaultPlacement: 'cloud',
     machineSize: 'medium',
   });

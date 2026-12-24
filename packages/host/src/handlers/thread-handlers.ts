@@ -1357,7 +1357,7 @@ export function threadHandlers(
             locks: ctx.gitLocks,
             projectId: at.projectId,
           },
-          () => ctx.cloud.gitToken,
+          () => ctx.cloud.gitToken('github.com'),
         );
 
       return new LocalThreadGit({
@@ -1379,7 +1379,7 @@ export function threadHandlers(
           locks: ctx.gitLocks,
           projectId: meta.projectId,
         },
-        () => ctx.cloud.gitToken,
+        () => ctx.cloud.gitToken('github.com'),
       );
 
     return new LocalThreadGit({

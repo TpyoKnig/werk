@@ -362,6 +362,8 @@ export const SettingsView = z.object({
     managed: z.boolean().optional(),
     /** A token for cloning and pushing private repositories from a cloud sandbox. */
     hasGitToken: z.boolean(),
+    /** The only host that token is sent to. Absent from older hosts, which have no such limit. */
+    gitTokenHost: z.string().optional(),
     /** Account-wide default for where new threads run when signed in (or Cloud is enabled). */
     defaultPlacement: ThreadPlacementDefault,
     /** Account-wide default cloud sandbox machine size. */
