@@ -263,7 +263,17 @@ export async function startEmbeddedPostgres(options: {
           ]
         : []),
     ],
-    onLog: options.onLog ?? (() => {}),
+    onLog: line => {
+      const text = String(line ?? '');
+
+      for (const entry of text.split(/\r?\n/)) {
+        const trimmed = entry.trim();
+        if (trimmed) errorLines.push(trimmed);
+      }
+
+      if (errorLines.length > 20) errorLines.splice(0, errorLines.length - 20);
+      options.onLog?.(text);
+    },
     onError: err => {
       const text = err instanceof Error ? err.message : String(err ?? '');
 
