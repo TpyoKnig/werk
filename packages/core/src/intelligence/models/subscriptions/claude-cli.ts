@@ -562,7 +562,7 @@ function runClaude(
 
   return new Promise((resolve, reject) => {
     const invocation = claudeInvocation(command);
-    execFile(
+    const child = execFile(
       invocation.file,
       [...invocation.args, ...args],
       {
@@ -601,6 +601,8 @@ function runClaude(
         });
       },
     );
+
+    child.stdin?.end();
   });
 }
 
@@ -948,6 +950,14 @@ export async function claudeSignIn(input: {
 
       return planCredential(status, configDir);
     }
+
+    if (!verified.authFailure) {
+      throw new ClaudeCliError(
+        'login-failed',
+        'Could not verify your Claude Code session. Check your connection and try again.',
+        verified.detail,
+      );
+    }
   }
 
   return new Promise<ClaudeCliAuth>((resolve, reject) => {
@@ -1065,6 +1075,8 @@ export async function claudeSignIn(input: {
             return;
           }
 
+          clearAccountCheckCache(command, configDir);
+
           void verifyPlanSession(command, configDir, input.signal).then(
             verified => {
               if (input.signal.aborted || settled) {
@@ -1074,11 +1086,15 @@ export async function claudeSignIn(input: {
               }
 
               if (!verified.ok) {
+                const message = verified.authFailure
+                  ? 'Claude sign-in finished, but the session was rejected. Run `claude auth login` and try again.'
+                  : 'Claude sign-in finished, but we could not verify the session. Check your connection and try again.';
+
                 finish(() =>
                   reject(
                     new ClaudeCliError(
                       'login-failed',
-                      'Claude sign-in finished, but the session was rejected. Run `claude auth login` and try again.',
+                      message,
                       verified.detail ?? loginDetail(code, output),
                     ),
                   ),
@@ -1087,7 +1103,6 @@ export async function claudeSignIn(input: {
                 return;
               }
 
-              clearAccountCheckCache(command, configDir);
               finish(() => resolve(cred));
             },
             error => {

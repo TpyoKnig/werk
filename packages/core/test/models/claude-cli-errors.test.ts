@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
-import {chmodSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
@@ -420,5 +426,116 @@ if (args[0] === '-p') {
   } finally {
     fake.done();
     rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('claudeSignIn reports a retryable error instead of forcing login when pre-check verification is inconclusive', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'loop-claude-inconclusive-'));
+  const loginCalledFile = join(dir, 'login-called');
+  const fake = fakeClaude(`
+import {writeFileSync} from 'node:fs';
+if (args[0] === 'auth' && args[1] === 'status') {
+  console.log(JSON.stringify({loggedIn: true, authMethod: 'claude.ai', email: 'valid@example.com', subscriptionType: 'pro'}));
+  process.exit(0);
+}
+if (args[0] === 'auth' && args[1] === 'login') {
+  writeFileSync(${JSON.stringify(loginCalledFile)}, '1', 'utf8');
+  process.exit(0);
+}
+if (args[0] === '-p') {
+  console.error('ETIMEDOUT: connect timed out');
+  process.exit(1);
+}
+`);
+
+  try {
+    await assert.rejects(
+      () =>
+        claudeSignIn({
+          signal: new AbortController().signal,
+          command: fake.path,
+        }),
+      error => {
+        assert.ok(error instanceof ClaudeCliError);
+        assert.equal(error.code, 'claude-cli.login-failed');
+        assert.match(error.message, /could not verify/i);
+
+        return true;
+      },
+    );
+
+    assert.equal(existsSync(loginCalledFile), false);
+  } finally {
+    fake.done();
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('claudeSignIn reports a retryable error when post-login verification is inconclusive', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'loop-claude-post-inconclusive-'));
+  const loggedInFile = join(dir, 'logged-in');
+  const fake = fakeClaude(`
+import {existsSync, writeFileSync} from 'node:fs';
+const loggedIn = existsSync(${JSON.stringify(loggedInFile)});
+if (args[0] === 'auth' && args[1] === 'status') {
+  console.log(JSON.stringify(loggedIn ? {loggedIn: true, authMethod: 'claude.ai', email: 'fresh@example.com', subscriptionType: 'pro'} : {loggedIn: false}));
+  process.exit(0);
+}
+if (args[0] === 'auth' && args[1] === 'login') {
+  writeFileSync(${JSON.stringify(loggedInFile)}, '1', 'utf8');
+  process.exit(0);
+}
+if (args[0] === '-p') {
+  console.error('ECONNRESET');
+  process.exit(1);
+}
+`);
+
+  try {
+    await assert.rejects(
+      () =>
+        claudeSignIn({
+          signal: new AbortController().signal,
+          command: fake.path,
+        }),
+      error => {
+        assert.ok(error instanceof ClaudeCliError);
+        assert.equal(error.code, 'claude-cli.login-failed');
+        assert.match(error.message, /could not verify/i);
+        assert.doesNotMatch(error.message, /rejected/i);
+
+        return true;
+      },
+    );
+  } finally {
+    fake.done();
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('claudeSignIn closes child stdin during verification so CLIs waiting on EOF do not hang', async () => {
+  const fake = fakeClaude(`
+if (args[0] === 'auth' && args[1] === 'status') {
+  console.log(JSON.stringify({loggedIn: true, authMethod: 'claude.ai', email: 'eof@example.com', subscriptionType: 'pro'}));
+  process.exit(0);
+}
+if (args[0] === '-p') {
+  process.stdin.resume();
+  process.stdin.on('end', () => {
+    console.log(JSON.stringify({type: 'result', subtype: 'success', is_error: false, result: 'OK'}));
+    process.exit(0);
+  });
+}
+`);
+
+  try {
+    const auth = await claudeSignIn({
+      signal: new AbortController().signal,
+      command: fake.path,
+    });
+
+    assert.equal(auth.email, 'eof@example.com');
+  } finally {
+    fake.done();
   }
 });
