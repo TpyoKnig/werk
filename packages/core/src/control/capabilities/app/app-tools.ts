@@ -99,7 +99,7 @@ export function appTools(opts: AppToolsOptions): ToolProvider {
     : '';
 
   const projectMoves = opts.projects
-    ? ` To move a whole worktree between projects in this workspace, use ${APP_TOOLS.worktree} show then move_to_project, not switch or ${APP_TOOLS.project}. This changes project membership only.`
+    ? ` To move a whole worktree between projects in this workspace, use ${APP_TOOLS.worktree} show then move_to_project, not switch or ${APP_TOOLS.project}. This changes project membership only. A new worktree${opts.threads ? ' or thread' : ''} stays in this thread's project unless you pass project to ${APP_TOOLS.worktree} create${opts.threads ? ` or in_project to ${APP_TOOLS.thread} start` : ''}.`
     : '';
 
   const worktree = opts.worktree

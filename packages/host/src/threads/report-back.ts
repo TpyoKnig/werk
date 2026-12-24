@@ -27,7 +27,7 @@ export interface WorkOutcome {
 }
 
 /**
- * The one way delegated work reports back, for a thread a bot handed work to and a project Orchestrator's child alike.
+ * The one way delegated work reports back, for a thread a bot handed work to.
  * Reads the turn that just finished (or its resumption), and when `parent.asked` says the parent started that work,
  * posts the message `parent.report` builds to the parent. Nothing goes back for a turn someone else started there
  * (the user's own follow-up), one the user stopped, or one cut off by the app closing, which is picked up later.

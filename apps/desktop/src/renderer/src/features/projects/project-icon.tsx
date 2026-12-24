@@ -1,3 +1,4 @@
+import {LUCIDE_ICON_NAMES} from '@n8n-werk/protocol/host-api/icons';
 import type {ProjectGlyphId} from '@n8n-werk/protocol/host-api/project-icons';
 import {
   MAX_PROJECT_IMAGE_CHARS,
@@ -53,12 +54,23 @@ import {
   Wrench,
   Zap,
 } from 'lucide-react';
-import {type DragEvent, useCallback, useEffect, useRef, useState} from 'react';
+import {
+  createElement,
+  type DragEvent,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 
 import {StackIcon} from '@/components/icons';
 import {Button} from '@/components/ui/button';
 import {Input} from '@/components/ui/input';
 import {Popover, PopoverContent, PopoverTrigger} from '@/components/ui/popover';
+import {LUCIDE_ICON_TAGS} from '@/lib/lucide-icon-tags';
+import {lucideIcon} from '@/lib/lucide-icons';
 import {keyHint} from '@/lib/shortcut-labels';
 import {moveTabFocus} from '@/lib/tab-keys';
 import {cn} from '@/lib/utils';
@@ -90,8 +102,10 @@ const LIGHT_COLORS = new Set<ProjectColor>(['blush', 'white']);
 const ON_LIGHT = '#2b2622';
 const HAIRLINE = 'inset 0 0 0 1px rgb(0 0 0 / 0.14)';
 
-/** The icon set to pick from, one drawing per id the protocol lists. */
-const GLYPHS: Record<ProjectGlyphId, LucideIcon | typeof StackIcon> = {
+type GlyphComponent = LucideIcon | typeof StackIcon;
+
+/** The first icon set, one drawing per id the protocol lists; stored ids keep these drawings even where a Lucide icon has the same name. */
+const GLYPHS: Record<ProjectGlyphId, GlyphComponent> = {
   stack: StackIcon,
   box: Box,
   package: Package,
@@ -177,6 +191,106 @@ const GLYPH_KEYWORDS: Record<ProjectGlyphId, string> = {
   feather: 'light blog writing',
   gem: 'ruby craft quality',
 };
+
+/** The drawing for a stored glyph id: the first set's, else the Lucide icon of that name (an emoji has none). */
+const glyphComponent = (id: string): GlyphComponent | undefined => {
+  const key = id.trim().toLowerCase();
+
+  return Object.hasOwn(GLYPHS, key)
+    ? GLYPHS[key as ProjectGlyphId]
+    : lucideIcon(key);
+};
+
+interface GlyphOption {
+  id: string;
+  /** For one of the first set, the Lucide name it draws (`flask` is `flask-conical`), so that name finds it too. */
+  lucideName?: string;
+  Icon: GlyphComponent;
+  /** The name as words, then its keywords and Lucide's search words, lowercased for search. */
+  words: string;
+}
+
+/**
+ * What the picker offers: the first set (with its keywords) leading, then every other Lucide icon. A Lucide icon one of
+ * the first set already draws (book-open is `book`) isn't offered twice; its search words go to that first-set icon.
+ */
+const GLYPH_OPTIONS: GlyphOption[] = (() => {
+  const first = Object.entries(GLYPHS) as [ProjectGlyphId, GlyphComponent][];
+  const lucideNameOf = new Map<GlyphComponent, string>();
+
+  for (const name of LUCIDE_ICON_NAMES) {
+    const Icon = lucideIcon(name);
+    if (Icon && !lucideNameOf.has(Icon)) lucideNameOf.set(Icon, name);
+  }
+
+  const drawn = new Set<GlyphComponent>(first.map(([, Icon]) => Icon));
+  const options: GlyphOption[] = first.map(([id, Icon]) => {
+    const lucideName = lucideNameOf.get(Icon);
+    const tags = lucideName ? (LUCIDE_ICON_TAGS[lucideName] ?? '') : '';
+
+    return {
+      id,
+      lucideName,
+      Icon,
+      words: `${id} ${GLYPH_KEYWORDS[id]} ${tags}`.toLowerCase(),
+    };
+  });
+
+  for (const name of LUCIDE_ICON_NAMES) {
+    const Icon = lucideIcon(name);
+    if (!Icon || Object.hasOwn(GLYPHS, name) || drawn.has(Icon)) continue;
+    drawn.add(Icon);
+    options.push({
+      id: name,
+      Icon,
+      words: `${name.replaceAll('-', ' ')} ${LUCIDE_ICON_TAGS[name] ?? ''}`,
+    });
+  }
+
+  return options;
+})();
+
+/**
+ * 0 for an exact name, 1 for a name starting with `q`, 2 for one containing it, 3 for a keyword starting with it,
+ * else -1. Keywords match only at a word's start, so "cat" finds cat icons and not "communication".
+ */
+function matchRank(option: GlyphOption, q: string): number {
+  const names = [option.id, option.lucideName ?? ''].map(n =>
+    n.replaceAll('-', ' '),
+  );
+
+  if (names.includes(q)) return 0;
+  if (names.some(n => n && n.startsWith(q))) return 1;
+  if (names.some(n => n.includes(q))) return 2;
+
+  return ` ${option.words}`.includes(` ${q}`) ? 3 : -1;
+}
+
+/**
+ * The options matching `needle`, best first: an exact name, then names starting with it, then names containing it,
+ * then keyword matches (Lucide's search words, so "delete" finds trash). Spaces and hyphens match each other, so
+ * "git branch" finds git-branch.
+ */
+function searchGlyphs(needle: string): GlyphOption[] {
+  const q = needle
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, ' ');
+
+  if (!q) return GLYPH_OPTIONS;
+
+  const ranked: [number, GlyphOption][] = [];
+
+  for (const option of GLYPH_OPTIONS) {
+    const rank = matchRank(option, q);
+    if (rank >= 0) ranked.push([rank, option]);
+  }
+
+  return ranked.sort((a, b) => a[0] - b[0]).map(([, option]) => option);
+}
+
+/** How many icons the grid draws at first, and adds each time it's scrolled near its end (12 rows of 8). */
+const GLYPH_PAGE = 96;
 
 const colorOf = (color: string | undefined) =>
   COLOR_HEX[color as ProjectColor] ?? COLOR_HEX.gray;
@@ -332,25 +446,27 @@ function GlyphMark({
         style={{width: size, height: size}}
       />
     );
-  // An emoji is not in the set.
-  const Glyph = (GLYPHS as Partial<Record<string, LucideIcon>>)[icon.glyph];
-  if (Glyph)
-    return (
-      <Glyph
-        size={size}
-        strokeWidth={strokeWidth ?? (onTile ? 2.25 : 2)}
-        className="shrink-0"
-        style={{
-          color:
-            colorOverride ??
-            (!onTile
-              ? colorOf(icon.color)
-              : LIGHT_COLORS.has(icon.color)
-                ? ON_LIGHT
-                : '#ffffff'),
-        }}
-      />
-    );
+  // An emoji has no drawing and shows as text. A name with none (an icon Lucide dropped) shows the stack, not its letters.
+  const glyph =
+    glyphComponent(icon.glyph) ??
+    (/^[a-z0-9-]+$/i.test(icon.glyph) ? StackIcon : undefined);
+
+  if (glyph)
+    // Drawn like a Lucide icon; the stack takes the same props.
+    return createElement(glyph as LucideIcon, {
+      size,
+      strokeWidth: strokeWidth ?? (onTile ? 2.25 : 2),
+      className: 'shrink-0',
+      style: {
+        color:
+          colorOverride ??
+          (!onTile
+            ? colorOf(icon.color)
+            : LIGHT_COLORS.has(icon.color)
+              ? ON_LIGHT
+              : '#ffffff'),
+      },
+    });
 
   return (
     <span
@@ -450,13 +566,19 @@ export function ProjectIconPicker({
   const fileInput = useRef<HTMLInputElement>(null);
 
   const color: ProjectColor = value?.color ?? 'gray';
-  const needle = query.trim().toLowerCase();
-  const glyphs = (
-    Object.entries(GLYPHS) as [ProjectGlyphId, LucideIcon | typeof StackIcon][]
-  ).filter(
-    ([id]) =>
-      id.includes(needle) || GLYPH_KEYWORDS[id].toLowerCase().includes(needle),
-  );
+  const needle = useDeferredValue(query);
+  const glyphs = useMemo(() => searchGlyphs(needle), [needle]);
+  // ~1,900 icons is too many to draw at once, so the grid grows as it's scrolled.
+  // A new search starts again from the first page.
+  const [page, setPage] = useState({needle, shown: GLYPH_PAGE});
+  const shown = page.needle === needle ? page.shown : GLYPH_PAGE;
+  const grid = useRef<HTMLDivElement>(null);
+  const selectedGlyph =
+    !value?.image && value?.glyph ? glyphComponent(value.glyph) : undefined;
+
+  useEffect(() => {
+    grid.current?.scrollTo({top: 0});
+  }, [needle]);
 
   const glyphPreviewColor =
     color === 'white'
@@ -527,6 +649,8 @@ export function ProjectIconPicker({
 
         if (nextOpen) {
           setUploadError(null);
+          setQuery('');
+          setPage({needle: '', shown: GLYPH_PAGE});
           setTab(value?.image ? 'image' : 'icon');
         }
       }}
@@ -630,6 +754,8 @@ export function ProjectIconPicker({
                       }
 
                       setQuery(e.target.value);
+                      // Back to the first page, or clearing a search would draw every icon scrolled to before.
+                      setPage({needle: e.target.value, shown: GLYPH_PAGE});
                     }}
                   />
                 </div>
@@ -673,14 +799,26 @@ export function ProjectIconPicker({
                 ))}
               </div>
 
-              <div className="grid max-h-[184px] grid-cols-8 gap-1 overflow-y-auto pr-0.5">
+              <div
+                ref={grid}
+                className="grid max-h-[184px] grid-cols-8 gap-1 overflow-y-auto pr-0.5"
+                onScroll={e => {
+                  const el = e.currentTarget;
+                  if (
+                    shown < glyphs.length &&
+                    el.scrollTop + el.clientHeight > el.scrollHeight - 120
+                  )
+                    setPage({needle, shown: shown + GLYPH_PAGE});
+                }}
+              >
                 {glyphs.length === 0 && (
                   <p className="col-span-8 py-6 text-center type-caption text-muted-soft">
                     No icons match. Paste an emoji or switch to Upload image.
                   </p>
                 )}
-                {glyphs.map(([id, Glyph]) => {
-                  const selected = !value?.image && value?.glyph === id;
+                {glyphs.slice(0, shown).map(({id, Icon: Glyph}) => {
+                  // By drawing, so a saved `flask-conical` or `home` marks the `flask` or `house` button.
+                  const selected = Glyph === selectedGlyph;
 
                   return (
                     <button

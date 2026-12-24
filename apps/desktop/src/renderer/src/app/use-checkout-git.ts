@@ -5,7 +5,7 @@ import type {
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 
 import {cachedWorktreeStatus} from '@/features/sidebar';
-import {host} from '@/lib/host';
+import {host, local} from '@/lib/host';
 
 /** Aligned with `useGitState` and `useWorktreeStatus` so turn-end bursts coalesce. */
 const REFRESH_DELAY_MS = 400;
@@ -83,12 +83,23 @@ export function useCheckoutGit(
 
     shownKey.current = key;
     lastReloads.current = reloads;
-    const timer = setTimeout(load, immediate ? 0 : REFRESH_DELAY_MS);
+    let timer = setTimeout(load, immediate ? 0 : REFRESH_DELAY_MS);
+
+    const schedule = () => {
+      clearTimeout(timer);
+      timer = setTimeout(load, REFRESH_DELAY_MS);
+    };
+
+    // Another thread or terminal committing/pulling in the same checkout updates the watcher even without focus changes.
+    const offWatch =
+      placement === 'local' ? local()?.onCheckoutChanged(schedule) : undefined;
+
     window.addEventListener('focus', load);
 
     return () => {
       live = false;
       clearTimeout(timer);
+      offWatch?.();
       window.removeEventListener('focus', load);
     };
   }, [key, projectId, placement, enabled, signature, reloads]);

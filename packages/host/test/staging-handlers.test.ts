@@ -440,3 +440,25 @@ test('the first subfolder commit works with a file outside staged and edited aga
 
   await host.dispose(0);
 });
+
+test('commitChanges is refused while a merge is pending, so the merge keeps the files the thread did not touch', async () => {
+  const {host, app, id} = await setup();
+  sh(app, 'checkout', '-qb', 'side');
+  writeFileSync(join(app, 'a.txt'), 'side\n');
+  writeFileSync(join(app, 'feature.txt'), 'side\n');
+  sh(app, 'add', '.');
+  sh(app, 'commit', '-qm', 'side');
+  sh(app, 'checkout', '-q', 'main');
+  sh(app, 'merge', '-q', '--no-ff', '--no-commit', 'side');
+  const head = sh(app, 'rev-parse', 'HEAD');
+
+  await assert.rejects(
+    async () => host.handlers.commitChanges(id, ['a.txt'], 'merge'),
+    /middle of a merge/,
+  );
+
+  assert.equal(sh(app, 'rev-parse', 'HEAD'), head);
+  sh(app, 'rev-parse', '-q', '--verify', 'MERGE_HEAD');
+
+  await host.dispose(0);
+});

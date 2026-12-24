@@ -10,7 +10,7 @@ import type {
 /** A message as it goes out, with its attachments already saved with the thread. */
 export type OutgoingMessage = Pick<
   QueuedMessage,
-  'text' | 'attachments' | 'intent' | 'external'
+  'text' | 'attachments' | 'intent' | 'external' | 'typed'
 > & {
   /** Set when this message replaced an earlier one via rewind-and-resend. */
   edited?: true;

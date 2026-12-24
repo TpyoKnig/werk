@@ -145,10 +145,10 @@ const Input = z.object({
     .object({
       glyph: z
         .string()
-        .max(40)
+        .max(64)
         .optional()
         .describe(
-          'Icon glyph: stack, box, package, rocket, code, terminal, globe, server, database, cloud, cpu, smartphone, layout, bot, brain, sparkles, zap, bug, wrench, puzzle, flask, book, pen, palette, camera, music, gamepad, cart, briefcase, users, target, compass, anchor, lock, heart, star, flame, leaf, feather, gem.',
+          'Icon glyph: any Lucide icon name in kebab-case (e.g. rocket, git-branch, chart-line, flask-conical; see lucide.dev/icons), stack (the default), or a single emoji.',
         ),
       color: z
         .string()

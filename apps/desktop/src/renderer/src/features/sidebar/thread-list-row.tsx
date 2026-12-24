@@ -6,6 +6,8 @@ import {
   Link2OffIcon,
   LinkIcon,
   PencilIcon,
+  PinIcon,
+  PinOffIcon,
 } from 'lucide-react';
 import {memo, type ReactNode, useContext, useRef, useState} from 'react';
 
@@ -53,7 +55,7 @@ import {useThreadTopicHover} from './use-thread-topic-hover';
 
 /**
  * A thread in a list (the sidebar's Recent, the right panel's Threads): an optional `icon` before its title, then its
- * status mark, or its age when it has none, at the end, where it stays in view beside the archive action on hover.
+ * status mark, or its age when it has none, at the end, where it stays in view beside the pin action on hover.
  * `title` is the row's tooltip, the thread's title by default. `note` is a quiet word after the title, such as its
  * board stage. A right-click opens its menu: a new sub-thread drafted under it, rename, copy its ID, and
  * archive.
@@ -112,6 +114,11 @@ export const ThreadListRow = memo(function ThreadListRow({
   // ones. The host says so for any other it refuses.
   const canSubThread =
     !thread.startedBy && !thread.archivedAt && !thread.privateTo;
+
+  const togglePin = () =>
+    void host
+      .pinThread(thread.id, !thread.pinned)
+      .catch((err: unknown) => notify(ipcErrorMessage(err), 'error'));
 
   const draftSubThread = () => {
     onOpen?.();
@@ -223,13 +230,23 @@ export const ThreadListRow = memo(function ThreadListRow({
         className="max-w-[45%] shrink"
       />
       {trailing}
+      {thread.pinned && (
+        <span
+          title="Pinned"
+          role="img"
+          aria-label="Pinned"
+          className="flex shrink-0 items-center text-muted-soft group-hover/row:hidden group-has-[[data-row-actions]_:focus-visible]/row:hidden"
+        >
+          <PinIcon size={11} />
+        </span>
+      )}
       <SidebarRowActions inline>
         <SidebarAction
-          onClick={() => void archiveThreads([thread.id])}
-          title="Archive"
-          aria-label={`Archive thread ${thread.title}`}
+          onClick={togglePin}
+          title={thread.pinned ? 'Unpin thread' : 'Pin thread'}
+          aria-label={`${thread.pinned ? 'Unpin' : 'Pin'} thread ${thread.title}`}
         >
-          <ArchiveIcon size={12} />
+          {thread.pinned ? <PinOffIcon size={12} /> : <PinIcon size={12} />}
         </SidebarAction>
       </SidebarRowActions>
       {/* After the actions, so the status mark or age stays in view on hover; a click on it opens the thread. A mark
@@ -237,6 +254,7 @@ export const ThreadListRow = memo(function ThreadListRow({
             sidebar; an age, which has no column around it, keeps 8px. */}
       <span
         role="presentation"
+        data-row-end={mark ? 'mark' : 'age'}
         className={cn(
           'flex h-full shrink-0 cursor-pointer items-center pr-2',
           mark ? 'w-6 justify-center' : 'pl-1',
@@ -289,6 +307,10 @@ export const ThreadListRow = memo(function ThreadListRow({
               </ContextMenuSubContent>
             </ContextMenuSub>
           )}
+          <ContextMenuItem onClick={togglePin}>
+            {thread.pinned ? <PinOffIcon size={13} /> : <PinIcon size={13} />}
+            {thread.pinned ? 'Unpin thread' : 'Pin thread'}
+          </ContextMenuItem>
           <ContextMenuItem onClick={() => setRenaming(true)}>
             <PencilIcon size={13} />
             Rename

@@ -16,6 +16,7 @@ import {
   GitPullRequestClosedIcon,
   LaptopIcon,
   MessageSquareIcon,
+  PlusIcon,
   Trash2Icon,
 } from 'lucide-react';
 import {
@@ -32,6 +33,11 @@ import {
   ChevronDownIcon,
   MoreIcon,
 } from '@/components/icons';
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuTrigger,
+} from '@/components/ui/context-menu';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -296,8 +302,9 @@ export function PlaceHeader({
     ? `${FINISHED_WORD[finished]}${lastActive > 0 ? ` · last active ${relativeTime(lastActive)}` : ''}`
     : null;
 
+  // A project's Threads row is a heading, not a place: it has no icon.
   const placeIcon =
-    isBoard || closedReason ? (
+    kind === 'folder' ? null : isBoard || closedReason ? (
       <Tooltip>
         <TooltipTrigger
           render={
@@ -348,7 +355,7 @@ export function PlaceHeader({
       </span>
     );
 
-  return (
+  const row = (
     <SidebarRow
       active={active}
       header={Boolean(fold)}
@@ -368,7 +375,7 @@ export function PlaceHeader({
           // Heading its threads, the place sits back as a quiet monospace section divider so the thread titles lead.
           fold
             ? cn(
-                'font-mono text-[11.5px] leading-4 font-medium tracking-[0.01em] hover:text-ink in-[[data-project-group]]:type-caption in-[[data-project-group]]:font-[450]',
+                'font-mono text-[11.5px] leading-4 font-medium tracking-[0.01em] hover:text-ink group-data-popup-open/row:text-ink in-[[data-project-group]]:type-caption in-[[data-project-group]]:font-[450]',
                 active ? 'text-ink' : 'text-muted-soft',
               )
             : 'type-small text-body-strong in-[[data-project-group]]:type-caption',
@@ -506,25 +513,37 @@ export function PlaceHeader({
                         </TooltipContent>
                       </Tooltip>
                     )}
-                    <DropdownMenu>
-                      <DropdownMenuTrigger
-                        render={
-                          <SidebarAction
-                            title={`${name} actions`}
-                            aria-label={`Actions for ${name}`}
-                          />
-                        }
+                    {kind === 'folder' ? (
+                      // A project's own threads have no checkout to act on: the one action starts a thread there.
+                      <SidebarAction
+                        title="New thread"
+                        aria-label={`New thread in ${name}`}
+                        onClick={onNewThread}
                       >
-                        <MoreIcon size={14} />
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent
-                        align="end"
-                        sideOffset={6}
-                        className="min-w-56"
-                      >
-                        {menu}
-                      </DropdownMenuContent>
-                    </DropdownMenu>
+                        <PlusIcon size={14} />
+                      </SidebarAction>
+                    ) : (
+                      <DropdownMenu>
+                        <DropdownMenuTrigger
+                          render={
+                            <SidebarAction
+                              title={`${name} actions`}
+                              aria-label={`Actions for ${name}`}
+                            />
+                          }
+                        >
+                          <MoreIcon size={14} />
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent
+                          align="end"
+                          sideOffset={6}
+                          finalFocus={false}
+                          className="min-w-56"
+                        >
+                          {menu}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    )}
                   </span>
                 </span>
               )}
@@ -586,6 +605,7 @@ export function PlaceHeader({
             <DropdownMenuContent
               align="end"
               sideOffset={6}
+              finalFocus={false}
               className="min-w-56"
             >
               {menu}
@@ -594,6 +614,17 @@ export function PlaceHeader({
         </SidebarRowActions>
       )}
     </SidebarRow>
+  );
+
+  if (renaming || removing || !menu) return row;
+
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger render={row} />
+      <ContextMenuContent finalFocus={false} className="min-w-56">
+        {menu}
+      </ContextMenuContent>
+    </ContextMenu>
   );
 }
 

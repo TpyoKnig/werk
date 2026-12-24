@@ -57,8 +57,6 @@ export const Question = z
       .boolean()
       .optional()
       .describe('choice: the user may pick several.'),
-    /** Project orchestrator: numbered thread titles with “place: prompt” descriptions, where place says where it starts. */
-    threadPlan: z.literal(true).optional(),
     recommended: Label.optional().describe(
       "choice: the label of the option you'd pick.",
     ),

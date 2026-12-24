@@ -24,12 +24,6 @@ export interface LocalSandboxOptions {
   maxOutputBytes?: number;
   /** Extra folders mounted read-only inside the Linux sandbox (e.g. learned skill directories). */
   readOnly?: readonly string[];
-  /**
-   * Nothing in the mounts or approved folders can be written: `writeFile` throws, and commands run only under OS
-   * isolation that keeps them out of those folders (temp dirs stay writable) and that no command can leave. Without
-   * such isolation commands are refused; files can still be read.
-   */
-  readOnlyMounts?: boolean;
   /** Saved outputs and job logs belonging to this thread, shared across its Bubblewrap sessions. */
   toolOutputFiles?: Set<string>;
 }

@@ -1,6 +1,10 @@
+import {isLucideIconName} from './icons.ts';
 import type {ProjectColor, ProjectIcon} from './types.ts';
 
-/** The icon set a project's glyph is picked from, which the renderer draws; ids are stored, so never rename one. */
+/**
+ * The first icon set a project's glyph was picked from, which the renderer draws; ids are stored, so never rename one.
+ * Some (`book`, `pen`, `gamepad`) are also Lucide names but keep drawing the icon they always did.
+ */
 export const PROJECT_GLYPHS = [
   'stack',
   'box',
@@ -44,6 +48,27 @@ export const PROJECT_GLYPHS = [
   'gem',
 ] as const;
 export type ProjectGlyphId = (typeof PROJECT_GLYPHS)[number];
+
+const FIRST_GLYPHS = new Set<string>(PROJECT_GLYPHS);
+
+/** Whether `glyph` is a single emoji (a flag or ZWJ sequence counts as one). */
+export function isEmojiGlyph(glyph: string): boolean {
+  const segments = [
+    ...new Intl.Segmenter(undefined, {granularity: 'grapheme'}).segment(glyph),
+  ];
+
+  return (
+    segments.length === 1 &&
+    /\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(glyph)
+  );
+}
+
+/** Whether a project icon can use `glyph`: one of the original ids, any Lucide icon name (kebab-case), or an emoji. */
+export function isProjectGlyph(glyph: string): boolean {
+  return (
+    FIRST_GLYPHS.has(glyph) || isLucideIconName(glyph) || isEmojiGlyph(glyph)
+  );
+}
 
 /** `stack` is the icon of a project without one, so a random pick is never it. */
 const RANDOM_GLYPHS = PROJECT_GLYPHS.filter(g => g !== 'stack');

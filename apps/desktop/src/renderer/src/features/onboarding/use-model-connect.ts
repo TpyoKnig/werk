@@ -18,7 +18,11 @@ import {
   type ProviderId,
   type ProviderRow,
 } from './connect-step';
-import {defaultModel, MAJOR_PROVIDERS, providerForKey} from './default-model';
+import {
+  defaultModel,
+  MAJOR_PROVIDERS,
+  providerToSwitchTo,
+} from './default-model';
 
 /** The providers shown in the segmented picker; the rest sit behind "All providers". */
 const PINNED: readonly {
@@ -347,11 +351,10 @@ export function useModelConnect({
   const handleKeyChange = useCallback(
     (v: string) => {
       setApiKey(v);
-      const detected = providerForKey(v);
+      const detected = providerToSwitchTo(v, provider);
 
       if (
         detected &&
-        detected !== provider &&
         (detected !== 'openrouter' ||
           catalogProviders.some(c => c.id === 'openrouter'))
       ) {

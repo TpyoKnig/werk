@@ -42,6 +42,7 @@ interface CachedThreadSummary {
   projectId: string;
   worktreeId: string | null;
   unread: boolean;
+  pinned: boolean;
   archivedAt: number | null;
   interrupted: boolean;
   failed: boolean;
@@ -75,6 +76,7 @@ function toThreadSummary(ctx: ThreadViewCtx, t: ThreadMeta): ThreadSummaryItem {
       cached.projectId === t.projectId &&
       cached.worktreeId === t.worktreeId &&
       cached.unread === unread &&
+      cached.pinned === Boolean(t.pinned) &&
       cached.archivedAt === archivedAt &&
       cached.interrupted === interrupted &&
       cached.failed === failed &&
@@ -109,6 +111,7 @@ function toThreadSummary(ctx: ThreadViewCtx, t: ThreadMeta): ThreadSummaryItem {
       projectId: t.projectId,
       worktreeId: t.worktreeId,
       unread,
+      pinned: Boolean(t.pinned),
       archivedAt,
       interrupted,
       failed,
@@ -207,6 +210,8 @@ export function workspaceView(
         t.projectId === activeProjectId ||
         t.id === activeThreadId ||
         t.unread ||
+        // A pinned thread stays at the top of its project however old it is.
+        (t.pinned && !t.archivedAt) ||
         t.interrupted ||
         t.failed ||
         ctx.threads.status(t.id) !== 'idle' ||

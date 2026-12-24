@@ -38,6 +38,7 @@ import {runningTurnPrompt} from './running-turn-prompt';
 import {SessionCache} from './session-cache';
 import {shareStructure} from './share-structure';
 import {onlyProgress, onlyStreams, TranscriptStore} from './transcript-store';
+import type {Chimed} from './use-next-needy';
 
 /** How far behind the transcript the shell's copy may be when only subagents' progress changed. */
 const SHELL_LAG_MS = 250;
@@ -144,6 +145,8 @@ export function useAppState(callbacks: Callbacks) {
   const botProjects = useRef<ReadonlySet<string>>(new Set());
   const mutedBotProjects = useRef<ReadonlySet<string>>(new Set());
   const mutedBotIds = useRef<ReadonlySet<string>>(new Set());
+  // The last chime, so the title bar can say which thread it was.
+  const [chimed, setChimed] = useState<Chimed | null>(null);
   // A message on its way to starting a turn, before the transcript shows the agent running.
   const [sending, setSending] = useState(false);
   const attemptRef = useRef<{stopped: boolean} | null>(null);
@@ -911,7 +914,12 @@ export function useAppState(callbacks: Callbacks) {
         else if (finished.every(isBot)) kind = 'bot';
         else kind = 'thread';
 
-        playChime(kind);
+        if (playChime(kind)) {
+          // The thread the sound was picked for, when several finished at once.
+          const candidates = negative.length ? negative : finished;
+          const heard = candidates.find(t => !isBot(t)) ?? candidates[0]!;
+          setChimed({threadId: heard.id});
+        }
       }
 
       lastWorkspace.current = next;
@@ -948,7 +956,8 @@ export function useAppState(callbacks: Callbacks) {
    * Sends a message. If the user stops it before a turn starts, the message is given back through `restored`; messages
    * the app wrote (with an intent) are just dropped. With `threadId` it goes to that thread even if another one was
    * opened since it was asked for, e.g. an agent commit that waited for git to stage its files. Resolves whether a
-   * turn started with it.
+   * turn started with it. `typed` is passed only by the composer, for text the user wrote there: never for a prompt
+   * the app wrote.
    */
   const send = useCallback(
     async (
@@ -956,6 +965,7 @@ export function useAppState(callbacks: Callbacks) {
       attachments: PendingAttachment[],
       intent?: MessageIntent,
       threadId?: string | null,
+      typed?: boolean,
     ): Promise<boolean> => {
       const attempt = {stopped: false};
       attemptRef.current = attempt;
@@ -984,6 +994,8 @@ export function useAppState(callbacks: Callbacks) {
           projectId &&
           !ws.activeThreadId &&
           !ws.activeWorktreeId &&
+          // A thread started in a project keeps to the main checkout.
+          !ws.activeDraftGroupId &&
           freshWorktree(projectId, placement),
         );
 
@@ -992,6 +1004,7 @@ export function useAppState(callbacks: Callbacks) {
           attachments: inputs,
           ...(intent ? {intent} : {}),
           ...(wantFresh ? {freshWorktree: true} : {}),
+          ...(typed && !intent ? {typed: true as const} : {}),
         };
 
         const started = await (threadId
@@ -1046,6 +1059,8 @@ export function useAppState(callbacks: Callbacks) {
       intent?: MessageIntent,
       mode?: MessageWhileRunning,
       threadId?: string | null,
+      /** As for `send`: only the composer passes it. */
+      typed?: boolean,
     ): Promise<boolean> => {
       try {
         await host.queueMessage({
@@ -1054,6 +1069,7 @@ export function useAppState(callbacks: Callbacks) {
           ...(intent ? {intent} : {}),
           ...(mode ? {mode} : {}),
           ...(threadId ? {threadId} : {}),
+          ...(typed && !intent ? {typed: true as const} : {}),
         });
 
         return true;
@@ -1215,6 +1231,7 @@ export function useAppState(callbacks: Callbacks) {
     settings,
     setSettings,
     workspace,
+    chimed,
     session,
     loadError,
     retryLoad,

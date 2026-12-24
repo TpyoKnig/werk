@@ -149,7 +149,31 @@ export function useGitState(
     [key],
   );
 
-  const [busy, setBusy] = useState<GitActions['busy']>(null);
+  // Track in-flight actions per thread/checkout so switching threads never shows another thread's spinner.
+  const [busyByKey, setBusyByKey] = useState<
+    Record<string, GitActions['busy']>
+  >({});
+
+  const busy = (key && busyByKey[key]) || null;
+
+  const setBusyFor = useCallback(
+    (opKey: string | null, action: GitActions['busy']) => {
+      if (!opKey) return;
+      setBusyByKey(prev => {
+        if ((prev[opKey] ?? null) === action) return prev;
+
+        if (action === null) {
+          const {[opKey]: _, ...rest} = prev;
+
+          return rest;
+        }
+
+        return {...prev, [opKey]: action};
+      });
+    },
+    [],
+  );
+
   // Clear a previous thread/checkout's error only when switching away, never on background checkout refreshes
   // (e.g. a failing pre-commit hook touching files would otherwise wipe its own error via the file watcher).
   const [errorState, setErrorState] = useState<{
@@ -163,13 +187,17 @@ export function useGitState(
     keyRef.current = key;
   }, [key]);
 
-  const setError = useCallback(
-    (next: GitError | null) =>
-      setErrorState({key: keyRef.current, error: next}),
+  const setErrorFor = useCallback(
+    (opKey: string | null, next: GitError | null) =>
+      setErrorState({key: opKey, error: next}),
     [],
   );
 
-  const clearError = useCallback(() => setError(null), [setError]);
+  const clearError = useCallback(
+    () => setErrorFor(keyRef.current, null),
+    [setErrorFor],
+  );
+
   const [version, setVersion] = useState(0);
   const [indexVersion, setIndexVersion] = useState(0);
   const outside = useCheckoutWatch(at);
@@ -214,18 +242,24 @@ export function useGitState(
     Boolean(threadId && paths) && state === null && answered !== asked;
 
   // Keep volatile inputs in a ref so action callbacks keep stable identities across renders.
-  const latestRef = useRef({at, threadId, paths, setState});
+  const latestRef = useRef({at, key, threadId, paths, setState});
 
   useLayoutEffect(() => {
-    latestRef.current = {at, threadId, paths, setState};
-  }, [at, threadId, paths, setState]);
+    latestRef.current = {at, key, threadId, paths, setState};
+  }, [at, key, threadId, paths, setState]);
 
   const commit = useCallback(
     async (message: string, shared?: SharedChoice) => {
-      const {threadId: tid, paths: p, setState: set} = latestRef.current;
+      const {
+        key: opKey,
+        threadId: tid,
+        paths: p,
+        setState: set,
+      } = latestRef.current;
+
       if (!tid || !p) return false;
-      setBusy('commit');
-      setError(null);
+      setBusyFor(opKey, 'commit');
+      setErrorFor(opKey, null);
 
       try {
         set(await host.commitChanges(tid, p.split('\n'), message, shared));
@@ -234,14 +268,14 @@ export function useGitState(
 
         return true;
       } catch (err) {
-        setError({action: 'commit', message: ipcErrorMessage(err)});
+        setErrorFor(opKey, {action: 'commit', message: ipcErrorMessage(err)});
 
         return false;
       } finally {
-        setBusy(null);
+        setBusyFor(opKey, null);
       }
     },
-    [setError],
+    [setBusyFor, setErrorFor],
   );
 
   const sharedChanges = useCallback(async () => {
@@ -257,44 +291,44 @@ export function useGitState(
 
   const stageForAgent = useCallback(
     async (shared: SharedChoice, others?: 'include' | 'unstage') => {
-      const {threadId: tid, paths: p} = latestRef.current;
+      const {key: opKey, threadId: tid, paths: p} = latestRef.current;
       if (!tid || !p) return null;
-      setBusy('agent');
-      setError(null);
+      setBusyFor(opKey, 'agent');
+      setErrorFor(opKey, null);
 
       try {
         return await host.stageForAgent(tid, p.split('\n'), shared, others);
       } catch (err) {
-        setError({action: 'agent', message: ipcErrorMessage(err)});
+        setErrorFor(opKey, {action: 'agent', message: ipcErrorMessage(err)});
 
         return null;
       } finally {
-        setBusy(null);
+        setBusyFor(opKey, null);
       }
     },
-    [setError],
+    [setBusyFor, setErrorFor],
   );
 
   const push = useCallback(async () => {
-    const {at: curAt, paths: p, setState: set} = latestRef.current;
+    const {at: curAt, key: opKey, paths: p, setState: set} = latestRef.current;
     if (!curAt) return;
-    setBusy('push');
-    setError(null);
+    setBusyFor(opKey, 'push');
+    setErrorFor(opKey, null);
 
     try {
       set(await host.pushChanges(curAt, p ? p.split('\n') : []));
     } catch (err) {
-      setError({action: 'push', message: ipcErrorMessage(err)});
+      setErrorFor(opKey, {action: 'push', message: ipcErrorMessage(err)});
     } finally {
-      setBusy(null);
+      setBusyFor(opKey, null);
     }
-  }, [setError]);
+  }, [setBusyFor, setErrorFor]);
 
   const pull = useCallback(async () => {
-    const {at: curAt, paths: p, setState: set} = latestRef.current;
+    const {at: curAt, key: opKey, paths: p, setState: set} = latestRef.current;
     if (!curAt) return false;
-    setBusy('pull');
-    setError(null);
+    setBusyFor(opKey, 'pull');
+    setErrorFor(opKey, null);
 
     try {
       set(await host.pullChanges(curAt, p ? p.split('\n') : []));
@@ -304,26 +338,27 @@ export function useGitState(
 
       return true;
     } catch (err) {
-      setError({action: 'pull', message: ipcErrorMessage(err)});
+      setErrorFor(opKey, {action: 'pull', message: ipcErrorMessage(err)});
 
       return false;
     } finally {
-      setBusy(null);
+      setBusyFor(opKey, null);
     }
-  }, [setError]);
+  }, [setBusyFor, setErrorFor]);
 
   const discard = useCallback(
     async (files: string[], stage?: 'unstaged') => {
       const {
         at: curAt,
+        key: opKey,
         threadId: tid,
         paths: p,
         setState: set,
       } = latestRef.current;
 
       if (!curAt) return null;
-      setBusy('discard');
-      setError(null);
+      setBusyFor(opKey, 'discard');
+      setErrorFor(opKey, null);
 
       try {
         const skipped = await host.discardChanges(curAt, files, stage);
@@ -332,14 +367,14 @@ export function useGitState(
 
         return skipped;
       } catch (err) {
-        setError({action: 'discard', message: ipcErrorMessage(err)});
+        setErrorFor(opKey, {action: 'discard', message: ipcErrorMessage(err)});
 
         return null;
       } finally {
-        setBusy(null);
+        setBusyFor(opKey, null);
       }
     },
-    [setError],
+    [setBusyFor, setErrorFor],
   );
 
   /** Runs an index change, then refreshes what the index and a commit move: git state, and with a commit, the diffs. */
@@ -347,6 +382,7 @@ export function useGitState(
     async (work: (at: Checkout) => Promise<unknown>, commit = false) => {
       const {
         at: curAt,
+        key: opKey,
         threadId: tid,
         paths: p,
         setState: set,
@@ -354,8 +390,8 @@ export function useGitState(
 
       if (!curAt) return false;
       const action: GitErrorAction = commit ? 'commit' : 'stage';
-      setBusy(action);
-      setError(null);
+      setBusyFor(opKey, action);
+      setErrorFor(opKey, null);
 
       try {
         await work(curAt);
@@ -365,14 +401,14 @@ export function useGitState(
 
         return true;
       } catch (err) {
-        setError({action, message: ipcErrorMessage(err)});
+        setErrorFor(opKey, {action, message: ipcErrorMessage(err)});
 
         return false;
       } finally {
-        setBusy(null);
+        setBusyFor(opKey, null);
       }
     },
-    [setError],
+    [setBusyFor, setErrorFor],
   );
 
   const stage = useCallback(

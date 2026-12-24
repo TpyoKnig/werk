@@ -109,7 +109,7 @@ test('rejects unknown components', () => {
 test('falls back cleanly on unknown header and row mark icons while keeping known icons', () => {
   const unknown = ShowViewInput.safeParse({
     title: 'x',
-    icon: 'rocket',
+    icon: 'not-an-icon',
     spec: {},
   });
 
@@ -125,13 +125,33 @@ test('falls back cleanly on unknown header and row mark icons while keeping know
   assert.equal(known.success, true);
   if (known.success) assert.equal(known.data.icon, 'plane');
 
+  // Any Lucide icon name works too.
+  const lucide = ShowViewInput.safeParse({
+    title: 'x',
+    icon: 'git-branch',
+    spec: {},
+  });
+
+  assert.equal(lucide.success, true);
+  if (lucide.success) assert.equal(lucide.data.icon, 'git-branch');
+
+  // In any case, like mod and workspace icons.
+  const upper = ShowViewInput.safeParse({
+    title: 'x',
+    icon: ' Git-Branch ',
+    spec: {},
+  });
+
+  assert.equal(upper.success, true);
+  if (upper.success) assert.equal(upper.data.icon, 'git-branch');
+
   const markFallback = checkView({
     root: 'r',
     elements: {
       r: {type: 'Rows', children: ['row']},
       row: {
         type: 'Row',
-        props: {title: 'Deploy', mark: {icon: 'rocket', tone: 'good'}},
+        props: {title: 'Deploy', mark: {icon: 'not-an-icon', tone: 'good'}},
       },
     },
   });

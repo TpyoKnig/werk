@@ -115,6 +115,17 @@ test('images reach the model as bytes while history keeps only a reference', asy
   );
 });
 
+test('a turn records that the user typed its message only when the message says so', async () => {
+  const {events, session} = setup({image: false, pdf: false}, 2);
+  await session.handle({type: 'session.message', text: 'hi', typed: true});
+  await session.handle({type: 'session.message', text: 'generated'});
+  const started = events.filter(e => e.type === 'turn.started');
+  assert.deepEqual(
+    started.map(e => e.typed),
+    [true, undefined],
+  );
+});
+
 test("text files are inlined and files the model can't read are named with their path", async () => {
   const {model, session} = setup({image: false, pdf: false});
   await session.handle({

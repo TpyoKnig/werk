@@ -85,12 +85,7 @@ export function QueueBar({
           )}
         >
           <BotQueueHeader
-            // A project orchestrator's messages and its children's reports wait here too, and no bot sent those.
-            label={
-              botQueued.some(m => m.intent?.kind !== 'thread')
-                ? 'Bot queue'
-                : 'Queued messages'
-            }
+            label="Bot queue"
             count={botQueued.length}
             paused={botQueuePaused}
             reason={botQueuePauseReason}

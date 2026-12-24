@@ -77,13 +77,11 @@ export function threadMemoryScopes(
     return scopes;
 
   const worktreeId = thread.worktreeId;
-  const groupId =
-    thread.orchestratorGroupId ??
-    (worktreeId
-      ? project.groups?.find(
-          g => g.id !== 'default' && g.worktreeIds.includes(worktreeId),
-        )?.id
-      : thread.workspaceGroupId);
+  const groupId = worktreeId
+    ? project.groups?.find(
+        g => g.id !== 'default' && g.worktreeIds.includes(worktreeId),
+      )?.id
+    : thread.workspaceGroupId;
 
   // "No project" has no memory of its own, and neither does a named project that was deleted.
   if (

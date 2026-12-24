@@ -373,6 +373,43 @@ test('show includes current workspace settings and update applies changes', asyn
     /Unknown icon glyph/,
   );
 
+  // Any Lucide icon name (case-insensitively) and an emoji are accepted.
+  const lucidePlan = await host.plan({
+    action: 'update',
+    icon: {glyph: 'Git-Branch'},
+  });
+
+  assert.equal(lucidePlan.update?.icon?.glyph, 'git-branch');
+  const emojiPlan = await host.plan({action: 'update', icon: {glyph: '🐇'}});
+  assert.equal(emojiPlan.update?.icon?.glyph, '🐇');
+
+  // An older Lucide name works, and a saved name Lucide dropped becomes the stack on a color-only change.
+  const aliasPlan = await host.plan({action: 'update', icon: {glyph: 'home'}});
+  assert.equal(aliasPlan.update?.icon?.glyph, 'home');
+  const current = store.project(data.id)!;
+  store.updateProject(data.id, {
+    name: current.name,
+    sources: current.sources,
+    icon: {glyph: 'dropped-icon', color: 'blue'},
+  });
+
+  const droppedPlan = await host.plan({
+    action: 'update',
+    icon: {color: 'red'},
+  });
+
+  assert.equal(droppedPlan.update?.icon?.glyph, 'stack');
+
+  // A saved name in another case is the same icon, so a color-only change keeps it.
+  store.updateProject(data.id, {
+    name: current.name,
+    sources: current.sources,
+    icon: {glyph: 'Rocket', color: 'blue'},
+  });
+
+  const casedPlan = await host.plan({action: 'update', icon: {color: 'red'}});
+  assert.equal(casedPlan.update?.icon?.glyph, 'rocket');
+
   await assert.rejects(
     async () => host.plan({action: 'update', icon: {color: 'not-a-color'}}),
     /Unknown icon color/,

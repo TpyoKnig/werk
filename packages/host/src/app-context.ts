@@ -77,11 +77,6 @@ import {createGithubWriteGate} from './github-write-gate';
 import {readThemes, themesDir} from './handlers/theme-handlers';
 import {refreshLinearAfterProgress} from './issues/linear-cache';
 import {createLinearTriggers} from './issues/linear-triggers';
-import {
-  refreshOrchestratorFolders,
-  reportChildOutcome,
-} from './issues/orchestrator-context';
-import {isPastOrchestrator} from './issues/project-members';
 import {projectsEnabled} from './issues/projects-flag';
 import {createThreadOutcomes} from './issues/thread-outcomes';
 import type {MemoryWatch} from './memory-watch';
@@ -259,7 +254,6 @@ export class AppContext {
   /** Notifications for what bots need or did while the user wasn't looking. */
   readonly botNotices: BotNotices;
   /** Includes startup and final lease release, even when the session isn't running yet or anymore. */
-  private readonly orchestratorTurns = new Map<string, Promise<void>>();
   /** Active turn write-lease heartbeat timers keyed by thread id. */
   private readonly turnLeases = new Map<
     string,
@@ -502,7 +496,6 @@ export class AppContext {
         if (
           meta &&
           !meta.reviewOf &&
-          !meta.orchestratorGroupId &&
           meta.placement === 'local' &&
           !this.bots.ofProject(meta.projectId)
         ) {
@@ -791,14 +784,6 @@ export class AppContext {
             this.threads.cachedEvents(threadId),
           );
 
-        if (
-          event.type === 'turn.finished' &&
-          !event.withdrawn &&
-          store.thread(threadId)?.startedBy
-        )
-          void reportChildOutcome(this, threadId).catch(err =>
-            console.warn('Could not report delegated work', err),
-          );
         this.skillWatch.onEvent(threadId, event);
         this.bots.onThreadEvent(threadId, event);
         if (this.settings.featureFlag('mods'))
@@ -981,7 +966,6 @@ export class AppContext {
           if (
             meta &&
             !meta.reviewOf &&
-            !meta.orchestratorGroupId &&
             meta.placement === 'local' &&
             !this.bots.ofProject(meta.projectId)
           ) {
@@ -1011,8 +995,7 @@ export class AppContext {
       },
       onTurnFinished: threadId => {
         const meta = store.thread(threadId);
-        if (meta && !meta.orchestratorGroupId)
-          void this.snapshots?.request(threadId);
+        if (meta) void this.snapshots?.request(threadId);
         // The setup thread's first turn getting to the end means the machine is ready for every later cloud thread.
         const cloud = meta && store.project(meta.projectId)?.cloud;
         if (
@@ -1046,7 +1029,6 @@ export class AppContext {
         if (
           meta &&
           !meta.reviewOf &&
-          !meta.orchestratorGroupId &&
           meta.placement === 'local' &&
           !this.bots.ofProject(meta.projectId)
         ) {
@@ -1087,7 +1069,6 @@ export class AppContext {
         setImmediate(() => {
           const meta = store.thread(threadId);
           if (!meta || this.threads.running(threadId)) return;
-          if (meta.orchestratorGroupId && meta.archivedAt) return;
           const wasActive = store.activeThreadId === threadId;
           this.threads.discard(threadId);
           this.queue.clear(threadId);
@@ -1117,7 +1098,7 @@ export class AppContext {
         this.threadsIn(place).filter(id => this.threads.status(id) !== 'idle'),
       placeOf: threadId => {
         const t = store.thread(threadId);
-        if (!t || t.orchestratorGroupId) return undefined;
+        if (!t) return undefined;
         const {worktreeId} = t;
         const w = store.projectRepo.worktree(t.projectId, worktreeId);
 
@@ -1274,7 +1255,6 @@ export class AppContext {
     return this.store.threads
       .filter(
         t =>
-          !t.orchestratorGroupId &&
           t.projectId === place.projectId &&
           t.worktreeId === place.worktreeId &&
           (place.worktreeId !== null || t.placement === place.placement),
@@ -1297,7 +1277,7 @@ export class AppContext {
   /** The repositories a thread works in, wherever it runs. */
   threadRepos(threadId: string): Promise<LiveRepo[]> {
     const meta = this.store.thread(threadId);
-    if (!meta || meta.orchestratorGroupId) return Promise.resolve([]);
+    if (!meta) return Promise.resolve([]);
     if (this.isCloudThread(threadId))
       return this.cloud.repos(meta.projectId, threadId).catch(() => []);
 
@@ -1312,63 +1292,17 @@ export class AppContext {
   /** Starts a turn in the thread with a message whose attachments are already saved with it. */
   async startTurn(
     threadId: string,
-    message: OutgoingMessage,
+    {
+      text,
+      attachments,
+      intent,
+      external,
+      edited,
+      typed,
+      firstTurn,
+    }: OutgoingMessage,
     canStart?: () => boolean,
   ): Promise<void> {
-    const meta = this.store.thread(threadId);
-
-    if (meta?.orchestratorGroupId) {
-      // Don't let a queued restart even acquire a lease while deletion drains the previous turn.
-      if (
-        !this.store
-          .project(meta.projectId)
-          ?.groups?.some(g => g.id === meta.orchestratorGroupId)
-      )
-        throw new Error('This project orchestrator is no longer active.');
-      // A turn would bring it back beside the current one.
-      if (isPastOrchestrator(this.store, meta))
-        throw new Error(
-          'This Orchestrator conversation is archived. Continue in the project’s current one.',
-        );
-      const previous = this.orchestratorTurns.get(threadId);
-
-      if (previous) {
-        if (this.threads.running(threadId))
-          throw new Error('The agent is still working.');
-        await previous;
-
-        return this.startTurn(threadId, message, canStart);
-      }
-    }
-
-    const starting = this.beginTurn(threadId, message, canStart);
-
-    if (meta?.orchestratorGroupId) {
-      const done = starting
-        .then(({finished}) => finished)
-        .catch(() => {}) // Startup failures go to the caller below.
-        .finally(() => {
-          this.orchestratorTurns.delete(threadId);
-        });
-
-      this.orchestratorTurns.set(threadId, done);
-    }
-
-    await starting;
-  }
-
-  /** The group has gone: keep the session registered until turn.finished and its writes have landed. */
-  async drainOrchestrator(threadId: string): Promise<void> {
-    this.threads.liveSession(threadId)?.cancel();
-    await this.orchestratorTurns.get(threadId);
-    await this.threads.flush(threadId);
-  }
-
-  private async beginTurn(
-    threadId: string,
-    {text, attachments, intent, external, edited, firstTurn}: OutgoingMessage,
-    canStart?: () => boolean,
-  ): Promise<{finished: Promise<void>}> {
     if (this.startingTurns.has(threadId) || this.threads.running(threadId)) {
       throw new Error('The agent is still working.');
     }
@@ -1400,25 +1334,10 @@ export class AppContext {
         throw new Error('The agent is still working.');
       }
 
-      // A group may have disappeared or rotated to a newer conversation while the session was loading.
       const meta = this.store.thread(threadId);
-      if (
-        meta?.orchestratorGroupId &&
-        !this.store
-          .project(meta.projectId)
-          ?.groups?.some(g => g.id === meta.orchestratorGroupId)
-      )
-        throw new Error('This project orchestrator is no longer active.');
-      if (isPastOrchestrator(this.store, meta))
-        throw new Error(
-          'This Orchestrator conversation is archived. Continue in the project’s current one.',
-        );
 
       if (canStart && !canStart())
         throw new Error('This delivery is no longer ready.');
-
-      // Before the turn reads its folders and their instruction files: a worktree that left the project is gone.
-      if (meta?.orchestratorGroupId) refreshOrchestratorFolders(this, threadId);
 
       // Picking an archived thread back up brings it back.
       if (meta?.archivedAt) {
@@ -1468,7 +1387,7 @@ export class AppContext {
     this.pendingTurnTokens.set(threadId, turnToken);
 
     try {
-      const finished = withUsage(
+      void withUsage(
         {
           threadId,
           observer: createTelemetryAiObserver(this.telemetry),
@@ -1482,6 +1401,7 @@ export class AppContext {
               ...(intent ? {intent} : {}),
               ...(external ? {external} : {}),
               ...(edited ? {edited: true} : {}),
+              ...(typed ? {typed: true} : {}),
             },
             firstTurn,
           ),
@@ -1505,8 +1425,6 @@ export class AppContext {
 
           return this.releaseTurnLease(threadId, renewal);
         });
-
-      return {finished};
     } finally {
       this.startingTurns.delete(threadId);
     }

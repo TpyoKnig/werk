@@ -115,9 +115,7 @@ export function createThreadOutcomes(
       !t.reviewOf &&
       !t.automationId &&
       !t.archivedAt &&
-      !t.orchestratorGroupId &&
-      (!t.startedBy ||
-        Boolean(ctx.store.thread(t.startedBy)?.orchestratorGroupId)) &&
+      !t.startedBy &&
       !t.unattended &&
       !t.imported &&
       !ctx.cloudHidden(t) &&

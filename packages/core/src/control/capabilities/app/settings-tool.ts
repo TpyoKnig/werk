@@ -825,6 +825,15 @@ export function settingsAppTool(opts: SettingsAppToolOptions) {
         );
       }
 
+      case 'settings.setIconTheme': {
+        const name = p.subject ?? request.iconTheme;
+
+        return ok(
+          `The app now uses the ${name} file icon theme, in every window.${note}`,
+          `File icon theme: ${name}`,
+        );
+      }
+
       case 'settings.removeCredential': {
         const c = before.credentials.find(c => c.id === request.credentialId);
 

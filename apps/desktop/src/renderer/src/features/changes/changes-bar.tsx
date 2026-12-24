@@ -122,9 +122,8 @@ export function ChangesBar({
   }, [agentCommitting, running, uncommitted]);
 
   const committing =
-    busy === 'commit' ||
-    busy === 'agent' ||
-    (agentCommitting && uncommitted > 0);
+    (busy === 'commit' || busy === 'agent' || agentCommitting) &&
+    uncommitted > 0;
 
   // Focus on opening Commit or returning from a warning or failure, not on a Git refresh.
   const messageInput = useRef<HTMLInputElement>(null);

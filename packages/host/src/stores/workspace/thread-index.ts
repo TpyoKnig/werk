@@ -7,6 +7,18 @@ import type {WorkspaceRecords} from './workspace-records';
 
 const MAX_TITLE = 60;
 
+/** What a thread made without a first message is called until one titles it. */
+export const NEW_THREAD_TITLE = 'New thread';
+
+/** A thread's title from its first message: the first line, cut short. Empty for an empty message. */
+export function titleFrom(firstMessage: string): string {
+  const line = firstMessage.trim().split('\n')[0]!.trim();
+
+  return line.length > MAX_TITLE
+    ? `${line.slice(0, MAX_TITLE - 1).trimEnd()}…`
+    : line;
+}
+
 /** What a thread's metadata may be changed to after it's made. */
 export type ThreadPatch = Partial<
   Pick<
@@ -18,6 +30,7 @@ export type ThreadPatch = Partial<
     | 'subagentModelId'
     | 'subagentEffort'
     | 'archivedAt'
+    | 'pinned'
     | 'startedBy'
     | 'unread'
     | 'catchUp'
@@ -113,18 +126,10 @@ export class ThreadIndex {
   ): ThreadMeta {
     this.file.refresh();
     const now = Date.now();
-    if (run?.orchestratorGroupId && worktreeId)
-      throw new Error('A project orchestrator cannot work in a checkout.');
-    const line = firstMessage.trim().split('\n')[0]!.trim();
-    const title =
-      line.length > MAX_TITLE
-        ? `${line.slice(0, MAX_TITLE - 1).trimEnd()}…`
-        : line;
-
     const thread: ThreadMeta = {
       id: run?.id ?? randomUUID(),
       projectId,
-      title: title || 'New thread',
+      title: titleFrom(firstMessage) || NEW_THREAD_TITLE,
       createdAt: now,
       updatedAt: now,
       modelId,
@@ -132,9 +137,7 @@ export class ThreadIndex {
       worktreeId: worktreeId || null,
       owner: this.owner(now),
       ...(run?.workspaceGroupId && {workspaceGroupId: run.workspaceGroupId}),
-      ...(run?.orchestratorGroupId && {
-        orchestratorGroupId: run.orchestratorGroupId,
-      }),
+      ...(run?.pinned && {pinned: true}),
       ...(run?.automationId && {automationId: run.automationId}),
       ...(run?.startedBy && {startedBy: run.startedBy}),
       ...(run?.fromBot && {fromBot: true}),
@@ -262,9 +265,6 @@ export class ThreadIndex {
   setWorktree(threadIds: readonly string[], worktreeId: string | null): void {
     this.file.refresh();
 
-    if (threadIds.some(id => this.get(id)?.orchestratorGroupId))
-      throw new Error('A project orchestrator cannot move to a checkout.');
-
     for (const id of threadIds) {
       const t = this.get(id);
       if (!t) continue;
@@ -291,8 +291,6 @@ export class ThreadIndex {
     this.file.refresh();
     const t = this.get(threadId);
     if (!t) return;
-    if (t.orchestratorGroupId)
-      throw new Error('A project orchestrator cannot move projects.');
     if (t.projectId !== projectId) delete t.workspaceGroupId;
     t.projectId = projectId;
     t.worktreeId = null;

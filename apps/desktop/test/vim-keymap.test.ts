@@ -15,6 +15,7 @@ import {
   regionOf,
 } from '../src/renderer/src/features/vim/contexts.ts';
 import {hintsFor} from '../src/renderer/src/features/vim/hints.ts';
+import {readKeys} from '../src/renderer/src/features/vim/key-names.ts';
 import {applyKeymapOps} from '../src/renderer/src/features/vim/keymap.ts';
 import {
   gateKey,
@@ -129,6 +130,14 @@ test('a key press is named as bindings write it', () => {
   // Caps lock or a layout that sends the capital still names the chord by its letter.
   assert.equal(keyToken(key('H', {ctrlKey: true})), 'C-h');
   assert.equal(keyToken(key('H', {ctrlKey: true, shiftKey: true})), 'C-S-h');
+  // A character says itself that Shift typed it, whichever key that is on the keyboard.
+  assert.equal(keyToken(key('!', {ctrlKey: true, shiftKey: true})), 'C-!');
+  assert.equal(keyToken(key('/', {ctrlKey: true, shiftKey: true})), 'C-/');
+  assert.equal(
+    keyToken(key('Enter', {ctrlKey: true, shiftKey: true})),
+    'C-S-Enter',
+  );
+
   assert.equal(keyToken(key('h', {altKey: true})), 'A-h');
   assert.equal(keyToken(key('H', {altKey: true, shiftKey: true})), 'A-S-h');
 });
@@ -476,16 +485,20 @@ test('the hint lists what can follow the keys typed so far', () => {
   assert.deepEqual(hintsFor(DEFAULT_KEYMAP, TRANSCRIPT, ''), []);
   assert.deepEqual(hintsFor(DEFAULT_KEYMAP, TRANSCRIPT, 'g'), [
     {keys: 'g', label: 'Top'},
+    {keys: 't', label: 'Next tab'},
+    {keys: 'T', label: 'Previous tab'},
   ]);
 
   assert.deepEqual(hintsFor(DEFAULT_KEYMAP, SIDEBAR, 'g'), [
     {keys: 'g', label: 'First row'},
+    {keys: 't', label: 'Next tab'},
+    {keys: 'T', label: 'Previous tab'},
   ]);
 
   const leader = hintsFor(DEFAULT_KEYMAP, TRANSCRIPT, 'Space');
   assert.deepEqual(
     leader.map(hint => hint.keys),
-    ['a k', 'a j', 'a n', 'a a', 'a l', 'Space', 'f f', ';'],
+    ['a k', 'a j', 'a n', 'a a', 'a l', 'Space', 'a w', 'f f', ';'],
   );
 
   assert.deepEqual(hintsFor(DEFAULT_KEYMAP, TRANSCRIPT, 'Space a'), [
@@ -494,6 +507,7 @@ test('the hint lists what can follow the keys typed so far', () => {
     {keys: 'n', label: 'New thread'},
     {keys: 'a', label: 'Switch thread'},
     {keys: 'l', label: 'Show or hide the sidebar'},
+    {keys: 'w', label: 'New worktree'},
   ]);
 
   // Nothing follows while typing.
@@ -506,10 +520,14 @@ test('the hint lists what can follow the keys typed so far', () => {
 
   assert.deepEqual(hintsFor(shadowed, SIDEBAR, 'g'), [
     {keys: 'g', label: 'First row'},
+    {keys: 't', label: 'Next tab'},
+    {keys: 'T', label: 'Previous tab'},
   ]);
 
   assert.deepEqual(hintsFor(shadowed, ['normal', 'anywhere'], 'g'), [
     {keys: 'g', label: 'Command palette'},
+    {keys: 't', label: 'Next tab'},
+    {keys: 'T', label: 'Previous tab'},
   ]);
 });
 
@@ -881,4 +899,186 @@ test('off a Mac, letting go of Alt after Vim mode took a chord with it is kept f
   assert.equal(tookAltChord(taken), true);
   assert.equal(tookAltChord({...taken, defaultPrevented: false}), false);
   assert.equal(tookAltChord({...taken, key: 'Alt'}), false);
+});
+
+test('keys are read as Vim writes them, and as their own names', () => {
+  const cases: [string, string][] = [
+    ['<C-n>', 'C-n'],
+    ['C-N', 'C-n'],
+    ['<c-n>', 'C-n'],
+    ['Ctrl-n', 'C-n'],
+    ['Ctrl+Shift+K', 'C-S-k'],
+    ['<M-h>', 'A-h'],
+    ['<leader>ff', 'Space f f'],
+    ['<leader>p', 'Space p'],
+    ['<Space>a<CR>', 'Space a Enter'],
+    ['gt', 'g t'],
+    ['gT', 'g T'],
+    ['jk', 'j k'],
+    ['Escape', 'Esc'],
+    ['<esc>', 'Esc'],
+    ['PageDown', 'PageDown'],
+    ['f5', 'F5'],
+    ['<S-h>', 'H'],
+    ['C--', 'C--'],
+    ['<C-w>h', 'C-w h'],
+    ['<lt>', '<'],
+    ['<', '<'],
+    ['-', '-'],
+    ['C-Space', 'C-Space'],
+    ['é', 'é'],
+    ['Pause', 'Pause'],
+    ['<C-contextmenu>', 'C-ContextMenu'],
+    ['C-!', 'C-!'],
+    ['<C-S-!>', 'C-!'],
+    ['C-S-Enter', 'C-S-Enter'],
+  ];
+
+  for (const [written, keys] of cases)
+    assert.deepEqual(readKeys(written), {keys}, written);
+
+  for (const wrong of [
+    'Spcae',
+    '<D-k>',
+    'Cmd-k',
+    '<C-A-k>',
+    '<S-Tab>',
+    '<S-1>',
+    '<C-S-1>',
+    'A-S-/',
+    '<nope>x',
+  ])
+    assert.ok('problem' in readKeys(wrong), wrong);
+
+  // Every key the app comes with is read as itself.
+  for (const platform of ['darwin', 'linux', 'win32'] as const)
+    for (const {keys} of Object.values(defaultKeymap(platform)))
+      for (const key of keys) assert.deepEqual(readKeys(key), {keys: key});
+});
+
+test("Vim's way of writing keys binds and unbinds them", () => {
+  const {keymap, problems} = applyKeymapOps([
+    {op: 'map', keys: '<C-n>', command: 'sidebar.toggle'},
+    {op: 'map', keys: '<leader>p', command: 'palette.open'},
+    {op: 'unmap', keys: 'gg', command: 'scroll.top'},
+    {op: 'map', keys: 'Spcae x', command: 'palette.open'},
+  ]);
+
+  assert.equal(type('C-n', TRANSCRIPT, keymap), 'sidebar.toggle');
+  assert.equal(type('Space p', TRANSCRIPT, keymap), 'palette.open');
+  assert.equal(type('g g', TRANSCRIPT, keymap), 'none');
+  assert.equal(problems.length, 1);
+  assert.match(problems[0]!, /^map "Spcae x": "Spcae" is no key/);
+});
+
+test('keys that would never run their command are said, with how to free them', () => {
+  const taken = applyKeymapOps([
+    {op: 'map', keys: 'j', command: 'thread.next'},
+    {op: 'map', keys: 'j x', command: 'thread.new'},
+  ]);
+
+  assert.deepEqual(taken.problems, [
+    'map "j": "j" runs scroll.down first; unmap it there: {"keys": "j", "command": "scroll.down"}',
+    'map "j x": "j" runs scroll.down first; unmap it there: {"keys": "j", "command": "scroll.down"}',
+  ]);
+
+  // Freed as it says, the key runs what it was given.
+  const freed = applyKeymapOps([
+    {op: 'unmap', keys: 'j', command: 'scroll.down'},
+    {op: 'map', keys: 'j', command: 'thread.next'},
+  ]);
+
+  assert.deepEqual(freed.problems, []);
+  assert.equal(type('j', TRANSCRIPT, freed.keymap), 'thread.next');
+
+  // The sidebar's own meaning of a key is how it works, not a mistake.
+  assert.deepEqual(
+    applyKeymapOps([{op: 'map', keys: 'n', command: 'thread.new'}]).problems,
+    [],
+  );
+});
+
+test("keys that never arrive where the app runs are said: the app's own, and Option's on a Mac", () => {
+  const ops = (keys: string, command: string) => [
+    {op: 'map' as const, keys, command},
+  ];
+
+  const mac = {mac: true, local: true};
+  const other = {mac: false, local: true};
+  const on = (keys: string, command: string, env: typeof mac) =>
+    applyKeymapOps(
+      ops(keys, command),
+      defaultKeymap(env.mac ? 'darwin' : 'linux'),
+      env,
+    ).problems;
+
+  assert.match(
+    on('C-k', 'pane.up', other)[0] ?? '',
+    /^map "C-k": "C-k" is the app's own key here \(/,
+  );
+
+  // The key left of the 1, with Shift or not, is the terminal's on every platform.
+  for (const env of [mac, other])
+    for (const keys of ['C-`', 'C-~'])
+      assert.match(on(keys, 'pane.up', env)[0] ?? '', /app's own key/, keys);
+
+  assert.deepEqual(on('C-;', 'pane.up', other), []);
+  assert.deepEqual(on('C-k', 'pane.up', mac), []);
+  assert.match(on('A-x', 'pane.up', mac)[0] ?? '', /Option types/);
+  assert.deepEqual(on('A-x', 'pane.up', other), []);
+  assert.match(on('C-e', 'mode.normal', mac)[0] ?? '', /edits text on a Mac/);
+
+  // None of the keys the app comes with is ever said.
+  for (const platform of ['darwin', 'linux', 'win32'] as const) {
+    const keymap = defaultKeymap(platform);
+    for (const [command, {keys}] of Object.entries(keymap))
+      for (const key of keys)
+        assert.deepEqual(
+          applyKeymapOps(ops(key, command), keymap, {
+            mac: platform === 'darwin',
+            local: true,
+          }).problems,
+          [],
+          `${platform} ${key}`,
+        );
+  }
+});
+
+test("a mod's command takes keys in normal mode alone, under the mod's own title", () => {
+  const id = 'mod:rig-panel/refresh';
+  const {keymap, problems} = applyKeymapOps([
+    {op: 'map', keys: '<leader>mr', command: id},
+    {op: 'map', keys: 'a', command: id},
+    {op: 'map', keys: 'x', command: 'mod:rig-panel'},
+  ]);
+
+  assert.deepEqual(problems, [
+    'map "x": "mod:rig-panel" names no mod\'s command; write it as "mod:<mod>/<command>"',
+  ]);
+
+  assert.equal(type('Space m r', TRANSCRIPT, keymap), id);
+  assert.equal(type('Space m r', SIDEBAR, keymap), id);
+  assert.equal(type('Space m r', COMPOSER, keymap), 'none');
+  // On a card waiting for an answer, `a` still allows: a mod never gets in front of it.
+  const card = contextsFor(inside('[data-nav-card]'), 'transcript');
+  assert.equal(type('a', card, keymap), 'card.allow');
+  assert.equal(type('a', TRANSCRIPT, keymap), id);
+
+  const hint = (title?: string) =>
+    hintsFor(keymap, TRANSCRIPT, 'Space m', () => title);
+
+  assert.deepEqual(hint('Refresh rig'), [{keys: 'r', label: 'Refresh rig'}]);
+  assert.deepEqual(hint(), [{keys: 'r', label: 'rig-panel/refresh'}]);
+  // Taken away again like any other.
+  assert.equal(
+    type(
+      'x',
+      TRANSCRIPT,
+      applyKeymapOps([
+        {op: 'map', keys: 'x', command: id},
+        {op: 'unmap', keys: 'x'},
+      ]).keymap,
+    ),
+    'none',
+  );
 });

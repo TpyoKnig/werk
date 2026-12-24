@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
+import {LUCIDE_ICON_NAMES} from '../src/host-api/icons.ts';
 import {
+  isProjectGlyph,
   PROJECT_GLYPHS,
   randomProjectIcon,
 } from '../src/host-api/project-icons.ts';
@@ -30,4 +32,16 @@ test('projects without an icon, or with an emoji, do not upset the pick', () => 
   );
 
   assert.deepEqual(icon, {glyph: 'box', color: 'red'});
+});
+
+test('a glyph can be an original id, any Lucide name, or one emoji', () => {
+  for (const id of PROJECT_GLYPHS) assert.ok(isProjectGlyph(id), id);
+  assert.ok(LUCIDE_ICON_NAMES.length > 1500);
+  for (const name of ['git-branch', 'flask-conical', 'arrow-down-0-1', 'home'])
+    assert.ok(isProjectGlyph(name), name);
+  for (const emoji of ['🐇', '🇩🇪', '👩‍💻'])
+    assert.ok(isProjectGlyph(emoji), emoji);
+
+  for (const bad of ['not-a-glyph', 'GitBranch', '', '🐇🐇', 'a🐇'])
+    assert.ok(!isProjectGlyph(bad), bad);
 });

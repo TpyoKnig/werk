@@ -2,11 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
 import type {AppContext} from '../src/app-context.ts';
-import {
-  isProjectMember,
-  orchestratorGroup,
-  threadInGroup,
-} from '../src/issues/project-members.ts';
+import {isProjectMember, threadInGroup} from '../src/issues/project-members.ts';
 import type {ThreadMeta} from '../src/stores/workspace/types.ts';
 
 const thread = (patch: Partial<ThreadMeta> = {}) =>
@@ -62,7 +58,6 @@ test("a project's members are the user's own live threads in it, with or without
     {workspaceGroupId: 'other'},
     {workspaceGroupId: undefined},
     {worktreeId: 'elsewhere'},
-    {orchestratorGroupId: 'g'},
     {archivedAt: 1},
     {privateTo: 'bot'},
     {fromBot: true},
@@ -74,34 +69,4 @@ test("a project's members are the user's own live threads in it, with or without
       !isProjectMember(ctx, thread(patch), scope),
       JSON.stringify(patch),
     );
-});
-
-test("an orchestrator's project is live only for its own unarchived conversation in a project that still exists", () => {
-  const threads: Record<string, Partial<ThreadMeta>> = {
-    live: {orchestratorGroupId: 'g'},
-    archived: {orchestratorGroupId: 'g', archivedAt: 1},
-    gone: {orchestratorGroupId: 'deleted'},
-    unnamed: {orchestratorGroupId: 'default'},
-    tree: {orchestratorGroupId: 'g', worktreeId: 'tree'},
-    bot: {orchestratorGroupId: 'g', fromBot: true},
-    plain: {},
-  };
-
-  let on = true;
-  const host = {
-    settings: {featureFlag: () => on},
-    bots: {ofProject: () => undefined},
-    store: {
-      thread: (id: string) => threads[id] && thread(threads[id]),
-      project: () => ({id: 'p', groups: [{id: 'g'}, {id: 'default'}]}),
-    },
-  } as unknown as AppContext;
-
-  assert.equal(orchestratorGroup(host, 'live')?.group.id, 'g');
-  assert.equal(orchestratorGroup(host, 'archived'), undefined);
-  assert.equal(orchestratorGroup(host, 'archived', true)?.group.id, 'g');
-  for (const id of ['gone', 'unnamed', 'tree', 'bot', 'plain', 'missing'])
-    assert.equal(orchestratorGroup(host, id), undefined, id);
-  on = false;
-  assert.equal(orchestratorGroup(host, 'live'), undefined);
 });

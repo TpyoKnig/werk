@@ -406,19 +406,6 @@ export class ProjectRepo {
     this.file.save();
   }
 
-  setProjectOrchestration(
-    projectId: string,
-    groupId: string,
-    settings: NonNullable<WorkspaceGroup['orchestration']>,
-  ): void {
-    this.file.refresh();
-    const group = this.get(projectId)?.groups?.find(g => g.id === groupId);
-    if (!group || groupId === 'default')
-      throw new Error('Named project not found.');
-    group.orchestration = {...settings};
-    this.file.save();
-  }
-
   saveWorkspaceGroup(projectId: string, group: WorkspaceGroup): void {
     this.file.refresh();
     const project = this.get(projectId);
@@ -437,8 +424,6 @@ export class ProjectRepo {
     const taskIds = group.taskIds ?? existing?.taskIds;
     const saved = {
       ...group,
-      // Only the dedicated settings action may change an existing preference.
-      ...(existing?.orchestration && {orchestration: existing.orchestration}),
       ...(taskIds && {taskIds: [...new Set(taskIds)]}),
       worktreeIds: [...selected],
       issueIds: [...new Set(group.issueIds)],

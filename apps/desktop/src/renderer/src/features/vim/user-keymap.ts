@@ -5,7 +5,7 @@ import {
 import {useSyncExternalStore} from 'react';
 
 import {local} from '@/lib/host';
-import {PLATFORM} from '@/lib/platform';
+import {IS_MAC, PLATFORM} from '@/lib/platform';
 
 import {applyKeymapOps} from './keymap';
 
@@ -40,7 +40,12 @@ async function refresh(): Promise<void> {
 
   try {
     const {ops, error, path} = await api.keymap();
-    const {keymap, problems} = applyKeymapOps(ops, DEFAULTS.keymap);
+
+    const {keymap, problems} = applyKeymapOps(ops, DEFAULTS.keymap, {
+      mac: IS_MAC,
+      local: true,
+    });
+
     state = {keymap, problems: error ? [error, ...problems] : problems, path};
   } catch {
     // Keep the keys in use; the next save tries again.

@@ -115,7 +115,11 @@ import {
 } from './sidebar-parts';
 import {PlainStatusGroupedList} from './status-grouped-tree';
 import {ThreadGroupItems} from './thread-group-items';
-import {groupContains, groupPlaceThreads} from './thread-groups';
+import {
+  groupContains,
+  groupPlaceThreads,
+  pinnedThenRecent,
+} from './thread-groups';
 import {ThreadListRow} from './thread-list-row';
 import {enterSidebarThreadsFromFilter} from './thread-nav';
 import {threadPlace} from './thread-place';
@@ -396,7 +400,7 @@ export const ProjectColumn = memo(function ProjectColumn({
   const order = useMemo(() => {
     return sections.flatMap(({group, visibleThreads, visibleWorktrees}) => {
       if (projectsOn && folds.has('group:' + group.id)) return [];
-      const sorted = [...visibleThreads].sort(byRecent);
+      const sorted = [...visibleThreads].sort(pinnedThenRecent);
       if (plain) return sorted;
       if (home !== 'cloud')
         return byPlace(visibleWorktrees, sorted, activePlacement);
@@ -411,8 +415,9 @@ export const ProjectColumn = memo(function ProjectColumn({
 
   useArchiveOrder(order);
 
-  // Plain projects share a folder; a non-default Git project needs one of its own worktrees.
-  const startThread = (group: WorkspaceGroup) => {
+  // Plain projects share a folder; a non-default Git project starts in one of its worktrees, unless the thread is
+  // asked for as the project's `own`: then it has no worktree and works in the main checkout.
+  const startThread = (group: WorkspaceGroup, own = plain) => {
     if (plain && projectsOn) {
       selectGroup(project.id, group.id);
       reveal(group.id);
@@ -428,7 +433,7 @@ export const ProjectColumn = memo(function ProjectColumn({
           workspace.threads,
           placement,
           workspace.placements,
-          plain,
+          own,
         )
       )
         onOpenThread?.();
@@ -469,9 +474,7 @@ export const ProjectColumn = memo(function ProjectColumn({
       : undefined;
 
   const owner = activeThread
-    ? (activeThread.orchestratorGroupId ??
-      activeThread.workspaceGroupId ??
-      'default')
+    ? (activeThread.workspaceGroupId ?? 'default')
     : plain && projectsOn && drafting
       ? (workspace.activeDraftGroupId ??
         (workspace.activeDraftParentId &&
@@ -533,7 +536,7 @@ export const ProjectColumn = memo(function ProjectColumn({
 
   const renderPlain = ({group: target, visibleThreads}: FolderSection) => {
     const selected = !projectsOn || target.id === owner;
-    const sorted = [...visibleThreads].sort(byRecent);
+    const sorted = [...visibleThreads].sort(pinnedThenRecent);
 
     return effectiveGroupBy === 'status' ? (
       <PlainStatusGroupedList
@@ -792,6 +795,7 @@ export const ProjectColumn = memo(function ProjectColumn({
             folders={{folds, setFolded, reveal, newProject}}
             home={local}
             onOpenThread={onOpenThread}
+            onNewThread={group => startThread(group, true)}
             onOpenConflicts={onOpenConflicts}
             onOpenPr={onOpenPr}
             onOpenCloudSettings={onOpenCloudSettings}
@@ -804,12 +808,6 @@ export const ProjectColumn = memo(function ProjectColumn({
                 project={project}
                 sections={sections}
                 folders={{folds, setFolded, reveal, newProject}}
-                orchestratorGroupId={
-                  activeThread?.archivedAt
-                    ? null
-                    : activeThread?.orchestratorGroupId
-                }
-                onOpenThread={onOpenThread}
                 onNewThread={startThread}
               >
                 {renderPlain}
@@ -856,6 +854,7 @@ function PlainThreadList({
     : plainGroups.filter(
         (g, i) =>
           i < LIMIT ||
+          g.root.pinned ||
           groupContains(g, workspace.activeThreadId) ||
           groupContains(g, workspace.activeDraftParentId ?? null),
       );

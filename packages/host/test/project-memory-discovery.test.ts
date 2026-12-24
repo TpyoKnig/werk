@@ -46,28 +46,14 @@ function fixture(
       worktreeId: 'tree',
       workspaceGroupId: undefined,
     },
-    {
-      ...base,
-      id: 'orch',
-      title: 'Orchestrator',
-      updatedAt: 5,
-      orchestratorGroupId: 'g',
-    },
+    {...base, id: 'early', title: 'Early plan', updatedAt: 5},
     {...base, id: 'silent', title: 'Never answered', updatedAt: 40},
     // None of these may be read.
     {...base, id: 'elsewhere', projectId: 'other', updatedAt: 50},
     {...base, id: 'other-group', workspaceGroupId: 'h', updatedAt: 50},
     {...base, id: 'other-tree', worktreeId: 'tree-h', updatedAt: 50},
-    {...base, id: 'other-orch', orchestratorGroupId: 'h', updatedAt: 50},
     {...base, id: 'no-project', workspaceGroupId: undefined, updatedAt: 50},
     {...base, id: 'archived', archivedAt: 1, updatedAt: 50},
-    {
-      ...base,
-      id: 'archived-orch',
-      orchestratorGroupId: 'g',
-      archivedAt: 1,
-      updatedAt: 50,
-    },
     {...base, id: 'private', privateTo: 'someone', updatedAt: 50},
     {...base, id: 'automation', automationId: 'job', updatedAt: 50},
     {...base, id: 'bot', fromBot: 'b', updatedAt: 50},
@@ -269,18 +255,18 @@ const facts = (...list: [string, string, string?][]): DiscoverResult => ({
   reversed: [],
 });
 
-test("only the project's visible threads and its Orchestrator are read, oldest first for the model", async () => {
+test("only the project's visible threads are read, oldest first for the model", async () => {
   const f = fixture();
   const result = await f.api.discoverProjectMemory('p', 'g');
 
   // Newest first, the unanswered one included in the reading but not in the review.
-  assert.deepEqual(f.reads, ['silent', 'new', 'tree', 'old', 'orch']);
+  assert.deepEqual(f.reads, ['silent', 'new', 'tree', 'old', 'early']);
   assert.equal(result.threads, 4);
   assert.equal(f.calls.length, 1);
   assert.deepEqual(
     f.calls[0]!.threads.map(t => [t.id, t.title]),
     [
-      ['t1', 'Orchestrator'],
+      ['t1', 'Early plan'],
       ['t2', 'Old plan'],
       ['t3', 'In a worktree'],
       ['t4', 'New plan'],
@@ -691,7 +677,7 @@ test('saving keeps what the user picked, from threads still in the project, once
     {text: 'Rollbacks need a second approver.', threadId: 'tree'},
     {text: 'rollbacks need a second approver', threadId: 'old'},
     {text: 'We ship on fridays', threadId: 'old'},
-    {text: 'From the Orchestrator.', threadId: 'orch'},
+    {text: 'From the early plan.', threadId: 'early'},
     {text: 'From Beta.', threadId: 'other-group'},
     {text: 'From another workspace.', threadId: 'elsewhere'},
     {text: 'From an archived thread.', threadId: 'archived'},
@@ -711,7 +697,7 @@ test('saving keeps what the user picked, from threads still in the project, once
         'thread:tree',
         'agent',
       ],
-      ['From the Orchestrator.', f.scope, 'user', 'thread:orch', 'agent'],
+      ['From the early plan.', f.scope, 'user', 'thread:early', 'agent'],
     ],
   );
 

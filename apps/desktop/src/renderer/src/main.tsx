@@ -6,6 +6,7 @@ import {Toaster} from '@/components/ui/sonner';
 import {TooltipProvider} from '@/components/ui/tooltip';
 import {applyAccessibility} from '@/lib/accessibility';
 import {host, local} from '@/lib/host';
+import {applyIconTheme} from '@/lib/icon-theme';
 import {showScrollbarsWhileScrolling} from '@/lib/scrollbars';
 import {telemetry, TelemetrySync} from '@/lib/telemetry';
 import {loadTerminalDefaults} from '@/lib/terminal-defaults';
@@ -47,6 +48,7 @@ local()?.onFrameEscape(() => {
 
 applyAccessibility();
 applyTheme();
+applyIconTheme();
 showScrollbarsWhileScrolling();
 // Pre-warm local terminal appearance in the background so the first terminal tab opens immediately.
 void loadTerminalDefaults();

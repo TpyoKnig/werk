@@ -12,19 +12,14 @@ import {
   TAB_ACTION_OUTLINE,
   TAB_ACTION_PRIMARY,
 } from '@/components/composer-tab';
-import {
-  formatArchiveAge,
-  formatArchiveDeletion,
-  orchestratorArchiveLabel,
-} from '@/lib/archive-time';
+import {formatArchiveAge, formatArchiveDeletion} from '@/lib/archive-time';
 import {cn} from '@/lib/utils';
 
 const MINUTE_MS = 60_000;
 
 /**
  * Top bar shown directly under the tab strip when viewing an archived thread. Keeps the transcript full-height and
- * read-only while offering Restore, Fork, and two-step permanent Delete. An earlier Orchestrator conversation
- * (`orchestrator`) is history only: it says so, with no actions.
+ * read-only while offering Restore, Fork, and two-step permanent Delete.
  */
 export function ArchivedThreadBar({
   archivedAt,
@@ -32,14 +27,12 @@ export function ArchivedThreadBar({
   onRestore,
   onFork,
   onDelete,
-  orchestrator = false,
 }: {
   archivedAt: number;
   retentionDays: number;
   onRestore?: () => void;
   onFork?: () => void;
   onDelete?: () => void;
-  orchestrator?: boolean;
 }) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -61,16 +54,12 @@ export function ArchivedThreadBar({
       <div className="flex min-w-0 items-center gap-2">
         <ArchiveIcon size={13} className="shrink-0 text-muted-ink" />
         <span className="truncate text-ink">
-          {orchestrator
-            ? orchestratorArchiveLabel(archivedAt)
-            : 'Archived ' + age}
-          {deletion && !orchestrator && (
-            <span className="text-muted-ink"> · {deletion}</span>
-          )}
+          Archived {age}
+          {deletion && <span className="text-muted-ink"> · {deletion}</span>}
         </span>
       </div>
 
-      {orchestrator ? null : confirmDelete ? (
+      {confirmDelete ? (
         <div className="flex shrink-0 items-center gap-1.5">
           <span className="text-muted-ink">Delete permanently?</span>
           <button

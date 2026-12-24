@@ -17,6 +17,11 @@ export function folderFoldScope(placement: string, groupId: string): string {
   return groupId === 'default' ? placement : `${placement}:group:${groupId}`;
 }
 
+/** A named project's own threads share the main checkout's place, and fold apart from it. */
+export function projectThreadsKey(placement: string, groupId: string): string {
+  return `${folderFoldScope(placement, groupId)}:threads`;
+}
+
 /** How many threads an open place shows, and how many more each "Show more" adds. */
 export const PAGE = 5;
 

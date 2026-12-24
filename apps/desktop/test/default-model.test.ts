@@ -4,6 +4,7 @@ import {test} from 'node:test';
 import {
   defaultModel,
   providerForKey,
+  providerToSwitchTo,
 } from '../src/renderer/src/features/onboarding/default-model.ts';
 
 const m = (id: string, releaseDate: string) => ({
@@ -56,4 +57,23 @@ test("detects the provider from a key's prefix", () => {
   assert.equal(providerForKey('sk-or-v1-abc'), 'openrouter');
   assert.equal(providerForKey('sk-proj-abc'), 'openai');
   assert.equal(providerForKey('hello'), null);
+});
+
+test('a pasted key switches provider, except away from Custom or Bifrost', () => {
+  assert.equal(providerToSwitchTo('sk-proj-abc', 'anthropic'), 'openai');
+  assert.equal(providerToSwitchTo('sk-ant-abc', 'openai'), 'anthropic');
+  assert.equal(providerToSwitchTo('sk-proj-abc', 'openai'), null);
+  assert.equal(providerToSwitchTo('hello', 'anthropic'), null);
+
+  for (const key of [
+    'sk-litellm-abc',
+    'sk-ant-abc',
+    'sk-or-v1-abc',
+    'AIzaabc',
+  ]) {
+    assert.equal(providerToSwitchTo(key, 'local'), null, key);
+  }
+
+  assert.equal(providerToSwitchTo('sk-proj-abc', 'bifrost'), null);
+  assert.equal(providerToSwitchTo('sk-bf-abc', 'bifrost'), null);
 });

@@ -3,10 +3,14 @@ import {schema} from '@json-render/react/schema';
 import {z} from 'zod';
 
 import {displayText} from '../schema.ts';
+import {isLucideIconName} from './icons.ts';
 
 export {SHOW_VIEW} from './view-tool.ts';
 
-/** Icons a view may name: the card's header, a row's mark, a tile, a day's weather. */
+/**
+ * Short names a view may use for an icon (the card's header, a row's mark, a tile, a day's weather), besides any Lucide
+ * icon's kebab-case name.
+ */
 export const VIEW_ICONS = [
   'plane',
   'hotel',
@@ -53,7 +57,18 @@ export const VIEW_ICONS = [
   'list',
 ] as const;
 
-const icon = z.enum(VIEW_ICONS);
+const VIEW_ICON_NAMES = new Set<string>(VIEW_ICONS);
+const icon = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .refine(name => VIEW_ICON_NAMES.has(name) || isLucideIconName(name), {
+    message: 'Not an icon name.',
+  })
+  .describe(
+    `An icon: any Lucide icon's kebab-case name (lucide.dev/icons, e.g. "git-branch", "chart-line") or one of: ${VIEW_ICONS.join(', ')}.`,
+  );
+
 const optionalIcon = icon.optional().catch(undefined);
 const markIcon = icon.catch('grid');
 const tone = z.enum(['good', 'warn', 'bad']);
@@ -603,7 +618,9 @@ export const ShowViewInput = z.object({
   title: displayText(100, {min: 1}).describe(
     'What the card shows, in a few words, e.g. "Berlin → Chennai". Drawn as the header, so don\'t repeat it inside.',
   ),
-  icon: optionalIcon.describe('The header\'s icon, e.g. "plane".'),
+  icon: optionalIcon.describe(
+    'The header\'s icon, e.g. "plane": any Lucide icon name in kebab-case, or a short name like pr, issue, food.',
+  ),
   meta: displayText(80)
     .optional()
     .describe('Grey words after the title, e.g. "1 adult, economy".'),

@@ -43,3 +43,35 @@
   left: 15.5px;
   bottom: 9px;
 }
+
+/* A tighter highlight around the title than the sidebar's 8px. */
+.project-tree .place-threads [data-thread-row] {
+  padding-left: 2px;
+}
+
+/* Thread rows sit a little closer than the sidebar's 28px. */
+.project-tree .place-threads :has(> [data-thread-row]) {
+  height: 26px;
+}
+
+.project-tree .place-threads [data-more-fewer] {
+  padding-left: 2px;
+}
+
+/* The same on the right: the highlight ends 4px sooner, and the age or mark keeps its place. */
+.project-tree .place-threads [data-row-end] {
+  padding-right: 2px;
+}
+
+.project-tree .place-threads [data-row-end='mark'] {
+  width: 18px;
+}
+
+/* A project's Threads group has no guide; its rows' highlight starts under the group's icon. */
+.project-tree .place-threads-plain {
+  padding-left: 6px;
+}
+
+.project-tree .place-threads-plain::after {
+  content: none;
+}

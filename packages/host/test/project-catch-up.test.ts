@@ -302,27 +302,22 @@ it('puts the previous outcome back when the turn that replaced it is withdrawn',
   await store.flush();
 });
 
-it('skips orchestrator threads for outcome generation but allows orchestrator-delegated children', async () => {
+it('records outcomes for the threads the user started, not for the ones a thread started', async () => {
   const ran: string[] = [];
+  const base = {projectId: 'p', placement: 'local', worktreeId: null};
   const threads = [
+    {...base, id: 'parent', title: 'Payments', updatedAt: 1},
     {
-      id: 'orch',
-      projectId: 'p',
-      orchestratorGroupId: 'g',
-      title: 'Payments orchestrator',
-      updatedAt: 1,
-    },
-    {
+      ...base,
       id: 'child',
-      projectId: 'p',
       worktreeId: 'w',
-      startedBy: 'orch',
+      startedBy: 'parent',
       title: 'Retry worker',
       updatedAt: 2,
     },
     {
+      ...base,
       id: 'sub-child',
-      projectId: 'p',
       worktreeId: 'w',
       startedBy: 'child',
       title: 'Sub-task',
@@ -359,10 +354,10 @@ it('skips orchestrator threads for outcome generation but allows orchestrator-de
   } as unknown as AppContext;
 
   const recordOutcome = createThreadOutcomes(ctx);
-  recordOutcome('orch');
+  recordOutcome('parent');
   recordOutcome('child');
   recordOutcome('sub-child');
   await setImmediate();
   await setImmediate();
-  assert.deepEqual(ran, ['child']);
+  assert.deepEqual(ran, ['parent']);
 });

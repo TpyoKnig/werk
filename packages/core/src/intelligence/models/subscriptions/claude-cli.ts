@@ -105,8 +105,12 @@ const METERED_AUTH = new Set(['api_key', 'api_key_helper', 'third_party']);
 const PLAN_AUTH = new Set(['claude.ai', 'oauth_token', 'oauth']);
 const MAX_RELAY_BODY_BYTES = 64 * 1024 * 1024;
 const LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
+const SESSION_VERIFY_TIMEOUT_MS = 20_000;
 const CLI_CACHE_TTL_MS = 60_000;
 const ACCOUNT_CACHE_TTL_MS = 30_000;
+
+const AUTH_FAILURE_TEXT =
+  /failed to authenticate|oauth(?: session)? expired|oauth access token is invalid|authentication_error|authentication_failed|invalid_grant|invalid_token|not logged in|please run \/login/i;
 
 const NATIVE_ERROR_STATUS: Record<string, number> = {
   authentication_failed: 401,
@@ -550,6 +554,7 @@ function runClaude(
   env: NodeJS.ProcessEnv,
   timeout: number,
   signal?: AbortSignal,
+  cwd?: string,
 ): Promise<{stdout: string; stderr: string; code: number | null}> {
   if (signal?.aborted) {
     return Promise.reject(new Error('Request was aborted'));
@@ -557,10 +562,11 @@ function runClaude(
 
   return new Promise((resolve, reject) => {
     const invocation = claudeInvocation(command);
-    execFile(
+    const child = execFile(
       invocation.file,
       [...invocation.args, ...args],
       {
+        ...(cwd ? {cwd} : {}),
         env: launchEnv(invocation, env),
         timeout,
         signal,
@@ -595,6 +601,8 @@ function runClaude(
         });
       },
     );
+
+    child.stdin?.end();
   });
 }
 
@@ -619,6 +627,164 @@ async function readAuthStatus(
     return authStatusSchema.parse(JSON.parse(stdout));
   } catch {
     return undefined;
+  }
+}
+
+interface VerifyJsonResult {
+  is_error?: boolean;
+  api_error_status?: number | null;
+  api_error_type?: string;
+  api_error?: string;
+  error?: string;
+  result?: string;
+}
+
+function parseVerifyResult(stdout: string): VerifyJsonResult | undefined {
+  const trimmed = stdout.trim();
+  if (!trimmed) return undefined;
+
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+
+      if (typeof parsed === 'object' && parsed !== null) {
+        return parsed as VerifyJsonResult;
+      }
+    } catch {}
+  }
+
+  const lines = trimmed.split(/\r?\n/);
+
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]?.trim() ?? '';
+    if (!line.startsWith('{')) continue;
+
+    try {
+      const parsed = JSON.parse(line) as unknown;
+
+      if (typeof parsed === 'object' && parsed !== null) {
+        return parsed as VerifyJsonResult;
+      }
+    } catch {}
+  }
+
+  return undefined;
+}
+
+type SessionVerification =
+  | {ok: true}
+  | {ok: false; authFailure: boolean; detail?: string};
+
+function isAuthFailureResult(
+  parsed: VerifyJsonResult | undefined,
+  combined: string,
+): boolean {
+  return (
+    parsed?.api_error_status === 401 ||
+    parsed?.api_error_status === 403 ||
+    parsed?.api_error_type === 'authentication_error' ||
+    parsed?.api_error === 'authentication_failed' ||
+    parsed?.api_error === 'no_credential' ||
+    parsed?.error === 'authentication_failed' ||
+    AUTH_FAILURE_TEXT.test(combined)
+  );
+}
+
+function classifyVerifyResult(
+  code: number | null,
+  stdout: string,
+  stderr: string,
+): SessionVerification {
+  const parsed = parseVerifyResult(stdout);
+  const rawDetail = parsed?.result || stderr.trim() || stdout.trim();
+  const detail = rawDetail.slice(-2000);
+  const combined = [parsed?.result, stderr.trim(), stdout.trim()]
+    .filter(Boolean)
+    .join('\n');
+
+  if (isAuthFailureResult(parsed, combined)) {
+    return {ok: false, authFailure: true, ...(detail ? {detail} : {})};
+  }
+
+  if (code === 0 && parsed?.is_error !== true) {
+    return {ok: true};
+  }
+
+  // A 404, 429, or 5xx upstream response means the OAuth session itself was not rejected.
+  const status = parsed?.api_error_status;
+
+  if (
+    typeof status === 'number' &&
+    (status === 404 || status === 429 || status >= 500)
+  ) {
+    return {ok: true};
+  }
+
+  return {ok: false, authFailure: false, ...(detail ? {detail} : {})};
+}
+
+/**
+ * Verifies that Claude Code's local OAuth session is actually usable (or
+ * refreshable) rather than a stale/expired keychain entry reported by
+ * `claude auth status`.
+ */
+async function verifyPlanSession(
+  command: string,
+  configDir: string | undefined,
+  signal?: AbortSignal,
+): Promise<SessionVerification> {
+  if (signal?.aborted) {
+    throw new Error('Claude sign-in was canceled.');
+  }
+
+  const env = claudeChildEnv(configDir);
+  env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = '16';
+
+  try {
+    const {stdout, stderr, code} = await runClaude(
+      command,
+      [
+        '-p',
+        '--model',
+        'haiku',
+        '--output-format',
+        'json',
+        '--tools',
+        '',
+        '--setting-sources',
+        '',
+        '--strict-mcp-config',
+        '--mcp-config',
+        '{"mcpServers":{}}',
+        '--disable-slash-commands',
+        '--max-turns',
+        '1',
+        '--permission-mode',
+        'dontAsk',
+        '--no-session-persistence',
+        'Reply with OK.',
+      ],
+      env,
+      SESSION_VERIFY_TIMEOUT_MS,
+      signal,
+      turnCwd(),
+    );
+
+    if (signal?.aborted) {
+      throw new Error('Claude sign-in was canceled.');
+    }
+
+    return classifyVerifyResult(code, stdout, stderr);
+  } catch (error) {
+    if (signal?.aborted) {
+      throw new Error('Claude sign-in was canceled.');
+    }
+
+    return {
+      ok: false,
+      authFailure: false,
+      detail: error instanceof Error ? error.message : String(error),
+    };
   }
 }
 
@@ -773,9 +939,25 @@ export async function claudeSignIn(input: {
   }
 
   if (status && isPlanAuthStatus(status)) {
-    clearAccountCheckCache(command, configDir);
+    const verified = await verifyPlanSession(command, configDir, input.signal);
 
-    return planCredential(status, configDir);
+    if (input.signal.aborted) {
+      throw new Error('Claude sign-in was canceled.');
+    }
+
+    if (verified.ok) {
+      clearAccountCheckCache(command, configDir);
+
+      return planCredential(status, configDir);
+    }
+
+    if (!verified.authFailure) {
+      throw new ClaudeCliError(
+        'login-failed',
+        'Could not verify your Claude Code session. Check your connection and try again.',
+        verified.detail,
+      );
+    }
   }
 
   return new Promise<ClaudeCliAuth>((resolve, reject) => {
@@ -883,13 +1065,56 @@ export async function claudeSignIn(input: {
             return;
           }
 
+          let cred: ClaudeCliAuth;
+
           try {
-            const cred = planCredential(next, configDir);
-            clearAccountCheckCache(command, configDir);
-            finish(() => resolve(cred));
+            cred = planCredential(next, configDir);
           } catch (error) {
             finish(() => reject(error));
+
+            return;
           }
+
+          clearAccountCheckCache(command, configDir);
+
+          void verifyPlanSession(command, configDir, input.signal).then(
+            verified => {
+              if (input.signal.aborted || settled) {
+                finish(() => reject(new Error('Claude sign-in was canceled.')));
+
+                return;
+              }
+
+              if (!verified.ok) {
+                const message = verified.authFailure
+                  ? 'Claude sign-in finished, but the session was rejected. Run `claude auth login` and try again.'
+                  : 'Claude sign-in finished, but we could not verify the session. Check your connection and try again.';
+
+                finish(() =>
+                  reject(
+                    new ClaudeCliError(
+                      'login-failed',
+                      message,
+                      verified.detail ?? loginDetail(code, output),
+                    ),
+                  ),
+                );
+
+                return;
+              }
+
+              finish(() => resolve(cred));
+            },
+            error => {
+              if (input.signal.aborted) {
+                finish(() => reject(new Error('Claude sign-in was canceled.')));
+
+                return;
+              }
+
+              finish(() => reject(error));
+            },
+          );
         },
         error => finish(() => reject(error)),
       );

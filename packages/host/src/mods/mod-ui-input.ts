@@ -98,7 +98,7 @@ function page(def: Raw): ModRailPageDef {
   return {
     id: modUiId(def.id),
     title: text(def.title, 'title', 40),
-    icon: optionalText(def.icon, 40),
+    icon: optionalText(def.icon, 64),
     badge:
       typeof badge === 'number' && Number.isFinite(badge)
         ? badge
@@ -133,7 +133,7 @@ export function cleanCommand(input: unknown): ModCommandDef {
     id: modUiId(def.id),
     title: text(def.title, 'title', 80),
     subtitle: optionalText(def.subtitle, 120),
-    icon: optionalText(def.icon, 40),
+    icon: optionalText(def.icon, 64),
     group: optionalText(def.group, 40),
     run,
   };
@@ -147,7 +147,7 @@ export function cleanMenu(input: unknown): ModMenuDef {
   return {
     id: modUiId(def.id),
     label: text(def.label, 'label', 60),
-    icon: optionalText(def.icon, 40),
+    icon: optionalText(def.icon, 64),
     run,
   };
 }
@@ -157,7 +157,7 @@ export function cleanThreadBadge(input: unknown): ModThreadBadgeInput {
 
   return {
     label: text(badge.label, 'label', 24),
-    icon: optionalText(badge.icon, 40),
+    icon: optionalText(badge.icon, 64),
     tone: tone(badge.tone),
     tooltip: optionalText(badge.tooltip, 200),
   };
@@ -177,7 +177,7 @@ export function cleanStatusPill(input: unknown): ModStatusPillInput {
     slot: slot.data,
     label: text(pill.label, 'label', 40),
     detail: optionalText(pill.detail, 120),
-    icon: optionalText(pill.icon, 40),
+    icon: optionalText(pill.icon, 64),
     tone: tone(pill.tone),
     ...(pill.rpcMethod === undefined
       ? {}
@@ -196,7 +196,7 @@ export function cleanComposerBanner(input: unknown): ModComposerBannerInput {
   return {
     text: text(banner.text, 'text', 80),
     detail: optionalText(banner.detail, 120),
-    icon: optionalText(banner.icon, 40),
+    icon: optionalText(banner.icon, 64),
     tone: tone(banner.tone),
     // Refused when wrong, not ignored: a banner for one thread mustn't end up in all of them.
     threadId:

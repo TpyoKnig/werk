@@ -45,7 +45,7 @@ const ProjectUpdatePatch = z.object({
   name: z.string().max(200).optional(),
   icon: z
     .object({
-      glyph: z.string().max(40),
+      glyph: z.string().max(64),
       color: z.enum(PROJECT_COLORS),
       image: z
         .string()
@@ -178,6 +178,10 @@ export const AppProposal = z.discriminatedUnion('domain', [
       existing: z.boolean().optional(),
       /** switch: the worktree, or null for the main checkout. */
       worktreeId: z.string().nullable().optional(),
+      /** create: the workspace project (group) the new worktree goes to, 'default' for none; absent while projects are off. */
+      groupId: z.string().min(1).max(200).optional(),
+      /** create: that project's name, for the card; absent for none. */
+      groupName: z.string().max(200).optional(),
       /** Where the thread works now and where it would go, as the user knows them, e.g. "Local" or a worktree's name. */
       from: z.string().max(200),
       to: z.string().max(200),
@@ -253,6 +257,11 @@ export const AppProposal = z.discriminatedUnion('domain', [
         existing: z.boolean().optional(),
       })
       .optional(),
+    /**
+     * start: the workspace project (group) of `projectId` it would be in at the proposed place, for the card; absent
+     * for none. It holds for that place and the workspace's main checkout: picking another place drops it.
+     */
+    groupName: z.string().max(200).optional(),
     /**
      * start: the model it runs on, its reasoning effort and context window cap. This thread's unless the user asked for
      * others. Absent in proposals from older builds, which start on this thread's model.
@@ -331,7 +340,7 @@ export function describeProposal(p: AppProposal): string {
     return `Move worktree ${p.worktreeName} from ${p.from} to ${p.to}`;
   if (p.domain === 'worktree')
     return p.action === 'create'
-      ? `Move this thread to a new worktree on ${p.branch}`
+      ? `Move this thread to a new worktree on ${p.branch}${p.groupName ? ` in the project ${p.groupName}` : ''}`
       : `Move this thread to ${p.to}`;
   if (p.domain === 'project')
     return p.action === 'update'
@@ -348,9 +357,7 @@ export function describeProposal(p: AppProposal): string {
         ? `Schedule on the thread ${p.title}: ${p.changes?.[0]?.after ?? p.prompt}`
         : p.action === 'message'
           ? `Message the thread: ${p.title}`
-          : p.newWorktree
-            ? `Start a new thread in a new worktree on ${p.newWorktree.branch}: ${p.title}`
-            : `Start a new thread: ${p.title}`;
+          : `Start a new thread${p.newWorktree ? ` in a new worktree on ${p.newWorktree.branch}` : ''}${p.groupName ? ` in the project ${p.groupName}` : ''}: ${p.title}`;
   if (p.domain === 'bot')
     return p.action === 'create'
       ? `Make a new bot: ${p.name}`
@@ -468,5 +475,7 @@ function describeSettings(
       return `Remove the API key for ${subject ?? 'this credential'}`;
     case 'settings.setTheme':
       return `Switch the theme to ${subject ?? r.theme}`;
+    case 'settings.setIconTheme':
+      return `Switch the file icon theme to ${subject ?? r.iconTheme}`;
   }
 }

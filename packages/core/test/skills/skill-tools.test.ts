@@ -6,7 +6,10 @@ import {test} from 'node:test';
 
 import {LOAD_SKILL} from '@n8n-werk/protocol';
 
-import {skillsForSession} from '../../src/control/capabilities/skills/skill-tools.ts';
+import {
+  type RemoteSkillSource,
+  skillsForSession,
+} from '../../src/control/capabilities/skills/skill-tools.ts';
 import type {RunContext} from '../../src/control/capabilities/tools/define-tool.ts';
 
 function write(file: string, text: string) {
@@ -298,4 +301,88 @@ test('remote skills merge with local precedence, support bare-name resolution, a
   assert.equal(okRes.ok, true);
   assert.match(okRes.output, /Check priority labels./);
   assert.doesNotMatch(okRes.output, /Skill folder:/);
+});
+
+test('autoApproveRemote is read on each call and covers supporting files', async () => {
+  const {home, project} = setup();
+  const approvalKey = 'n8n:triage:v1';
+  const file = {content: 'Labels.', name: 'n8n:triage', server: 'n8n'};
+  let auto = false;
+  let asked = 0;
+
+  const remote: RemoteSkillSource = {
+    list: async () => [
+      {
+        name: 'n8n:triage',
+        description: 'Triages issues.',
+        server: 'n8n',
+        uri: 'skill://1/triage/SKILL.md',
+        label: ' (from n8n)',
+      },
+    ],
+    load: async () => ({
+      skill: {
+        name: 'n8n:triage',
+        server: 'n8n',
+        uri: 'skill://1/triage/SKILL.md',
+        description: 'Triages issues.',
+        approvalKey,
+        instructions: 'Check priority labels.',
+        files: ['labels.md'],
+      },
+    }),
+    // As the MCP source does, refuse unapproved skills before reading.
+    readFile: async (_name, _file, remoteCtx) =>
+      remoteCtx.isApproved?.(approvalKey)
+        ? {...file, approvalKey}
+        : {error: 'Not approved.'},
+  };
+
+  const {tools} = await skillsForSession(
+    [project],
+    home,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    remote,
+    undefined,
+    undefined,
+    undefined,
+    () => auto,
+  );
+
+  const load = tools[LOAD_SKILL]!;
+  const skill = {name: 'n8n:triage'};
+  const labels = {...skill, file: 'labels.md'};
+
+  const declining = {
+    signal: new AbortController().signal,
+    askApproval: async () => {
+      asked += 1;
+
+      return {approved: false};
+    },
+  } as unknown as RunContext;
+
+  assert.equal((await load.run(skill, declining)).ok, false);
+  assert.equal(asked, 1);
+  assert.equal((await load.run(labels, declining)).ok, false);
+
+  // Switching to Full access mid-session takes effect at once, for files too.
+  auto = true;
+  assert.equal((await load.run(labels, declining)).ok, true);
+
+  // Reading a file on its own doesn't approve the skill once Full access is off again.
+  auto = false;
+  assert.equal((await load.run(skill, declining)).ok, false);
+  assert.equal(asked, 2);
+
+  // A version loaded under Full access is already in the context, so it stays approved.
+  auto = true;
+  assert.equal((await load.run(skill, declining)).ok, true);
+  auto = false;
+  assert.equal((await load.run(skill, declining)).ok, true);
+  assert.equal((await load.run(labels, declining)).ok, true);
+  assert.equal(asked, 2);
 });

@@ -370,6 +370,7 @@ export class Session {
           msg.edited,
           options,
           msg.external,
+          msg.typed,
         );
 
         return;
@@ -686,6 +687,7 @@ export class Session {
     edited?: true,
     options?: TurnOptions,
     external?: ExternalOrigin,
+    typed?: true,
   ): Promise<TurnResult> {
     if (this.running)
       throw new Error('A turn is already running in this session');
@@ -788,6 +790,7 @@ export class Session {
       ...(intent ? {intent} : {}),
       ...(external ? {external} : {}),
       ...(edited ? {edited: true} : {}),
+      ...(typed ? {typed: true} : {}),
       ...(runtime ? {runtime} : {}),
     });
 

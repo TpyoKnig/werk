@@ -247,6 +247,18 @@ const SHORTCUT_DEFS = {
     icon: 'threads',
     keys: cmd(at('KeyE')),
   },
+  'next-needy': {
+    category: 'navigation',
+    label: 'Next unread thread',
+    description:
+      'Go to the thread that just chimed, or the next one that needs you.',
+    icon: 'arrow-right',
+    // Off macOS, Ctrl+J is Vim-style navigation's and the shell's newline.
+    keys: {
+      mac: cmd(letter('j')).mac,
+      win: [{mods: ['ctrl', 'alt'], ...letter('j')}],
+    },
+  },
   'quick-open': {
     category: 'navigation',
     label: 'Quick open file',

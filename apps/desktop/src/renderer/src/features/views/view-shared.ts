@@ -49,6 +49,8 @@ import {
 } from 'lucide-react';
 import {createContext} from 'react';
 
+import {lucideIcon} from '@/lib/lucide-icons';
+
 export type Tone = 'good' | 'warn' | 'bad';
 
 export const ICONS: Record<(typeof VIEW_ICONS)[number], LucideIcon> = {
@@ -97,8 +99,15 @@ export const ICONS: Record<(typeof VIEW_ICONS)[number], LucideIcon> = {
   list: ListIcon,
 };
 
-export const iconOf = (name?: string): LucideIcon | undefined =>
-  name ? ICONS[name as keyof typeof ICONS] : undefined;
+/** A view's icon: one of the short names, else any Lucide icon by its kebab-case name. */
+export const iconOf = (name?: string): LucideIcon | undefined => {
+  if (typeof name !== 'string' || !name) return undefined;
+  const key = name.trim().toLowerCase();
+
+  return Object.hasOwn(ICONS, key)
+    ? ICONS[key as keyof typeof ICONS]
+    : lucideIcon(key);
+};
 
 /** Coloured words: good news, attention, bad news. Readable in both light and dark themes. */
 export const TONE_TEXT: Record<Tone, string> = {

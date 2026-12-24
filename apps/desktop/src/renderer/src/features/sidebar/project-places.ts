@@ -21,7 +21,6 @@ export const sidebarThreads = (
     t =>
       t.projectId === projectId &&
       !t.archivedAt &&
-      !t.orchestratorGroupId &&
       !t.automationId &&
       !t.reviewOf &&
       !t.privateTo,
@@ -52,6 +51,20 @@ export function groupPlaces(
     ),
   };
 }
+
+/**
+ * The place a project lights for the open new thread page. A worktree is in one project. The main checkout is shared:
+ * its page belongs to the project the thread was started in, Default when none.
+ */
+export const groupDraftPlace = (
+  draftPlace: string | null,
+  draftGroupId: string | undefined,
+  groupId: string,
+): string | null =>
+  (draftPlace === 'local' || draftPlace === 'cloud') &&
+  (draftGroupId ?? 'default') !== groupId
+    ? null
+    : draftPlace;
 
 /** The items with the empty ones moved to the end; both parts keep their order. */
 export function emptyLast<T>(

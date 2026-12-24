@@ -56,6 +56,7 @@ import {
 import {
   cloudFallbackThreads,
   cloudSidebarView,
+  groupDraftPlace,
   hasProjectCloudGit,
   homePlacement,
 } from './project-places';
@@ -95,6 +96,7 @@ export function ProjectThreads({
   folders,
   home,
   onOpenThread,
+  onNewThread,
   onOpenConflicts,
   onOpenPr,
   onOpenCloudSettings,
@@ -113,6 +115,8 @@ export function ProjectThreads({
    */
   home: readonly [WorktreeStatus | null, () => Promise<void>];
   onOpenThread?: () => void;
+  /** Starts a thread of a project's own, with no worktree. */
+  onNewThread?: (group: WorkspaceGroup) => void;
   onOpenConflicts?: (place: Place) => void;
   /** Opens the in-app PR diff viewer for a worktree's pull request. */
   onOpenPr?: (target: {place: Place; pr: BranchPr; branch: string}) => void;
@@ -280,14 +284,11 @@ export function ProjectThreads({
     ? workspace.threads.find(t => t.id === workspace.activeThreadId)
     : undefined;
 
-  const activeSide: Placement | null =
-    active && !activeThread?.orchestratorGroupId
-      ? (activeThread?.placement ??
-        (workspace.activeThreadId === null
-          ? workspace.activePlacement
-          : null) ??
-        'local')
-      : null;
+  const activeSide: Placement | null = active
+    ? (activeThread?.placement ??
+      (workspace.activeThreadId === null ? workspace.activePlacement : null) ??
+      'local')
+    : null;
 
   useEffect(() => {
     if (activeSide) setSide(activeSide === 'cloud' ? 'cloud' : 'local');
@@ -544,19 +545,17 @@ export function ProjectThreads({
 
   const reveal = folders?.reveal;
   const activeThreadId = active ? workspace.activeThreadId : null;
-  const owner =
-    activeThread?.orchestratorGroupId ??
-    sections.find(section => {
-      if (activeThreadId)
-        return section.visibleThreads.some(
-          thread => thread.id === activeThreadId,
-        );
-      if (!activePlace) return false;
-      if (activePlace === 'local' || activePlace === 'cloud')
-        return section.group.id === 'default';
+  const owner = sections.find(section => {
+    if (activeThreadId)
+      return section.visibleThreads.some(
+        thread => thread.id === activeThreadId,
+      );
+    if (!activePlace) return false;
+    if (activePlace === 'local' || activePlace === 'cloud')
+      return section.group.id === (workspace.activeDraftGroupId ?? 'default');
 
-      return section.visibleWorktrees.some(w => w.id === activePlace);
-    })?.group.id;
+    return section.visibleWorktrees.some(w => w.id === activePlace);
+  })?.group.id;
 
   useEffect(() => {
     if (owner) reveal?.(owner);
@@ -582,21 +581,28 @@ export function ProjectThreads({
     visibleWorktrees,
     visibleThreads,
   }: FolderSection) => {
+    const draftPlace = groupDraftPlace(
+      activePlace,
+      workspace.activeDraftGroupId,
+      group.id,
+    );
+
     const shared: PlaceShared = {
       project,
       visibleWorktrees,
       groupId: group.id,
       threads: visibleThreads,
       activeThreadId: active ? workspace.activeThreadId : null,
-      draftPlace: activePlace,
-      draftParentId: activePlace
+      draftPlace,
+      draftParentId: draftPlace
         ? (workspace.activeDraftParentId ?? null)
         : null,
       onOpenThread,
+      onNewThread: onNewThread && (() => onNewThread(group)),
       // A worktree being made or removed holds the project's other git changes, which the host would refuse meanwhile.
       git: {...git, busy: busy || creating.length > 0 || removing.length > 0},
       placeOf: (key: string, own: ThreadSummary[]) => ({
-        active: activePlace === key,
+        active: draftPlace === key,
         onOpenThread,
         threads: own,
         activity: git.activity?.at === key ? git.activity : null,
@@ -715,14 +721,9 @@ export function ProjectThreads({
               project={project}
               sections={sections}
               folders={folders}
-              orchestratorGroupId={
-                activeThread?.archivedAt
-                  ? null
-                  : activeThread?.orchestratorGroupId
-              }
-              onOpenThread={onOpenThread}
+              onNewThread={onNewThread}
+              worktrees
               canWorktree={canWorktree}
-              creating={creating}
             >
               {renderTree}
             </ProjectFolders>

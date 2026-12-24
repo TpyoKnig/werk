@@ -18,7 +18,7 @@ import type {
   ProposalChange,
 } from '@n8n-werk/protocol';
 import type {SourceInput} from '@n8n-werk/protocol/host-api/inputs';
-import {PROJECT_GLYPHS} from '@n8n-werk/protocol/host-api/project-icons';
+import {isProjectGlyph} from '@n8n-werk/protocol/host-api/project-icons';
 import {
   MAX_PROJECT_IMAGE_CHARS,
   PROJECT_COLORS,
@@ -193,8 +193,6 @@ export function threadProjectHost(
   function here() {
     const t = store.thread(threadId);
     if (!t) throw new Error('Thread not found.');
-    if (t.orchestratorGroupId)
-      throw new Error('A project orchestrator cannot move to a checkout.');
     const p = store.project(t.projectId);
     if (!p) throw new Error("This thread's workspace is gone.");
 
@@ -602,15 +600,22 @@ export function threadProjectHost(
                   input.icon.color !== undefined ||
                   input.icon.background !== undefined));
 
-            const glyph = (
-              input.icon.glyph?.trim() ||
-              target.icon?.glyph ||
-              'stack'
-            ).toLowerCase();
+            // Emoji are kept as typed; icon names are matched case-insensitively.
+            const normalGlyph = (g: string) =>
+              isProjectGlyph(g) ? g : g.toLowerCase();
 
-            if (!(PROJECT_GLYPHS as readonly string[]).includes(glyph))
+            // A saved glyph Lucide no longer has is drawn as the stack, so a color-only change keeps that.
+            const saved = target.icon?.glyph && normalGlyph(target.icon.glyph);
+            const savedGlyph =
+              saved && isProjectGlyph(saved) ? saved : undefined;
+
+            const glyph = normalGlyph(
+              input.icon.glyph?.trim() || savedGlyph || 'stack',
+            );
+
+            if (!isProjectGlyph(glyph))
               throw new Error(
-                `Unknown icon glyph "${glyph}". Pick one of: ${PROJECT_GLYPHS.join(', ')}.`,
+                `Unknown icon glyph "${glyph}". Use a Lucide icon name in kebab-case (e.g. rocket, git-branch, chart-line; see lucide.dev/icons) or a single emoji.`,
               );
             const color = (
               input.icon.color?.trim() ||

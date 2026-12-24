@@ -2,10 +2,8 @@ import {
   createReadStream,
   existsSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from 'node:fs';
 import {readFile, stat} from 'node:fs/promises';
@@ -343,6 +341,9 @@ export const stagedDir = (dataDir: string): string => join(dataDir, 'staged');
  * the host restarting.
  */
 export class PreviewStage {
+  /** Oldest first. Kept here since file times are too coarse to order files staged in quick succession. */
+  private readonly keys: string[] = [];
+
   constructor(readonly dir: string) {
     rmSync(dir, {recursive: true, force: true});
   }
@@ -374,6 +375,7 @@ export class PreviewStage {
     if (body !== undefined) writeFileSync(join(this.dir, key), body);
     // Written last: a request finds the file once its description is there.
     writeFileSync(join(this.dir, `${key}.json`), JSON.stringify(meta));
+    this.keys.push(key);
     this.prune();
 
     return `${PREVIEW_SCHEME}://${PENDING_HOST}/${key}`;
@@ -381,15 +383,13 @@ export class PreviewStage {
 
   /** Drops the oldest past `MAX_STAGED`. */
   private prune(): void {
-    const metas = readdirSync(this.dir).filter(n => n.endsWith('.json'));
-    if (metas.length <= MAX_STAGED) return;
-    const byAge = metas
-      .map(n => ({n, at: statSync(join(this.dir, n)).mtimeMs}))
-      .sort((a, b) => a.at - b.at);
+    const extra = Math.max(0, this.keys.length - MAX_STAGED);
 
-    for (const {n} of byAge.slice(0, metas.length - MAX_STAGED)) {
-      rmSync(join(this.dir, n), {force: true});
-      rmSync(join(this.dir, n.slice(0, -'.json'.length)), {force: true});
+    for (const key of this.keys.slice(0, extra)) {
+      rmSync(join(this.dir, `${key}.json`), {force: true});
+      rmSync(join(this.dir, key), {force: true});
+      // Only once its files are gone, so a deletion that failed is tried again next time.
+      this.keys.shift();
     }
   }
 }

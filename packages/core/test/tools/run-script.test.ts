@@ -1457,6 +1457,80 @@ test('run_script receives intact large JSON from sh(), catalog/MCP call(), and f
   }
 });
 
+test('run_script sh() accepts string[] argv and preserves newlines, backticks, quotes, and $ expansions verbatim', async () => {
+  const {dir, sandbox} = tempSandbox();
+
+  try {
+    const tool = runScriptTool();
+    const ctx = {
+      sandbox,
+      signal: new AbortController().signal,
+      onOutput: () => {},
+      authorizeTool: async () => ({}),
+    };
+
+    const res = await tool.run(
+      {
+        title: 'Run sh() with argv array',
+        code: `
+          const body = [
+            'Line one.',
+            '',
+            '- Plan: \`docs/windows-plan.md\`',
+            '- Vars: $HOME $(echo nope) "double" \\'single\\' \\\\n',
+          ].join('\\n');
+          const r = await sh([
+            'node',
+            '-e',
+            'process.stdout.write(JSON.stringify(process.argv.slice(1)))',
+            '--',
+            body,
+            '',
+            "it's ok",
+          ]);
+          return {ok: r.ok, body, received: JSON.parse(r.output)};
+        `,
+      },
+      ctx,
+    );
+
+    assert.equal(res.ok, true, res.output);
+    const parsed = JSON.parse(res.output) as {
+      result: {ok: boolean; body: string; received: string[]};
+    };
+
+    assert.equal(parsed.result.ok, true);
+    assert.deepEqual(parsed.result.received, [
+      parsed.result.body,
+      '',
+      "it's ok",
+    ]);
+
+    assert.match(res.meta?.scriptSteps?.[0]?.subject ?? '', /^node -e /);
+
+    const emptyArgv = await tool.run(
+      {title: 'Empty argv fails', code: 'return await sh([]);'},
+      ctx,
+    );
+
+    assert.equal(emptyArgv.ok, false);
+    assert.match(emptyArgv.output, /non-empty string\[\] argv/);
+
+    const nonStringArgv = await tool.run(
+      {
+        title: 'Non-string argv fails',
+        code: 'return await sh(["echo", 123]);',
+      },
+      ctx,
+    );
+
+    assert.equal(nonStringArgv.ok, false);
+    assert.match(nonStringArgv.output, /argv\[1\] must be a string/);
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
 test('run_script does not emit unhandledRejection when an un-awaited fs.list is aborted on script error', async () => {
   const {dir, sandbox} = tempSandbox();
   await sandbox.writeFile('a.txt', 'hello');

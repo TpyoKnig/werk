@@ -5,7 +5,6 @@ import {z} from 'zod';
 import type {AppContext} from '../app-context';
 import {projectLinear} from './linear-cache';
 import {projectEvidence} from './project-evidence';
-import {projectsEnabled} from './projects-flag';
 
 async function projectBrief(
   ctx: AppContext,
@@ -96,14 +95,6 @@ export function projectBriefTools(
   function currentGroup() {
     const thread = ctx.store.thread(threadId);
     if (!thread || thread.projectId !== projectId) return undefined;
-
-    if (thread.orchestratorGroupId) {
-      if (thread.archivedAt || !projectsEnabled(ctx)) return undefined;
-
-      return ctx.store
-        .project(projectId)
-        ?.groups?.find(g => g.id === thread.orchestratorGroupId)?.id;
-    }
 
     if (!thread.worktreeId) return thread.workspaceGroupId ?? 'default';
     const tree = thread.worktreeId;

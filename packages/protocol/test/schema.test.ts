@@ -35,18 +35,11 @@ test('thread project IPC keeps the fourth argument for the parent and the fifth 
   assert.equal(move.safeParse(['p', 'bad id', 'thread']).success, false);
 });
 
-test('orchestrator IPC requires a project, group and explicit boolean settings', () => {
-  const open = invokes.openProjectOrchestrator.args;
-  const set = invokes.setProjectOrchestration.args;
-  const settings = {autoReplies: false, askBeforeStart: true};
-  assert.deepEqual(open.parse(['p', 'g']), ['p', 'g']);
-  assert.equal(open.safeParse(['p', '']).success, false);
-  assert.deepEqual(set.parse(['p', 'g', settings])[2], settings);
-  assert.equal(set.safeParse(['p', 'g', {autoReplies: true}]).success, false);
-  assert.equal(
-    set.safeParse(['p', 'g', {...settings, autoReplies: 1}]).success,
-    false,
-  );
+test('pinThread takes a thread id and an explicit boolean', () => {
+  const pin = invokes.pinThread.args;
+  assert.deepEqual(pin.parse(['t', true]), ['t', true]);
+  assert.equal(pin.safeParse(['t']).success, false);
+  assert.equal(pin.safeParse(['t', 1]).success, false);
 });
 
 test('workspace group IPC trims names, normalizes issue keys and rejects malformed groups', () => {
@@ -593,4 +586,41 @@ test('memoryApply defaults omitted confidence to observed on add without affecti
   if (updated[1].kind === 'update') {
     assert.equal(updated[1].fields.confidence, undefined);
   }
+});
+
+test('a proposal names the project a new thread or worktree goes to, within the limits of its fields', () => {
+  const name = 'P'.repeat(200);
+  const thread = AppProposal.parse({
+    domain: 'thread',
+    threadId: 't1',
+    title: 'Fix it',
+    prompt: 'Fix.',
+    projectId: 'p1',
+    worktreeId: null,
+    placement: 'local',
+    places: [],
+    newWorktree: {branch: 'fix/x', base: 'main'},
+    groupName: name,
+  });
+
+  assert.equal(
+    describeProposal(thread),
+    `Start a new thread in a new worktree on fix/x in the project ${name}: Fix it`,
+  );
+
+  // The longest branch with the longest project name: `to` carries only the branch.
+  const worktree = AppProposal.parse({
+    domain: 'worktree',
+    action: 'create',
+    branch: 'b'.repeat(180),
+    base: 'main',
+    from: 'main',
+    to: `a new worktree on ${'b'.repeat(180)}`,
+    changes: [],
+    carry: false,
+    groupId: 'g1',
+    groupName: name,
+  });
+
+  assert.match(describeProposal(worktree), /in the project P+$/);
 });

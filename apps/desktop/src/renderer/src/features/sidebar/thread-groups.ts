@@ -9,6 +9,10 @@ export interface ThreadGroup {
 const byRecent = (a: ThreadSummary, b: ThreadSummary) =>
   b.updatedAt - a.updatedAt;
 
+/** How a place lists its threads: the pinned ones first, each part newest first. */
+export const pinnedThenRecent = (a: ThreadSummary, b: ThreadSummary) =>
+  Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || byRecent(a, b);
+
 /**
  * Group threads belonging to a single place (no-git project, main checkout, or one worktree) into
  * parent + same-place children. Threads whose parent lives in a different worktree or is archived
@@ -65,7 +69,12 @@ export function groupPlaceThreads(
       : g.root.updatedAt;
   };
 
-  list.sort((a, b) => latestActivity(b) - latestActivity(a));
+  // A pinned thread leads its place's list, its sub-threads with it.
+  list.sort(
+    (a, b) =>
+      Number(Boolean(b.root.pinned)) - Number(Boolean(a.root.pinned)) ||
+      latestActivity(b) - latestActivity(a),
+  );
 
   return list;
 }

@@ -60,16 +60,20 @@ async function fixture() {
     bots: {ofProject: () => undefined},
     threads: {discard() {}},
     queue: {clear() {}},
-    drainOrchestrator: async () => {},
     activate() {},
     broadcastWorkspace() {},
   } as unknown as AppContext;
 
-  const tools = (threadId: string, askFirst = false) =>
+  const tools = (
+    threadId: string,
+    askFirst = false,
+    typedTurn?: () => number | undefined,
+  ) =>
     memoryTools({
       store: memory,
       threadId,
       askFirst: () => askFirst,
+      ...(typedTurn && {typedTurn}),
       ...projectMemoryScopes(store, id),
       group: () => threadMemoryScopes(store, id, threadId, true).group,
     });
@@ -99,22 +103,10 @@ test('a thread reads the memory of the named project it is in now', async () => 
   const tree = store.createThread(id, 'In a worktree', undefined, 'w');
   const plain = store.createThread(id, 'Plain');
   const loose = store.createThread(id, 'No project');
-  const orchestrator = store.createThread(
-    id,
-    'B',
-    undefined,
-    undefined,
-    'local',
-    {
-      orchestratorGroupId: 'b',
-    },
-  );
-
   store.moveThreadToGroup(id, 'a', plain.id);
 
   assert.deepEqual(group(tree.id), scope('a'));
   assert.deepEqual(group(plain.id), scope('a'));
-  assert.deepEqual(group(orchestrator.id), scope('b'));
   assert.equal(group(loose.id), undefined);
   assert.equal(group('missing'), undefined);
 
@@ -184,7 +176,104 @@ test("a thread finds its own named project's entries and nobody else's", async (
   assert.doesNotMatch(await search(tool), /March/);
 });
 
-test("a write to the named project's memory always waits for the user, and only while the thread is in it", async () => {
+test("an addition to the named project's memory is saved at once in a turn the user typed, and waits on a card in any other", async () => {
+  const {store, id, memory, scope, ctx, tools} = await fixture();
+  const thread = store.createThread(id, 'In A');
+  store.moveThreadToGroup(id, 'a', thread.id);
+  // The turn in progress, when the user's own message started it.
+  let turn: number | undefined = 3;
+  const typed = () => turn;
+  const tool = (await tools(thread.id, false, typed)).tools.memory!;
+  const entries = () => memory.find({scopes: [scope('a')]});
+
+  const remember = async (text: string, from?: string, with_ = tool) => {
+    const input = {
+      action: 'remember',
+      scope: 'named-project',
+      text,
+      ...(from && {from}),
+    };
+
+    const approval = await with_.policy.approval!(input, {} as never);
+    // Never a card in the thread: saved, or left in the store for the user.
+    assert.equal(approval?.decision, 'allow');
+
+    return with_.run(input, {approved: approval!.action} as never);
+  };
+
+  // What the user said in their own message: theirs, with the turn it came from.
+  const saved = await remember('We ship on Fridays', 'user');
+  assert.match(saved.output, /^Saved in the named project's memory/);
+  assert.equal(saved.meta?.memoryProposal, undefined);
+  const [first] = await entries();
+  assert.deepEqual(first?.scope, scope('a'));
+  assert.equal(first?.source, `thread:${thread.id}`);
+  assert.equal(first?.origin, 'user');
+  assert.deepEqual(first?.evidence, {kind: 'user-said', from: 'user', turn: 3});
+  assert.deepEqual(await memory.proposals(), []);
+  // The line the chat shows for it reads the thread's own changes, whatever tool made them.
+  const learned = await memoryHandlers(ctx).memoryLearned(thread.id);
+  assert.deepEqual(
+    learned.map(l => [l.text, l.scope, l.projectName]),
+    [['We ship on Fridays', scope('a'), 'A']],
+  );
+
+  // Not twice, reworded in case or spacing or not.
+  const again = await remember('we ship on  fridays', 'user');
+  assert.match(again.output, /^Already in the named project's memory/);
+  assert.equal((await entries()).length, 1);
+
+  // What the agent concluded in such a turn is saved too, as its own wording.
+  await remember('QA signs off on Thursdays');
+  const second = (await entries()).find(e => e.text.startsWith('QA'));
+  assert.equal(second?.origin, 'agent');
+  assert.deepEqual(second?.evidence, {kind: 'transcript', turn: 3});
+
+  // A turn another thread's queued message, a schedule or an outside message started: a card, and nothing saved.
+  turn = undefined;
+  const waits = await remember('Rollbacks need a second approver', 'user');
+  assert.match(waits.output, /^Not saved yet/);
+  assert.ok(waits.meta?.memoryProposal);
+  assert.equal((await entries()).length, 2);
+  const [pending] = await memory.proposals();
+  assert.equal(pending?.source, `thread:${thread.id}`);
+
+  // What already waits on a card stays the user's to answer, also in their next own turn.
+  turn = 4;
+  const still = await remember('Rollbacks need a second approver', 'user');
+  assert.match(still.output, /^Not saved yet/);
+  assert.equal(still.meta?.memoryProposal?.id, pending!.id);
+  assert.equal((await entries()).length, 2);
+
+  // What they dismissed is not saved behind their back either.
+  await memory.reject(pending!.id);
+  const refused = await remember('Rollbacks need a second approver', 'user');
+  assert.equal(refused.ok, false);
+  assert.match(refused.output, /already dismissed/);
+  assert.equal((await entries()).length, 2);
+
+  // The user asked to approve memory changes: a card, in their own turn too.
+  const asking = (await tools(thread.id, true, typed)).tools.memory!;
+  const asked = await remember('Hotfixes skip the freeze', 'user', asking);
+  assert.match(asked.output, /^Not saved yet/);
+  assert.equal((await entries()).length, 2);
+
+  // Changing or forgetting an entry always waits.
+  await tool.run({action: 'search', query: 'fridays'}, {} as never);
+  const forget = {action: 'forget', entry_id: first!.id};
+  const approval = await tool.policy.approval!(forget, {} as never);
+  const out = await tool.run(forget, {approved: approval!.action} as never);
+  assert.match(out.output, /^Not saved yet/);
+  assert.equal((await entries()).length, 2);
+
+  // A bot or a reviewer is given no typed turn: nothing of theirs is saved without a card.
+  const unattended = (await tools(thread.id)).tools.memory!;
+  const held = await remember('Deploys go out at noon', 'user', unattended);
+  assert.match(held.output, /^Not saved yet/);
+  assert.equal((await entries()).length, 2);
+});
+
+test("a write to the named project's memory waits for the user outside their own turn, and only while the thread is in it", async () => {
   const {store, id, memory, scope, ctx, tools} = await fixture();
   const thread = store.createThread(id, 'In A');
   const loose = store.createThread(id, 'No project');

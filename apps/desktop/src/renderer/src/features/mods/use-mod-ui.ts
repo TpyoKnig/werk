@@ -3,32 +3,10 @@ import type {
   ModUiSnapshot,
 } from '@n8n-werk/protocol/host-api/mods';
 import {
-  ActivityIcon,
-  BellIcon,
   BlocksIcon,
-  BotIcon,
-  BugIcon,
   Code2Icon,
-  CpuIcon,
-  DatabaseIcon,
-  FolderIcon,
-  GaugeIcon,
-  GitBranchIcon,
-  GitPullRequestIcon,
-  GlobeIcon,
-  LayersIcon,
-  LayoutGridIcon,
   type LucideIcon,
-  PlayIcon,
-  RadioIcon,
-  RocketIcon,
-  ServerIcon,
-  ShieldIcon,
   SlidersHorizontalIcon,
-  SparklesIcon,
-  TerminalIcon,
-  WrenchIcon,
-  ZapIcon,
 } from 'lucide-react';
 import {
   createContext,
@@ -41,6 +19,7 @@ import {
 } from 'react';
 
 import {host} from '@/lib/host';
+import {lucideIcon} from '@/lib/lucide-icons';
 
 import {keepDismissed} from './mod-banner';
 
@@ -58,32 +37,10 @@ export const EMPTY_MOD_UI: ModUiSnapshot = {
 
 const NONE_DISMISSED: ReadonlySet<string> = new Set();
 
-const MOD_ICONS: Record<string, LucideIcon> = {
-  activity: ActivityIcon,
-  bell: BellIcon,
-  blocks: BlocksIcon,
-  bot: BotIcon,
-  bug: BugIcon,
+/** Names that drew something other than the Lucide icon of that name before any Lucide name worked; kept as they were. */
+const MOD_ICON_ALIASES: Record<string, LucideIcon> = {
   code: Code2Icon,
-  cpu: CpuIcon,
-  database: DatabaseIcon,
-  folder: FolderIcon,
-  gauge: GaugeIcon,
-  'git-branch': GitBranchIcon,
-  'git-pull-request': GitPullRequestIcon,
-  globe: GlobeIcon,
-  layers: LayersIcon,
-  'layout-grid': LayoutGridIcon,
-  play: PlayIcon,
-  radio: RadioIcon,
-  rocket: RocketIcon,
-  server: ServerIcon,
-  shield: ShieldIcon,
   sliders: SlidersHorizontalIcon,
-  sparkles: SparklesIcon,
-  terminal: TerminalIcon,
-  wrench: WrenchIcon,
-  zap: ZapIcon,
 };
 
 export interface ModUiContextValue {
@@ -121,12 +78,18 @@ export function useModUiContext(): ModUiContextValue {
   return useContext(ModUiContext);
 }
 
-/** Resolves a mod's icon name to a Lucide icon, with developer-focused defaults and `BlocksIcon` fallback. */
+/** Resolves a mod's icon name, any Lucide icon's kebab-case name, to its icon; `BlocksIcon` when there is none. */
 export function modIcon(name?: string): LucideIcon {
   if (!name) return BlocksIcon;
   const key = name.trim().toLowerCase();
 
-  return MOD_ICONS[key] ?? BlocksIcon;
+  return (
+    (Object.hasOwn(MOD_ICON_ALIASES, key)
+      ? MOD_ICON_ALIASES[key]
+      : undefined) ??
+    lucideIcon(key) ??
+    BlocksIcon
+  );
 }
 
 /** Subscribes to active mod UI contributions and live ctx.emit events from the host. */

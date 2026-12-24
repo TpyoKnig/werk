@@ -12,7 +12,6 @@ import {
   Copy,
   GitBranch,
   MessageSquare,
-  Network,
   Plus,
   ChevronRight,
   Folder,
@@ -351,18 +350,6 @@ function Details({
         )}
         {!all && group.id !== 'default' && (
           <div className="flex items-center gap-1">
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() =>
-                void host
-                  .openProjectOrchestrator(project.id, group.id)
-                  .catch(failed)
-              }
-            >
-              <Network size={14} />
-              Orchestrator
-            </Button>
             <DropdownMenu>
               <DropdownMenuTrigger
                 aria-label="Project actions"
@@ -489,16 +476,7 @@ function Details({
                   group={group}
                   projects={workspace.projects}
                   threads={workspace.threads}
-                  // Discovery reads the Orchestrator conversation too, which the thread list leaves out.
-                  threadCount={
-                    threads.length +
-                    workspace.threads.filter(
-                      t =>
-                        t.projectId === project.id &&
-                        t.orchestratorGroupId === group.id &&
-                        !t.archivedAt,
-                    ).length
-                  }
+                  threadCount={threads.length}
                 />
               </TabsContent>
             )}

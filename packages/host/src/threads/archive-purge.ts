@@ -8,7 +8,6 @@ import {stagedDir} from '../canvas/preview';
 import {deleteThreadBlobs} from '../data/blob-sync';
 import {sweepOrphanPreviewAssets} from '../data/optimize-storage';
 import type {DocumentStore} from '../data/storage';
-import type {ThreadMeta} from '../stores/workspace/types';
 import {VIEW_STATE_DOC} from '../view-state';
 
 /** Archived threads older than this are automatically purged along with their blobs and orphaned worktrees. */
@@ -191,16 +190,6 @@ async function forceRemoveLocalWorktreeFallback(
   ctx.store.removeWorktree(projectId, worktreeId);
 }
 
-/** A live project's archived Orchestrator conversations stay readable; they go once the project is deleted. */
-function keptOrchestrator(ctx: AppContext, t: ThreadMeta): boolean {
-  return Boolean(
-    t.orchestratorGroupId &&
-    ctx.store
-      .project(t.projectId)
-      ?.groups?.some(g => g.id === t.orchestratorGroupId),
-  );
-}
-
 /**
  * Deletes every non-bot, idle thread whose `archivedAt` is older than `retentionMs` (defaults to the configured
  * `archiveRetentionDays` setting, 3 days by default; 0 disables auto-purge), including its database rows,
@@ -227,7 +216,6 @@ export async function purgeExpiredArchivedThreads(
       typeof t.archivedAt === 'number' &&
       t.archivedAt <= cutoff &&
       !ctx.bots.ofThread(t.id) &&
-      !keptOrchestrator(ctx, t) &&
       ctx.threads.status(t.id) === 'idle',
   );
 
@@ -251,7 +239,6 @@ export async function purgeExpiredArchivedThreads(
       typeof current.archivedAt !== 'number' ||
       current.archivedAt > cutoff ||
       ctx.bots.ofThread(meta.id) ||
-      keptOrchestrator(ctx, current) ||
       ctx.threads.status(meta.id) !== 'idle'
     ) {
       continue;

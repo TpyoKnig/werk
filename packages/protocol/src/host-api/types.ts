@@ -170,7 +170,7 @@ export function worktreeCopyPatterns(
 
 /** How a project is shown in the sidebar and title bar. */
 export interface ProjectIcon {
-  /** An id from the renderer's icon set, or an emoji. */
+  /** One of `PROJECT_GLYPHS`, any Lucide icon name in kebab-case, or an emoji; see `isProjectGlyph`. */
   glyph: string;
   color: ProjectColor;
   /** An uploaded image as a data URL (PNG, JPEG, WebP, GIF or SVG); shown instead of the glyph when set. */
@@ -355,8 +355,6 @@ export interface WorkspaceGroup {
   notes: string;
   /** Off only when the user turned it off: Loop moves linked tickets in Linear as agents work. */
   autoLinearStatus?: boolean;
-  /** Both options default to true when no settings have been saved. */
-  orchestration?: {autoReplies: boolean; askBeforeStart: boolean};
 }
 
 /** A folder without a Git checkout hosts project threads directly. */
@@ -473,11 +471,11 @@ export interface ProjectIssues {
 export interface ThreadSummary {
   id: string;
   projectId: string;
-  /** A named project's coordinator has no checkout, even though worktreeId is null. */
-  orchestratorGroupId?: string;
   /** Named project for a thread without a worktree. Absent for Default. */
   workspaceGroupId?: string;
-  /** The worktree the thread works in, or null for Local on ordinary threads. */
+  /** The user pinned it: it stays at the top of its project. Any thread may be, several per project. */
+  pinned?: boolean;
+  /** The worktree the thread works in, or null for Local. */
   worktreeId: string | null;
   /** Where its files and commands are: this computer, or its own cloud sandbox. Fixed when it's created. */
   placement: Placement;
@@ -1186,6 +1184,8 @@ export interface QueuedMessage {
   attachments: Attachment[];
   intent?: MessageIntent;
   external?: ExternalOrigin;
+  /** The user wrote it themselves in the composer (see `turn.started`). */
+  typed?: true;
   /** Handed to the running turn to steer it; it leaves the queue once the agent takes it in. */
   steering: boolean;
   /** The running turn is being stopped to send it; it leaves the queue when it goes out. */

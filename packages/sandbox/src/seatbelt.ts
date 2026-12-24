@@ -10,24 +10,14 @@ export function seatbeltAvailable(): boolean {
   return process.platform === 'darwin' && existsSync(SEATBELT_BIN);
 }
 
-/**
- * Arguments for `sandbox-exec` that run `shell -c command` under a write-limited profile. With `readOnlyMounts`
- * the mounts and their git dirs are closed to writes too, leaving the temp and cache folders.
- */
+/** Arguments for `sandbox-exec` that run `shell -c command` under a write-limited profile. */
 export function seatbeltArgs(
   shell: string,
   command: string,
   mounts: readonly Mount[],
   network: NetworkMode,
-  readOnlyMounts = false,
 ): string[] {
-  return [
-    '-p',
-    seatbeltProfile(mounts, network, readOnlyMounts),
-    shell,
-    '-c',
-    command,
-  ];
+  return ['-p', seatbeltProfile(mounts, network), shell, '-c', command];
 }
 
 export type NetworkMode = 'off' | 'git' | 'full';
@@ -102,11 +92,9 @@ export function resolveRealPath(p: string): string {
 function seatbeltProfile(
   mounts: readonly Mount[],
   network: NetworkMode,
-  readOnlyMounts: boolean,
 ): string {
-  const checkouts = mounts.flatMap(m => [m.path, ...externalGitDirs(m.path)]);
   const writable = new Set<string>([
-    ...(readOnlyMounts ? [] : checkouts),
+    ...mounts.flatMap(m => [m.path, ...externalGitDirs(m.path)]),
     realpathSync(tmpdir()),
     '/private/tmp',
     '/private/var/folders',
@@ -141,18 +129,11 @@ function seatbeltProfile(
   const quote = (s: string) =>
     `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 
-  const subpaths = (paths: Iterable<string>) =>
-    [...paths].map(p => `(subpath ${quote(p)})`).join(' ');
-
   return [
     '(version 1)',
     '(allow default)',
     '(deny file-write*)',
-    `(allow file-write* ${subpaths(writable)})`,
-    // The last matching rule wins, so a read-only checkout inside a temp or cache folder stays closed.
-    ...(readOnlyMounts && checkouts.length
-      ? [`(deny file-write* ${subpaths(new Set(checkouts))})`]
-      : []),
+    `(allow file-write* ${[...writable].map(p => `(subpath ${quote(p)})`).join(' ')})`,
     '(allow file-write* (regex #"^/dev/"))',
     ...networkRules(network),
   ].join('\n');

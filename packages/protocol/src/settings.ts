@@ -229,7 +229,7 @@ export const FEATURE_FLAGS: Record<
   projects: {
     label: 'Projects',
     description:
-      'Group worktrees and tasks into named projects with a project overview, Catch-up summaries, Linear ticket launches, and a project orchestrator chat.',
+      'Group worktrees and tasks into named projects with a project overview, Catch-up summaries, and Linear ticket launches.',
   },
 };
 
@@ -348,6 +348,8 @@ export const SettingsView = z.object({
   featureFlags: FeatureFlags,
   /** The app's theme: `n8n`, or the folder name of one of the user's themes in `~/.n8n-loop/themes`. */
   theme: z.string(),
+  /** The app's file icon theme: `default`, or the folder name of a pack in `~/.n8n-werk/icon-themes`. */
+  iconTheme: z.string(),
   /** Share anonymous product analytics and crash reports. On by default. */
   telemetryEnabled: z.boolean(),
   /** Anonymous persistent install identifier (`host_<uuid>`) used for analytics deduplication across releases. */
@@ -520,6 +522,8 @@ export const SettingsRequest = z.discriminatedUnion('type', [
   }),
   /** Restyles every window: `n8n`, or a user theme's folder name. A theme that's gone shows as n8n. */
   z.object({type: z.literal('settings.setTheme'), theme: text(200)}),
+  /** Switches file icons across every window: `default`, or a user icon pack's folder name. */
+  z.object({type: z.literal('settings.setIconTheme'), iconTheme: text(200)}),
 ]);
 export type SettingsRequest = z.infer<typeof SettingsRequest>;
 

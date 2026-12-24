@@ -653,10 +653,13 @@ export function NewThread({
   onOpenMcpSettings,
   worktreeId,
   placement,
+  groupName,
   onPlace,
   onNewWorktree,
 }: {
   project: Project;
+  /** The workspace's project the thread is started in with no worktree: named in place of the place picker. */
+  groupName?: string;
   /** The worktree the new thread starts in, or null for the main checkout. */
   worktreeId: string | null;
   /** The machine it starts on; only that machine's worktrees are offered. */
@@ -728,13 +731,22 @@ export function NewThread({
             </DropdownMenu>
             ?
           </h1>
-          <PlacePicker
-            project={project}
-            worktreeId={worktreeId}
-            placement={placement}
-            onPlace={onPlace}
-            onNewWorktree={onNewWorktree}
-          />
+          {groupName ? (
+            <p className="inline-flex max-w-56 items-center gap-1 text-[13px] text-muted-soft">
+              <span className="shrink-0 opacity-70">in</span>
+              <span className="truncate" title={groupName}>
+                {groupName}
+              </span>
+            </p>
+          ) : (
+            <PlacePicker
+              project={project}
+              worktreeId={worktreeId}
+              placement={placement}
+              onPlace={onPlace}
+              onNewWorktree={onNewWorktree}
+            />
+          )}
         </div>
       </div>
 

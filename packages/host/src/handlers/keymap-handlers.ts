@@ -24,6 +24,7 @@ import {z} from 'zod';
 import type {AppContext} from '../app-context';
 import type {Handlers} from '../dispatcher';
 import {requireDesktop} from '../env';
+import {parseJsonc} from '../jsonc';
 
 type KeymapDeps = Pick<AppContext, 'env' | 'events'>;
 
@@ -64,7 +65,8 @@ const text = z
   .refine(value => value.trim() !== '', 'Empty');
 
 const command = text.meta({
-  description: 'A command of Vim-style navigation.',
+  description:
+    'A command of Vim-style navigation, or one a mod adds: "mod:<mod>/<command>", by their ids.',
   examples: Object.keys(DEFAULT_KEYMAP),
 });
 
@@ -80,7 +82,7 @@ const Section = z.strictObject({
     .optional()
     .meta({
       description:
-        'Keys given to a command: {"Space p": "palette.open"}. They stop running what they ran there before.',
+        'Keys given to a command: {"Space p": "palette.open"}. They stop running what they ran there before. Written as here or as in Vim: "C-n" or "<C-n>", "Space f f" or "<leader>ff", "g t" or "gt".',
     }),
   unmap: z
     .array(
@@ -177,7 +179,7 @@ function issueText(issue: z.core.$ZodIssue, at: PropertyKey[] = []): string {
 
 /**
  * The keys a `keymap.json` asks for, in the order they apply: its own, then its `platforms` part for `platform`. A
- * file with anything wrong changes no keys, so half a keymap is never the one in use. Commands aren't checked here:
+ * file with anything wrong changes no keys (comments and trailing commas are fine), so half a keymap is never the one in use. Commands aren't checked here:
  * the window knows them, and says which it doesn't.
  */
 export function parseKeymap(
@@ -187,7 +189,7 @@ export function parseKeymap(
   let json: unknown;
 
   try {
-    json = JSON.parse(source);
+    json = parseJsonc(source);
   } catch (err) {
     return {ops: [], error: err instanceof Error ? err.message : String(err)};
   }

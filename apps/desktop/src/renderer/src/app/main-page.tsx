@@ -14,7 +14,6 @@ import type {
   ThreadSummary,
   Workspace,
 } from '@n8n-werk/protocol/host-api/types';
-import {Network} from 'lucide-react';
 import {
   type ComponentProps,
   type ReactNode,
@@ -549,7 +548,6 @@ export function MainPage(props: Props): ReactNode {
               threads={workspace.threads.filter(
                 t =>
                   t.projectId === project.id &&
-                  !t.orchestratorGroupId &&
                   !t.automationId &&
                   !t.reviewOf &&
                   !t.privateTo,
@@ -669,6 +667,16 @@ export function MainPage(props: Props): ReactNode {
             onNewProject={() => nav.openProject(null)}
             worktreeId={worktreeId}
             placement={placement}
+            // Also for a project's thread still empty, like the one a new project starts with.
+            groupName={
+              project.groups?.find(
+                g =>
+                  g.id ===
+                  (props.thread && !props.thread.worktreeId
+                    ? props.thread.workspaceGroupId
+                    : workspace.activeDraftGroupId),
+              )?.name
+            }
             onPlace={id => {
               if (botProjectIds.has(project.id)) return;
               void host
@@ -685,9 +693,7 @@ export function MainPage(props: Props): ReactNode {
             threads={workspace.threads.filter(t =>
               worktreeId
                 ? t.worktreeId === worktreeId
-                : !t.orchestratorGroupId &&
-                  !t.worktreeId &&
-                  (t.placement ?? 'local') === placement,
+                : !t.worktreeId && (t.placement ?? 'local') === placement,
             )}
             onOpenThread={id => void host.openThread(id)}
             onOpenMcpSettings={() => nav.openSettings('mcp')}
@@ -851,7 +857,6 @@ function Transcript({
   queued,
   place,
   botWaitingMap,
-  hasItems,
   opening,
   hasEarlierEvents,
   loadingEarlierEvents,
@@ -869,28 +874,6 @@ function Transcript({
   const currentModel = selectedModel
     ? {id: selectedModel.id, name: selectedModel.name}
     : undefined;
-
-  if (thread?.orchestratorGroupId && !hasItems && !opening) {
-    const project = workspace.projects.find(p => p.id === thread.projectId);
-    const group = project?.groups?.find(
-      g => g.id === thread.orchestratorGroupId,
-    );
-
-    return (
-      <div className="flex min-h-full flex-1 flex-col items-center justify-center px-6 py-12 text-center select-none">
-        <div className="mb-3 flex size-10 items-center justify-center rounded-xl border border-hairline-soft bg-surface text-muted-ink">
-          <Network size={18} />
-        </div>
-        <h2 className="type-section-title font-medium text-ink">
-          {group ? group.name + ' orchestrator' : thread.title}
-        </h2>
-        <p className="mt-1.5 max-w-md type-small text-muted-ink">
-          Coordinate work across this project. Ask for a plan, delegate tasks to
-          child threads, or review progress in the panel.
-        </p>
-      </div>
-    );
-  }
 
   return (
     <McpIconsContext.Provider value={mcpIcons}>
@@ -911,10 +894,7 @@ function Transcript({
           }}
           // A bot keeps one conversation, so it can't be forked into a second; read-only local threads can't mutate.
           onFork={
-            session.threadId &&
-            !bot &&
-            !thread?.orchestratorGroupId &&
-            !readOnly
+            session.threadId && !bot && !readOnly
               ? turns => void fork(turns)
               : undefined
           }

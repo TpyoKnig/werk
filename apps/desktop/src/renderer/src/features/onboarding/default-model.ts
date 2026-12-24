@@ -99,3 +99,17 @@ export function providerForKey(
 
   return null;
 }
+
+/** Providers that front other keys, such as a LiteLLM proxy's `sk-…` key, so a pasted key never switches away from them. */
+const KEEPS_PROVIDER_ON_KEY: readonly string[] = ['local', 'bifrost'];
+
+/** The provider a pasted key should switch to, or null to stay on the current one. */
+export function providerToSwitchTo(
+  key: string,
+  current: string,
+): ReturnType<typeof providerForKey> {
+  if (KEEPS_PROVIDER_ON_KEY.includes(current)) return null;
+  const detected = providerForKey(key);
+
+  return detected === current ? null : detected;
+}

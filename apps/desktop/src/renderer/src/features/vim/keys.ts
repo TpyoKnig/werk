@@ -3,6 +3,8 @@
  * it can be tested.
  */
 import type {
+  ModCommand,
+  VimBinding,
   VimCommand,
   VimContext,
   VimKeymap,
@@ -56,11 +58,16 @@ const KEY_NAMES: Readonly<Record<string, string>> = {
   Escape: 'Esc',
 };
 
+/** Whether a character is a letter, which Shift only makes a capital, rather than typing another character. */
+export const isLetter = (character: string): boolean =>
+  character.toLowerCase() !== character.toUpperCase();
+
 /**
  * A key press's name in a binding: the character it types (`j`, `G`, `:`), `Space`, `Esc`, `Enter`, and `C-` before
- * it with Ctrl held or `A-` with Alt. Null for what's never bound here: a modifier alone, a Cmd chord, which is the
- * app's, and Ctrl with Alt, which is AltGr on Windows and types. On macOS Option types a character of its own, which
- * names its chord (Option+h is `A-˙`).
+ * it with Ctrl held or `A-` with Alt. In such a chord Shift is said (`C-S-k`, `C-S-Enter`) but for a character it
+ * typed, which says it already: Ctrl+Shift+1 is `C-!`, and `C-/` is Ctrl with whatever types a slash. Null for what's
+ * never bound here: a modifier alone, a Cmd chord, which is the app's, and Ctrl with Alt, which is AltGr on Windows
+ * and types. On macOS Option types a character of its own, which names its chord (Option+h is `A-˙`).
  */
 export function keyToken(e: KeyLike): string | null {
   if (e.metaKey || (e.ctrlKey && e.altKey) || MODIFIER_KEYS.has(e.key))
@@ -70,7 +77,9 @@ export function keyToken(e: KeyLike): string | null {
   const key = name.length === 1 ? name.toLowerCase() : name;
   const mod = e.ctrlKey ? 'C' : 'A';
 
-  return e.shiftKey ? `${mod}-S-${key}` : `${mod}-${key}`;
+  const shift = e.shiftKey && (name.length > 1 || isLetter(name));
+
+  return shift ? `${mod}-S-${key}` : `${mod}-${key}`;
 }
 
 /**
@@ -181,7 +190,7 @@ export function gateKey(
 }
 
 export type KeyMatch =
-  | {kind: 'run'; command: VimCommand}
+  | {kind: 'run'; command: VimCommand | ModCommand}
   /** The start of a longer binding: `keys` is what's typed so far. */
   | {kind: 'pending'; keys: string}
   | {kind: 'none'};
@@ -197,20 +206,22 @@ export function matchKeys(
   token: string,
 ): KeyMatch {
   const typed = pending ? `${pending} ${token}` : token;
-  const ids = Object.keys(keymap) as VimCommand[];
+  const bindings = Object.entries(keymap) as [
+    VimCommand | ModCommand,
+    VimBinding,
+  ][];
 
   for (const context of contexts) {
-    const command = ids.find(
-      id => keymap[id].when === context && keymap[id].keys.includes(typed),
+    const found = bindings.find(
+      ([, {when, keys}]) => when === context && keys.includes(typed),
     );
 
-    if (command) return {kind: 'run', command};
+    if (found) return {kind: 'run', command: found[0]};
   }
 
-  const longer = ids.some(
-    id =>
-      contexts.includes(keymap[id].when) &&
-      keymap[id].keys.some(keys => keys.startsWith(`${typed} `)),
+  const longer = bindings.some(
+    ([, {when, keys}]) =>
+      contexts.includes(when) && keys.some(k => k.startsWith(`${typed} `)),
   );
 
   return longer ? {kind: 'pending', keys: typed} : {kind: 'none'};
@@ -233,7 +244,12 @@ export type KeyStep =
    * Take the key and run the command, after taking back what `untype` says the run typed. `completes` is whether it
    * ends a run of two or more keys, rather than a single key read on its own (after a run it ended was dropped too).
    */
-  | {kind: 'run'; command: VimCommand; untype: string; completes: boolean}
+  | {
+      kind: 'run';
+      command: VimCommand | ModCommand;
+      untype: string;
+      completes: boolean;
+    }
   /** The start of a longer binding; `take` is false for a key that's typed in a field meanwhile. */
   | {kind: 'pending'; run: KeyRun; take: boolean}
   /** No command; `take` drops the key with the run it ended. */

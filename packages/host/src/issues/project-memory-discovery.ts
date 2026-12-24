@@ -150,25 +150,14 @@ function memoryScope(
 
 /**
  * The threads a review may read, newest first: the project's members as `isProjectMember` has them (no archived,
- * private, review, automation, bot or cloud-hidden thread, none of another project), and the project's own
- * Orchestrator conversation.
+ * private, review, automation, bot or cloud-hidden thread, none of another project).
  */
-export function discoveryThreads(
+function discoveryThreads(
   ctx: AppContext,
   projectId: string,
   groupId: string,
 ): ThreadMeta[] {
-  const {visible} = projectScope(ctx, projectId, groupId);
-  const orchestrators = ctx.store.threads.filter(
-    t =>
-      t.projectId === projectId &&
-      t.orchestratorGroupId === groupId &&
-      !t.archivedAt &&
-      !t.privateTo &&
-      !ctx.cloudHidden(t),
-  );
-
-  return [...visible, ...orchestrators].sort(
+  return projectScope(ctx, projectId, groupId).visible.toSorted(
     (a, b) => b.updatedAt - a.updatedAt,
   );
 }
@@ -579,7 +568,7 @@ export function projectMemoryDiscoveryHandlers(
 
         try {
           // Kept the way a dismissed card is: a proposal the user rejected, which a later review and the
-          // Orchestrator's own writes both look up.
+          // memory tool's own writes both look up.
           const made = await ctx.memory.propose({
             scope,
             change: {kind: 'add', fields: {text, confidence: 'inferred'}},

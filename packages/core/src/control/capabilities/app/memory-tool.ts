@@ -16,6 +16,7 @@ import {
   type MemoryStore,
   isOutsideSource,
   memoryScopeKey,
+  normalizeMemoryText,
   sameMemoryProposal,
   systemName,
 } from '@n8n-werk/protocol';
@@ -80,7 +81,7 @@ const Input = z.object({
     .enum(['user', 'project', 'named-project', 'system'])
     .optional()
     .describe(
-      "remember: 'user' for the user's own preferences, in every project; 'project' (default) for facts about this codebase; 'named-project' for facts that hold only for the named project this thread belongs to (a group of threads and worktrees in this codebase), when it is in one: such a change is never saved directly, it waits for the user's approval; 'system' for how an outside system the user works with behaves (a data tool, service or product used across projects), named in system. search: limits the search to one. update/forget: must match the entry's scope if given.",
+      "remember: 'user' for the user's own preferences, in every project; 'project' (default) for facts about this codebase; 'named-project' for facts that hold only for the named project this thread belongs to (a group of threads and worktrees in this codebase), when it is in one, e.g. a decision or constraint the user states for it. Adding one is saved at once in a turn the user's own message started; in any other turn (another thread's message, a bot's, a schedule), and every update or forget, it waits for the user's approval on a card, and the result says which; 'system' for how an outside system the user works with behaves (a data tool, service or product used across projects), named in system. search: limits the search to one. update/forget: must match the entry's scope if given.",
     ),
   system: z
     .string()
@@ -165,10 +166,17 @@ export interface MemoryToolsOptions {
   alsoRead?: MemoryScope[];
   /**
    * The named project the thread belongs to right now, if any; asked on every read and write, since a thread can move
-   * to another. Its entries are read with the rest. A change to it is never saved by the tool: it is proposed to the
-   * store and waits for the user's approval, whatever `askFirst` says.
+   * to another. Its entries are read with the rest. A change to it is proposed to the store and waits for the user's
+   * approval, whatever `askFirst` says; only an addition in a turn the user typed is saved at once (`typedTurn`).
    */
   group?: () => MemoryScope | undefined;
+  /**
+   * The number of the turn in progress when a message the user typed in the app started it: never another thread's
+   * message, a bot's, a schedule, or one from an outside channel. Whether the text follows from that
+   * message isn't checked. Absent (a bot, a reviewer) or undefined, nothing is saved to the named project's memory
+   * without a card.
+   */
+  typedTurn?: () => number | undefined;
   /** Returns true when a pending proposal can no longer be approved (e.g. its thread left the project) and must not be reused. */
   isProposalStale?: (proposal: MemoryProposal) => boolean;
   maxChars?: number;
@@ -775,7 +783,8 @@ export async function memoryTools(
       : 'Search long-term memory AND past thread transcripts (with project/since/until filters and turn pointers for read_history), or remember, change or forget an entry. Changes are saved at once, or shown to the user as a card when they asked to approve them first.',
     schema: Input,
     propose,
-    // A change to the named project's memory gets no card here: it waits in the store for the user instead (see run).
+    // A change to the named project's memory gets no card here: it is saved at once or waits in the store for the
+    // user (see run).
     autoApprove: p => p.scope.kind === 'group' || !opts.askFirst?.(),
     // "Ask me first" is a choice about memory itself, so Full access keeps it.
     needsUser: p => p.scope.kind !== 'group' && Boolean(opts.askFirst?.()),
@@ -980,7 +989,7 @@ export async function memoryTools(
 
         const change = proposal.change as MemoryChange;
         const waiting =
-          "Not saved yet: a named project's memory only changes with the user's approval. It waits for their review on a card in this thread and in their memory inbox; the turn goes on without it. Don't assume it is saved, and don't propose it again.";
+          "Not saved yet: this change to the named project's memory needs the user's approval. It waits for their review on a card in this thread and in their memory inbox; the turn goes on without it. Don't assume it is saved, and don't propose it again.";
 
         // What the user dismissed for this project isn't put to them again, and what already waits isn't doubled.
         const dismissed = sameMemoryProposal(
@@ -1003,6 +1012,63 @@ export async function memoryTools(
           ),
           change,
         );
+
+        // What the user decides about the project in their own message is saved without a card, unless they asked
+        // to approve memory changes. What already waits on a card stays theirs to answer, so it is never saved twice.
+        const turn = change.kind === 'add' ? opts.typedTurn?.() : undefined;
+
+        if (
+          change.kind === 'add' &&
+          turn !== undefined &&
+          !opts.askFirst?.() &&
+          !pending
+        ) {
+          const same = normalizeMemoryText(change.fields.text);
+          const has = (
+            await store.find({scopes: [proposal.scope], limit: 500})
+          ).some(e => normalizeMemoryText(e.text) === same);
+
+          if (has) {
+            const output =
+              "Already in the named project's memory: nothing was added.";
+
+            return {ok: true, output, summary: 'Already remembered'};
+          }
+
+          const userSaid = change.fields.evidence?.kind === 'user-said';
+          const entry = await store.apply(
+            proposal.scope,
+            {
+              kind: 'add',
+              fields: {
+                ...change.fields,
+                evidence: change.fields.evidence
+                  ? {...change.fields.evidence, turn}
+                  : {kind: 'transcript', turn},
+              },
+            },
+            `thread:${threadId}`,
+            proposal.reason,
+            undefined,
+            // The agent worded it, unless it says the user did.
+            userSaid ? 'user' : 'agent',
+          );
+
+          invalidateRecall();
+          if (entry) remember([entry]);
+          opts.onUsage?.({
+            kind: 'update',
+            action: 'remember',
+            scopeKind: proposal.scope.kind,
+          });
+
+          return {
+            ok: true,
+            output:
+              "Saved in the named project's memory. The user sees it in this chat and in the project's Memory tab.",
+            summary: 'Remembered in project',
+          };
+        }
 
         const made =
           pending ??

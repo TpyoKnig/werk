@@ -51,14 +51,14 @@ export function SectionHeading({
       {collapsible && (
         <ChevronRightIcon
           size={12}
-          className={cn('transition-transform', open && 'rotate-90')}
+          className={cn('shrink-0 transition-transform', open && 'rotate-90')}
         />
       )}
       <span className="truncate">{title}</span>
       {count !== undefined && (
         <span
           title={countTitle}
-          className="rounded-full bg-surface px-1.5 py-[1px] font-mono text-[10px] text-muted-soft tabular-nums"
+          className="text-[11px] font-normal text-muted-soft opacity-70 tabular-nums"
         >
           {count}
         </span>
@@ -69,7 +69,7 @@ export function SectionHeading({
   return (
     <div
       className={cn(
-        'flex items-center justify-between gap-2 px-1.5 whitespace-nowrap',
+        'flex min-h-6 items-center justify-between gap-1 px-2 whitespace-nowrap',
         (!collapsible || open) && 'mb-1.5',
       )}
     >
@@ -174,6 +174,7 @@ export function CommitTimeline({
                 <TooltipTrigger
                   render={
                     <SidebarAction
+                      className="-mr-1"
                       aria-label="Refresh commits"
                       onClick={onRefresh}
                     />
@@ -209,6 +210,7 @@ export function CommitTimeline({
                   <TooltipTrigger
                     render={
                       <SidebarAction
+                        className="-mr-1"
                         aria-label="Refresh commits"
                         onClick={onRefresh}
                       />

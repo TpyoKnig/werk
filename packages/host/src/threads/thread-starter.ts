@@ -9,17 +9,18 @@ import {
   resolveSchedule,
 } from '@n8n-werk/protocol/host-api/schedule';
 import type {ThreadRoutine} from '@n8n-werk/protocol/host-api/thread-routines';
-import {usesProjectThreads} from '@n8n-werk/protocol/host-api/types';
 
 import type {AppContext} from '../app-context';
 import {formatQueuedBotItem} from '../bots/bot-guidance';
 import {isBotWork} from '../full-access-gate';
-import {
-  isPastOrchestrator,
-  isProjectMember,
-  orchestratorGroup,
-} from '../issues/project-members';
+import {projectsEnabled, requireProjects} from '../issues/projects-flag';
 import {requireRoots} from '../worktrees/place-machine';
+import {
+  groupOfThread,
+  groupsOf,
+  membership,
+  resolveGroup,
+} from '../worktrees/thread-move';
 import {worktreePlaces} from '../worktrees/worktree-service';
 import * as wt from '../worktrees/worktrees';
 import {expandWithSubthreads} from './sidebar-order';
@@ -199,136 +200,15 @@ export function threadStarterHost(
 
   const own = () => store.thread(parentId);
 
-  const liveGroup = (id: string, includeArchived = false) =>
-    orchestratorGroup(ctx, id, includeArchived);
-
-  const checkRestore = (id: string, archived?: boolean) => {
-    if (
-      archived === false &&
-      store.thread(id)?.orchestratorGroupId &&
-      !liveGroup(id, true)
-    )
-      throw new Error('The orchestrator’s project no longer exists.');
-    if (archived === false && isPastOrchestrator(store, store.thread(id)))
-      throw new Error(
-        'The project’s Orchestrator has a newer conversation. This one stays archived.',
-      );
-  };
-
-  const orchestration = () => {
-    const live = liveGroup(parentId);
-    if (!live) return;
-
-    return {
-      groupId: live.group.id,
-      sharedFolder: usesProjectThreads(live.project),
-      askBeforeStart: live.group.orchestration?.askBeforeStart !== false,
-    };
-  };
-
-  const projectContact = (threadId: string) => {
-    const sender = own();
-    const target = store.thread(threadId);
-    if (
-      !sender ||
-      !target ||
-      sender.projectId !== target.projectId ||
-      sender.id === target.id
-    )
-      return;
-    const [parent, member] = sender.orchestratorGroupId
-      ? [sender, target]
-      : [target, sender];
-
-    const group = liveGroup(parent.id)?.group;
-    if (
-      !group ||
-      !isProjectMember(ctx, member, {
-        projectId: parent.projectId,
-        groupId: group.id,
-        worktreeIds: new Set(group.worktreeIds),
-      }) ||
-      // Contact is stricter than listing: no thread doing a bot's work, and none whose worktree is gone.
-      ctx.bots.ofThread(member.id) ||
-      isBotWork(ctx, member.id) ||
-      (member.worktreeId && !store.worktreeOf(parent.projectId, member.id))
-    )
-      return;
-
-    const direct = member.startedBy === parent.id;
-    // Only the orchestrator can initiate contact outside a delegation.
-    if (!direct && !sender.orchestratorGroupId) return;
-
-    return {group, direct};
-  };
-
-  /**
-   * When the Orchestrator starts a new conversation while a child is working, the child's initial instructions still
-   * name the archived Orchestrator id. Route that child's messages/checks to its reparented live Orchestrator instead.
-   */
-  const resolveRecipient = (threadId: string) => {
-    const sender = own();
-    const target = store.thread(threadId);
-    if (
-      !sender ||
-      sender.orchestratorGroupId ||
-      !target?.archivedAt ||
-      !target.orchestratorGroupId ||
-      !sender.startedBy
-    )
-      return threadId;
-    const current = store.thread(sender.startedBy);
-    if (
-      current &&
-      !current.archivedAt &&
-      current.projectId === target.projectId &&
-      current.orchestratorGroupId === target.orchestratorGroupId
-    )
-      return current.id;
-
-    return threadId;
-  };
-
-  const delegation = (threadId: string) => {
-    const contact = projectContact(threadId);
-
-    return contact?.direct ? contact.group : undefined;
-  };
-
-  const autoReplyGroup = (threadId: string) => {
-    const group = delegation(resolveRecipient(threadId));
-
-    return group?.orchestration?.autoReplies === false ? undefined : group?.id;
-  };
-
-  const checkRecipient = (threadId: string) => {
-    const sender = own();
-    if (!sender) throw new Error('This thread is gone.');
-    if (
-      (sender.orchestratorGroupId ||
-        store.thread(threadId)?.orchestratorGroupId) &&
-      !projectContact(threadId)
-    )
-      throw new Error(
-        'This thread is not an active participant in this project or delegation.',
-      );
-  };
-
   const children = () =>
     store.threads
-      .filter(
-        t =>
-          t.startedBy === parentId &&
-          (!own()?.orchestratorGroupId || delegation(t.id)),
-      )
+      .filter(t => t.startedBy === parentId)
       .sort((a, b) => a.createdAt - b.createdAt);
 
-  const describe = async (rawId: string, full: boolean): Promise<string> => {
-    const threadId = resolveRecipient(rawId);
+  const describe = async (threadId: string, full: boolean): Promise<string> => {
     const t = store.thread(threadId)!;
     const status = ctx.threads.status(threadId);
     const digest = runDigest(await ctx.threads.peekEvents(threadId));
-    checkRecipient(threadId);
     const state =
       status === 'running'
         ? 'working'
@@ -395,8 +275,6 @@ export function threadStarterHost(
   };
 
   return {
-    orchestration,
-    autoReplyGroup,
     async plan({
       title,
       prompt,
@@ -404,28 +282,13 @@ export function threadStarterHost(
       branch,
       from,
       existing,
+      inProject,
       model: modelName,
       effort: effortName,
       contextLimit: limit,
     }): Promise<ThreadPlan> {
       const parent = own();
       if (!parent) throw new Error('This thread is gone.');
-      const group = orchestration();
-      if (parent.orchestratorGroupId && !group)
-        throw new Error('This project orchestrator is no longer active.');
-
-      if (group?.sharedFolder) {
-        if (branch || existing || from)
-          throw new Error(
-            'Children share this folder. Omit branch, existing and from.',
-          );
-      } else if (group && existing) {
-        // Without a branch the child runs in the main checkout; with one, always in a new worktree on a new branch.
-        throw new Error(
-          'A project orchestrator starts a child on a new branch, or without one in the main checkout. Omit existing.',
-        );
-      }
-
       // This thread's model, effort and context window, unless the agent asked for others. A bot answers on a quick
       // model; the work it hands off (code, long research) gets the default one.
       const bot = ctx.bots.ofThread(parentId);
@@ -466,10 +329,6 @@ export function threadStarterHost(
           `There is no workspace called ${project}. Workspaces: ${names}.`,
         );
 
-      if (group && projectId !== parent.projectId)
-        throw new Error(
-          'A project orchestrator can only start threads in its own workspace.',
-        );
       const {placement} = parent;
       // Where this thread works, when the new one goes to the same project; else that project's main checkout.
       const place =
@@ -487,6 +346,40 @@ export function threadStarterHost(
         throw new Error(
           'That workspace has nowhere to run a thread right now.',
         );
+
+      // The project the child would be in, for the card and for start(): its worktree's when it starts in one, else
+      // the one asked for, else (in this workspace, and not from a bot) the one this thread is in.
+      if (inProject !== undefined) requireProjects(ctx);
+      const workspace = store.project(projectId);
+      let dest: ReturnType<typeof groupOfThread> | undefined;
+
+      if (workspace && projectsEnabled(ctx)) {
+        const groups = groupsOf(workspace);
+        const asked =
+          inProject === undefined ? undefined : resolveGroup(groups, inProject);
+
+        const held =
+          !branch && place.worktreeId
+            ? membership(groups, place.worktreeId)
+            : undefined;
+
+        if (held && asked && held.id !== asked.id)
+          throw new Error(
+            `Without branch it starts in this thread's worktree, which is in ${held.name}. Pass branch to start it in a new worktree in ${asked.name}, or omit in_project.`,
+          );
+        dest =
+          held ??
+          asked ??
+          (!bot && projectId === parent.projectId
+            ? groupOfThread(workspace, parent)
+            : groups[0]);
+      }
+
+      const inGroup = {
+        ...(dest && {groupId: dest.id}),
+        ...(dest &&
+          dest.id !== 'default' && {groupName: dest.name.slice(0, 200)}),
+      };
 
       if (branch) {
         const targetPlacement = ctx.env.cloudOnly ? 'cloud' : place.placement;
@@ -511,8 +404,8 @@ export function threadStarterHost(
           projectId,
           worktreeId: null,
           placement: main.placement,
-          places: group ? [] : all,
-          ...(group && {orchestratorGroupId: group.groupId}),
+          places: all,
+          ...inGroup,
           newWorktree: {
             branch,
             base: await baseFor(
@@ -535,42 +428,18 @@ export function threadStarterHost(
         projectId: place.projectId,
         worktreeId: place.worktreeId,
         placement: place.placement,
-        places: group ? [place] : all,
-        ...(group && {orchestratorGroupId: group.groupId}),
+        places: all,
+        ...inGroup,
         ...runsOn,
       };
     },
 
-    async start(p, automatic): Promise<string> {
+    async start(p): Promise<string> {
       const parent = own();
       if (!parent) throw new Error('This thread is gone.');
       if (store.thread(p.threadId))
         throw new Error('That thread has already been started.');
 
-      // Recheck after async git work too: a project can disappear or require approval while the lock is held.
-      const checkDelegation = () => {
-        const current = own();
-        const group = orchestration();
-        if (
-          !current ||
-          current.orchestratorGroupId !== p.orchestratorGroupId ||
-          (p.orchestratorGroupId &&
-            (group?.groupId !== p.orchestratorGroupId ||
-              current.projectId !== p.projectId ||
-              p.worktreeId !== null ||
-              // A new worktree on a new branch, or (the only way in a shared folder) the orchestrator's own checkout.
-              (p.newWorktree
-                ? group.sharedFolder || p.newWorktree.existing
-                : p.placement !==
-                  (ctx.env.cloudOnly ? 'cloud' : current.placement)) ||
-              (automatic && group.askBeforeStart)))
-        )
-          throw new Error(
-            'This delegation is no longer allowed. Propose the thread in this project again.',
-          );
-      };
-
-      checkDelegation();
       const worktreePlacement =
         p.placement ?? (ctx.env.cloudOnly ? 'cloud' : 'local');
 
@@ -632,20 +501,30 @@ export function threadStarterHost(
         childWorktreeId === (parent.worktreeId ?? null) &&
         place.placement === (parent.placement ?? 'local');
 
-      // Orchestrated children stay linked across their separate worktrees. One without a worktree belongs to the
-      // project by its own mark, below.
-      const linked = Boolean(bot || p.orchestratorGroupId) || samePlace;
+      const linked = Boolean(bot) || samePlace;
+
+      // The project a child with a new worktree or none joins: the one the card named. Read now, after Git, so one
+      // deleted meanwhile leaves the child in No project. One in an existing worktree stays in that worktree's project.
+      const workspace = store.project(p.projectId);
+      let joins: ReturnType<typeof groupOfThread> | undefined;
+      let groupGone = false;
+
+      if (workspace && projectsEnabled(ctx) && !p.worktreeId) {
+        const groups = groupsOf(workspace);
+        joins = groups.find(g => g.id === p.groupId);
+        groupGone = p.groupId !== undefined && !joins;
+        // None on the proposal was none on the card: No project, said outright, so the store doesn't pass on this
+        // thread's own.
+        joins ??= groups[0];
+      }
 
       let threadId: string | null = null;
 
       try {
-        checkDelegation();
+        if (!own()) throw new Error('This thread is gone.');
 
-        if (p.orchestratorGroupId && made) {
-          store.moveWorktreesToGroup(p.projectId, p.orchestratorGroupId, [
-            made.id,
-          ]);
-        }
+        if (joins && joins.id !== 'default' && made)
+          store.moveWorktreesToGroup(p.projectId, joins.id, [made.id]);
 
         const thread = store.createThread(
           p.projectId,
@@ -671,8 +550,7 @@ export function threadStarterHost(
             id: p.threadId,
             source: isBotWork(ctx, parentId) ? 'bot' : 'agent',
             ...(linked && {startedBy: parentId}),
-            ...(p.orchestratorGroupId &&
-              !made && {workspaceGroupId: p.orchestratorGroupId}),
+            ...(joins && !made && {workspaceGroupId: joins.id}),
             ...(isBotWork(ctx, parentId) && {fromBot: true}),
             // A bot's thread for its own use stays out of the user's lists; one they asked for shows like theirs.
             ...(bot &&
@@ -686,20 +564,8 @@ export function threadStarterHost(
 
         threadId = thread.id;
         const message = {
-          text: p.orchestratorGroupId
-            ? p.prompt +
-              '\n\nYour project orchestrator is thread ' +
-              parentId +
-              '. Use werk_threads action message with that thread id for meaningful progress and questions. Your final outcome is reported separately. Do not reply just to acknowledge a message or repeat an update.'
-            : p.prompt,
+          text: p.prompt,
           attachments: [],
-          ...(p.orchestratorGroupId && {
-            intent: {
-              kind: 'thread' as const,
-              threadId: parentId,
-              title: 'Orchestrator',
-            },
-          }),
           // So its answer goes back to the bot, and the thread shows who asked.
           ...(bot && {
             intent: {
@@ -729,23 +595,24 @@ export function threadStarterHost(
         ? p.newWorktree.existing || !p.newWorktree.base
           ? `a new worktree on ${p.newWorktree.branch}`
           : `a new worktree on ${p.newWorktree.branch}, cut from ${p.newWorktree.base}`
-        : p.orchestratorGroupId && !orchestration()?.sharedFolder
-          ? `${place.name} (no worktree)`
-          : place.name;
+        : place.name;
+
+      const inProject = groupGone
+        ? ' (the project asked for is gone, so it is in No project)'
+        : joins && joins.id !== 'default'
+          ? `, in the project ${joins.name}`
+          : '';
 
       const where =
-        place.projectId === parent.projectId
+        (place.projectId === parent.projectId
           ? name
-          : `${place.projectName}, ${name}`;
+          : `${place.projectName}, ${name}`) + inProject;
 
       const meta = store.thread(threadId!);
       const on = `${model.name}${meta?.effort ? ` at ${meta.effort} effort` : ''}`;
 
       if (bot)
         return `Started the thread "${p.title}" (id ${threadId}) in ${where}, on ${on}. Its answer arrives as a new message in this conversation, starting "[Message from ${p.title}]", when it's done; end your turn now.`;
-
-      if (p.orchestratorGroupId)
-        return `Started the thread "${p.title}" (id ${threadId}) in ${where}, on ${on}. Use werk_threads action message for guidance or answers, not acknowledgments. Wait for progress and results.`;
 
       return linked
         ? `Started the thread "${p.title}" (id ${threadId}) in ${where}, on ${on}. It works on its own and doesn't report back; check on it with action check.`
@@ -791,9 +658,7 @@ export function threadStarterHost(
         .join('\n');
     },
 
-    planMessage(rawId: string, text: string): ThreadPlan {
-      const threadId = resolveRecipient(rawId);
-      checkRecipient(threadId);
+    planMessage(threadId: string, text: string): ThreadPlan {
       const t = store.thread(threadId);
       if (!t || t.archivedAt)
         throw new Error(
@@ -825,7 +690,6 @@ export function threadStarterHost(
         threadId: t.id,
         title: t.title,
         prompt: text,
-        orchestratorGroupId: delegation(threadId)?.id,
         projectId: t.projectId,
         worktreeId: t.worktreeId ?? null,
         placement: t.placement,
@@ -833,14 +697,7 @@ export function threadStarterHost(
       };
     },
 
-    message(rawId: string, text: string, orchestratorGroupId?: string) {
-      const threadId = resolveRecipient(rawId);
-      checkRecipient(threadId);
-      if (
-        orchestratorGroupId &&
-        delegation(threadId)?.id !== orchestratorGroupId
-      )
-        throw new Error('The delegation changed. Propose the message again.');
+    message(threadId: string, text: string) {
       const bot = ctx.bots.ofThread(parentId);
       const t = store.thread(threadId);
       if (!t || t.archivedAt)
@@ -861,13 +718,12 @@ export function threadStarterHost(
           `There is no thread with id ${threadId}. List them with action list.`,
         );
 
-      // A bot's messages, and those between a project orchestrator and its project's threads (its children's reports
-      // too), wait in the thread's bot queue, which pauses while the user is working or typing there: they never
-      // interrupt the user's own turn. From any other thread, it goes into the normal queue. Either way a thread's
-      // message says which thread sent it.
+      // A bot's messages wait in the thread's bot queue, which pauses while the user is working or typing there: they
+      // never interrupt the user's own turn. From any other thread, it goes into the normal queue. Either way a
+      // thread's message says which thread sent it.
       const sender = store.thread(parentId);
       const from = sender?.title ?? 'Untitled';
-      const paused = Boolean(bot || projectContact(threadId));
+      const paused = Boolean(bot);
       const message = {
         text: bot ? text : threadMessageText(from, parentId, text),
         attachments: [],
@@ -927,21 +783,6 @@ export function threadStarterHost(
         return queuedId
           ? `Queued it for "${t.title}" (id ${threadId}, message_id ${queuedId}).${why} You can update or remove it with werk_threads (queue_update / queue_remove) before it sends. Its answer arrives as a new message in this conversation, starting "[Message from ${t.title}]", when it's done; end your turn now.`
           : `Sent it to "${t.title}" (id ${threadId}). Its answer arrives as a new message in this conversation, starting "[Message from ${t.title}]", when it's done; end your turn now.`;
-
-      if (delegation(threadId))
-        return (
-          (queuedId ? 'Queued' : 'Sent') +
-          ' the message to ' +
-          t.title +
-          '.' +
-          why +
-          ' Wait for new information; avoid acknowledgment loops.'
-        );
-
-      if (paused)
-        return queuedId
-          ? `Queued it for "${t.title}" (id ${threadId}).${why || ' It goes out once that thread is free.'} It will see the message came from this thread, but works on its own and doesn't report back.`
-          : `Sent it to "${t.title}" (id ${threadId}). It sees the message came from this thread, but works on its own and doesn't report back.`;
 
       return queuedId
         ? `Queued it for "${t.title}" (id ${threadId}): that thread is busy, so it reads the message once its current turn ends, unless the user sends it in sooner. It will see the message came from this thread, but works on its own and doesn't report back.`
@@ -1043,7 +884,6 @@ export function threadStarterHost(
           `There is no thread with id ${targetId}. List them with action list.`,
         );
 
-      checkRestore(t.id, input.archived);
       const changes: ProposalChange[] = [];
       let nextTitle = t.title;
 
@@ -1087,9 +927,6 @@ export function threadStarterHost(
       return {
         threadId: t.id,
         title: nextTitle,
-        ...(t.orchestratorGroupId && {
-          orchestratorGroupId: t.orchestratorGroupId,
-        }),
         prompt: '',
         projectId: t.projectId,
         worktreeId: t.worktreeId ?? null,
@@ -1104,7 +941,6 @@ export function threadStarterHost(
       const t = store.thread(p.threadId);
       if (!t) throw new Error(`Thread "${p.title}" is gone.`);
 
-      checkRestore(t.id, p.archived);
       const trimmed = p.title.trim();
       const titleChanged = Boolean(trimmed && trimmed !== t.title);
       if (titleChanged) store.updateThread(t.id, {title: trimmed});
@@ -1247,12 +1083,10 @@ export function threadStarterHost(
     async check(threadId) {
       if (threadId) {
         const t = store.thread(threadId);
-        if (!t || (!own()?.orchestratorGroupId && t.startedBy !== parentId))
+        if (!t || t.startedBy !== parentId)
           throw new Error(
             `This thread didn't start a thread with id ${threadId}.`,
           );
-
-        checkRecipient(threadId);
 
         return describe(threadId, true);
       }

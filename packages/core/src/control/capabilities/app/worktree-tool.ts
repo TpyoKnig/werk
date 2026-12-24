@@ -22,7 +22,14 @@ export interface WorktreeHost {
   /** The move a call would make; throws, saying why, when it can't be made. */
   plan(
     input:
-      | {action: 'create'; branch?: string; from?: string; existing?: boolean}
+      | {
+          action: 'create';
+          branch?: string;
+          from?: string;
+          existing?: boolean;
+          /** A project of this workspace by name or id, or 'default'; the one this thread is in when absent. */
+          project?: string;
+        }
       | {action: 'switch'; to: string}
       | {action: 'move_to_project'; worktree?: string; to: string},
   ): Promise<WorktreePlan>;
@@ -50,6 +57,14 @@ const Input = z.object({
     .describe(
       'create: open branch as it is (local or remote) instead of cutting a new one.',
     ),
+  project: z
+    .string()
+    .trim()
+    .min(1)
+    .optional()
+    .describe(
+      "create: the project of this workspace the new worktree goes in, by name or id, or 'default' for No project. Omit to keep it in the project this thread is in. show lists projects and ids.",
+    ),
   worktree: z
     .string()
     .trim()
@@ -74,7 +89,10 @@ const Input = z.object({
 });
 
 /** What the tool takes while workspace projects are off: moves of this thread only. */
-const InputWithoutProjects = Input.omit({worktree: true}).extend({
+const InputWithoutProjects = Input.omit({
+  worktree: true,
+  project: true,
+}).extend({
   action: Input.shape.action.exclude(['move_to_project']),
   to: z
     .string()
@@ -101,7 +119,7 @@ After a move, every path and command in this thread is in the new folder, right 
 const PROJECTS_DESCRIPTION = `Organizes worktrees into projects or moves this thread into a git worktree, so its work happens on its own branch in its own folder and the user's checkout stays as it is. Never run git worktree add yourself: the app doesn't know about worktrees made that way, and the sandbox blocks them.
 - show: where this thread works now, its branch, and all workspace projects and worktrees with ids and memberships. Runs right away.
 - move_to_project: move a whole worktree between projects in this workspace. Use show first; ask the user if ambiguous. Pass worktree and to. Only membership changes: no Git, file, or thread moves. Never use switch or werk_workspace for this.
-- create: makes a worktree on a new branch (or an existing one with existing) and moves this thread into it.
+- create: makes a worktree on a new branch (or an existing one with existing) and moves this thread into it. The new worktree stays in the project this thread is in; pass project to put it in another one, or 'default' for No project (show lists projects and ids). The result says which project it is in.
 - switch: moves this thread to another worktree, or back to the main checkout with to: 'main'.
 All changes are shown to the user as a card, unless they chose to allow moves without asking; you get the outcome once they answer. For create and switch, a card asks whether to bring uncommitted changes; without one they stay where they are, so tell the user. Only if they ask you to bring them, git stash them (with -u for new files) before the move and apply the stash after.
 After create or switch, every path and command in this thread is in the new folder, right away and in later turns. Paths you used before the move into the old folder are refused; use the new ones the result gives.`;
@@ -148,6 +166,7 @@ export function worktreeAppTool(
               ...(input.branch && {branch: input.branch}),
               ...(input.from && {from: input.from}),
               ...(input.existing && {existing: true}),
+              ...(input.project && {project: input.project}),
             }
           : {
               action: input.action,

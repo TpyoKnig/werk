@@ -75,8 +75,14 @@ import {PlaceHeader} from './place-header';
 import {PrMark} from './pr-mark';
 import {ProjectDrag} from './project-drag';
 import {emptyLast, showMainPlaceHeader} from './project-places';
-import {SidebarAction, SidebarFold, SidebarFoldRow} from './sidebar-parts';
+import {
+  SidebarAction,
+  SidebarFold,
+  SidebarFoldRow,
+  SidebarMeta,
+} from './sidebar-parts';
 import type {GitActions} from './use-git-actions';
+import {useMainDraft} from './use-main-draft';
 import {useProjectSort} from './use-project-sort';
 import {mainMenu, worktreeMenu} from './worktree-menu';
 
@@ -105,6 +111,8 @@ export interface PlaceShared {
   /** The thread the open new thread page drafts a sub-thread of, if it does. */
   draftParentId?: string | null;
   onOpenThread?: () => void;
+  /** Starts a thread of the project's own, with no worktree. */
+  onNewThread?: () => void;
   git: GitActions;
   /** A place's row props, by its key: 'local', 'cloud' or a worktree's id. */
   placeOf: (key: string, own: ThreadSummary[]) => PlaceProps;
@@ -333,11 +341,18 @@ export function PlaceTree({
     pendingCreating.length,
   );
 
-  const mainDrafting = ownsMain && shared.draftPlace === pl;
+  const mainDrafting = group !== 'status' && shared.draftPlace === pl;
+  const hasMainDraft = useMainDraft(shared, pl);
   // Elsewhere the main checkout's row only holds threads linked to the group's issue status; No issue shows the rest.
+  // A named project's Threads row lights for its own draft, and leaves the checkout's git activity to Default.
   const mainPlace = ownsMain
     ? placeOf(pl, mainThreads)
-    : {...placeOf(pl, mainThreads), active: false, activity: null, jobs: []};
+    : {
+        ...placeOf(pl, mainThreads),
+        active: mainDrafting,
+        activity: null,
+        jobs: [],
+      };
 
   const localGroup = (
     <PlaceGroup
@@ -345,7 +360,6 @@ export function PlaceTree({
       project={project}
       place={pl}
       threads={mainThreads}
-      threadsOnly={!isDefault}
       activeThreadId={shared.activeThreadId}
       drafting={mainDrafting}
       draftParentId={shared.draftParentId ?? null}
@@ -453,6 +467,46 @@ export function PlaceTree({
             )
           : undefined
       }
+    />
+  );
+
+  // A named project's threads without a worktree: a group of their own, above its worktrees.
+  const threadsGroup = (
+    <PlaceGroup
+      key={pl}
+      project={project}
+      place={pl}
+      groupId={shared.groupId}
+      threads={mainThreads}
+      activeThreadId={shared.activeThreadId}
+      drafting={mainDrafting}
+      draftParentId={shared.draftParentId ?? null}
+      onOpenThread={shared.onOpenThread}
+      header={fold => (
+        <PlaceHeader
+          fold={fold}
+          kind="folder"
+          name="Threads"
+          tooltip="Threads without a worktree. They work in the main checkout."
+          branch={null}
+          {...mainPlace}
+          base={null}
+          merged={false}
+          trailing={
+            // Folded, it counts the threads out of sight: its pinned ones stay listed under it.
+            fold.folded &&
+            fold.offscreen.length > 0 && (
+              <SidebarMeta
+                title={`${fold.offscreen.length} more ${fold.offscreen.length === 1 ? 'thread' : 'threads'}`}
+              >
+                {fold.offscreen.length}
+              </SidebarMeta>
+            )
+          }
+          onNewThread={() => shared.onNewThread?.()}
+          menu={null}
+        />
+      )}
     />
   );
 
@@ -1089,8 +1143,10 @@ export function PlaceTree({
   return (
     <>
       {/* Threads assigned before git was initialized stay in their folder. Only Default owns the checkout. */}
-      {(mainThreads.length > 0 || mainDrafting || (isDefault && !inStatus)) &&
-        localGroup}
+      {(mainThreads.length > 0 ||
+        mainDrafting ||
+        (!inStatus && (isDefault || hasMainDraft))) &&
+        (isDefault ? localGroup : threadsGroup)}
       {activeWorktreeGroups}
       {pending}
       {pl === 'local' &&
