@@ -128,6 +128,9 @@ export class CloudSandbox implements Sandbox {
   private boxId: string | undefined;
   private origins: string[] = [];
   private starting: Promise<string> | undefined;
+  /** Set-ups still under way: `invalidate` lets go of one without ending it, so there can be more than one. */
+  private readonly preparing = new Set<Promise<string>>();
+  private destroyed = false;
   private readonly maxOutputBytes: number;
   private readonly restoredWorktrees = new Set<string>();
   private readonly restoringWorktrees = new Map<string, Promise<void>>();
@@ -305,17 +308,30 @@ export class CloudSandbox implements Sandbox {
   /** Makes or wakes the box and clones what's missing; every call waits for it, so callers needn't. */
   ready(): Promise<string> {
     if (this.parent) return this.parent.ready();
-    this.starting ??= this.prepare()
-      .then(id => {
-        this.opts.onProgress?.(null);
+    // Work still winding down, as a stopped turn's is, mustn't make the deleted box again.
+    if (this.destroyed)
+      return Promise.reject(
+        new SandboxError('This cloud sandbox was deleted.', 404),
+      );
+    if (!this.starting) {
+      const starting = this.prepare()
+        .then(id => {
+          this.opts.onProgress?.(null);
 
-        return id;
-      })
-      .catch(err => {
-        this.starting = undefined;
-        this.opts.onProgress?.(null);
-        throw err;
-      });
+          return id;
+        })
+        .catch(err => {
+          // A newer set-up may have taken this one's place while it ran.
+          if (this.starting === starting) this.starting = undefined;
+          this.opts.onProgress?.(null);
+          throw err;
+        });
+
+      const done = () => this.preparing.delete(starting);
+      this.preparing.add(starting);
+      void starting.then(done, done);
+      this.starting = starting;
+    }
 
     return this.starting;
   }
@@ -344,9 +360,11 @@ export class CloudSandbox implements Sandbox {
     if (needed.length === 0) return;
 
     for (const wt of needed) {
-      if (root.restoredWorktrees.has(wt.path)) continue;
+      // Per box: what was restored on one since replaced, or still is being, says nothing about this one.
+      const key = `${boxId}\0${wt.path}`;
+      if (root.restoredWorktrees.has(key)) continue;
 
-      let pending = root.restoringWorktrees.get(wt.path);
+      let pending = root.restoringWorktrees.get(key);
 
       if (!pending) {
         pending = (async () => {
@@ -371,12 +389,12 @@ export class CloudSandbox implements Sandbox {
             }
           }
 
-          root.restoredWorktrees.add(wt.path);
+          root.restoredWorktrees.add(key);
         })().finally(() => {
-          root.restoringWorktrees.delete(wt.path);
+          root.restoringWorktrees.delete(key);
         });
 
-        root.restoringWorktrees.set(wt.path, pending);
+        root.restoringWorktrees.set(key, pending);
       }
 
       await pending;
@@ -386,14 +404,17 @@ export class CloudSandbox implements Sandbox {
   /** Runs a provider call against the ready box, waking/replacing the box and retrying once if it auto-stopped. */
   private async withBox<T>(fn: (id: string) => Promise<T>): Promise<T> {
     const root = this.parent ?? this;
-    const id = await root.ready();
+    const setUp = root.ready();
+    const id = await setUp;
     await this.ensureMountsReady(id);
 
     try {
       return await fn(id);
     } catch (err) {
       if (!isBoxStoppedError(err, root.opts.provider)) throw err;
-      root.invalidate();
+      // Another call that hit the same stop may be setting the box up already. A second set-up beside it would make a
+      // second box for one that's gone, and only one of them would be deleted with the project.
+      if (root.starting === setUp) root.invalidate();
       const nextId = await root.ready();
       await this.ensureMountsReady(nextId);
 
@@ -418,9 +439,12 @@ export class CloudSandbox implements Sandbox {
     if (id) await this.opts.provider.stop(id);
   }
 
-  /** Deletes the box and everything in it. */
+  /** Deletes the box and everything in it, for good: it isn't made again. */
   async destroy(): Promise<void> {
     if (this.parent) return;
+    this.destroyed = true;
+    // A box still being made, woken or cloned into would be left behind.
+    await Promise.allSettled(this.preparing);
     const id = this.boxId;
     this.starting = undefined;
     this.boxId = undefined;
@@ -607,7 +631,8 @@ export class CloudSandbox implements Sandbox {
       });
 
       this.boxId = id;
-      onBox?.(id);
+      // Deleted while it was being made: its id isn't one to keep.
+      if (!this.destroyed) onBox?.(id);
     }
 
     const totalClones = origins.filter(Boolean).length;

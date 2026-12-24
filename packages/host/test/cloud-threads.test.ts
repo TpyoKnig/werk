@@ -4,7 +4,9 @@ import {existsSync, mkdirSync, mkdtempSync, readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
+import {setTimeout as sleep} from 'node:timers/promises';
 
+import {listProviders} from '@n8n-werk/core';
 import {CloudSandbox, localBoxes, localMachines} from '@n8n-werk/sandbox';
 
 import {memoryStorage} from '../src/data/memory-storage.ts';
@@ -179,6 +181,124 @@ test('projects on one disk keep their own checkouts, and deleting one leaves the
   );
 
   await second.dispose();
+});
+
+test('deleting a project while its machine is being made leaves none behind', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'loop-cloud-'));
+  const {work} = checkout(dir);
+  const machines = localMachines(join(dir, 'machines'));
+  let release = () => {};
+  const held = new Promise<void>(r => (release = r));
+  let asked = () => {};
+  const creating = new Promise<void>(r => (asked = r));
+  const host = await createHost({
+    env: {
+      ...testEnv(join(dir, 'data')),
+      cloudProvider: {
+        ...machines,
+        forProject(projectId) {
+          const own = machines.forProject!(projectId);
+
+          return {
+            ...own,
+            async create(opts) {
+              asked();
+              await held;
+
+              return own.create(opts);
+            },
+          };
+        },
+      },
+      featureFlags: {cloud: true},
+    },
+    loadCatalog: false,
+  });
+
+  host.context.settings.update({gitToken: 'ghp_test'});
+  const {store, cloud} = host.context;
+  const projectId = store.createProject({
+    name: 'App',
+    sources: [{kind: 'folder', path: work}],
+  }).id;
+
+  const ready = cloud
+    .place(projectId, null)
+    .ready()
+    .catch(() => {});
+
+  await creating;
+  host.handlers.deleteProject(projectId);
+  release();
+  await ready;
+
+  const folder = join(dir, 'machines', projectId);
+  for (let tries = 0; tries < 200 && existsSync(folder); tries++)
+    await sleep(10);
+  assert.equal(existsSync(folder), false);
+
+  await host.dispose();
+});
+
+test('resetting Cloud gives an open thread a new session', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'loop-cloud-'));
+  const {work} = checkout(dir);
+  const host = await createHost({
+    env: {
+      ...testEnv(join(dir, 'data')),
+      cloudProvider: localBoxes(join(dir, 'boxes')),
+      featureFlags: {cloud: true},
+    },
+    loadCatalog: false,
+  });
+
+  const {handlers, context: ctx} = host;
+  ctx.settings.update({gitToken: 'ghp_test'});
+  // A session only needs a model to be configured; nothing is sent to it.
+  const credentialId = ctx.settings.addCredential(
+    {
+      name: 'Local',
+      providerId: 'custom',
+      adapter: 'openai-compatible',
+      apiKey: 'key',
+      baseURL: 'http://127.0.0.1:9/v1',
+    },
+    listProviders(ctx.catalog),
+  );
+  ctx.settings.addModels(
+    [
+      {
+        kind: 'custom',
+        name: 'Model',
+        modelId: 'model',
+        credentialId,
+        contextWindow: 8000,
+        reasoning: [],
+      },
+    ],
+    ctx.catalog,
+  );
+
+  const projectId = ctx.store.createProject({
+    name: 'App',
+    sources: [{kind: 'folder', path: work}],
+  }).id;
+
+  const threadId = ctx.store.createThread(
+    projectId,
+    'Thread',
+    undefined,
+    undefined,
+    'cloud',
+  ).id;
+
+  const before = await ctx.threads.session(threadId);
+  await ctx.cloud.sandbox(projectId, threadId).ready();
+  await handlers.resetCloud(projectId);
+  // The old session holds the deleted machine.
+  assert.notEqual(await ctx.threads.session(threadId), before);
+
+  await host.dispose();
 });
 
 test('without a cloud sandbox set up, new threads stay on this computer', async () => {

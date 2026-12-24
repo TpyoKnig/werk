@@ -4,6 +4,7 @@ import {mkdtempSync, realpathSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
+import {setImmediate} from 'node:timers/promises';
 
 import {
   type CloudProgress,
@@ -347,7 +348,71 @@ test('replacing a dead box recreates missing cloud worktrees', async () => {
   ]);
 
   assert.equal(branch, 'feat/recovered');
+
+  // Stopped, then gone: the box made in its place needs the worktree again.
+  const gone = box.box!;
+  await box.stop();
+  await provider.delete(gone);
+  assert.equal(await view.readFile('a.txt'), 'one\n');
 });
+
+for (const [name, stillRunning] of [
+  ['a restore finishing late doesn’t mark the new box restored', false],
+  ['the new box doesn’t wait for a restore on the replaced one', true],
+] as const) {
+  test(`replacing a box mid-restore: ${name}`, {timeout: 10_000}, async () => {
+    const remote = originRepo();
+    const boxes = localBoxes(
+      realpathSync(mkdtempSync(path.join(tmpdir(), 'loop-cloud-wt-'))),
+    );
+    const wtPath = path.join(boxes.workdir, '.worktrees', 'wt-1', 'repo');
+    const old = new Set<string>();
+    let asked = () => {};
+    const asking = new Promise<void>(r => (asked = r));
+    let release = () => {};
+    const held = new Promise<void>(r => (release = r));
+    const box = new CloudSandbox({
+      provider: {
+        ...boxes,
+        async stat(id, abs) {
+          if (!old.has(id)) return boxes.stat(id, abs);
+          asked();
+          await held;
+
+          // The box that's gone had the worktree.
+          return {size: 0, mtimeMs: 0};
+        },
+      },
+      repos: [{name: 'repo', origin: async () => ({url: remote})}],
+      worktrees: () => [
+        {
+          repoName: 'repo',
+          path: wtPath,
+          branch: 'feat/recovered',
+          baseBranch: 'main',
+        },
+      ],
+    });
+
+    const first = await box.ready();
+    old.add(first);
+    const view = box.view([{name: 'repo', path: wtPath}]);
+    const early = view.readFile('a.txt').catch(() => {});
+    await asking;
+    await box.stop();
+    await boxes.delete(first);
+    await box.ready();
+
+    if (!stillRunning) {
+      release();
+      await early;
+    }
+
+    assert.equal(await view.readFile('a.txt'), 'one\n');
+    release();
+    await early;
+  });
+}
 
 test('auto-stopped box is woken and retried once on stopped/503 errors', async () => {
   const origin = originRepo();
@@ -835,4 +900,146 @@ test('CloudSandbox creates and persists a scratch folder when origin returns nul
   });
 
   assert.equal(await reopened.readFile('notes.md'), 'hello scratch\n');
+});
+
+test('destroying waits for every set-up under way, not only the latest', async () => {
+  const boxes = localBoxes(mkdtempSync(path.join(tmpdir(), 'loop-destroy-')));
+  const boxId = await boxes.create({labels: {}});
+  let wake = () => {};
+  const held = new Promise<void>(r => (wake = r));
+  let asked = () => {};
+  const waking = new Promise<void>(r => (asked = r));
+  let starts = 0;
+  const sandbox = new CloudSandbox({
+    provider: {
+      ...boxes,
+      async start(id) {
+        if (++starts === 1) {
+          asked();
+          await held;
+        }
+
+        return boxes.start(id);
+      },
+    },
+    boxId,
+    repos: [{name: 'Personal', origin: async () => null}],
+  });
+
+  const first = sandbox.ready().catch(() => {});
+  await waking;
+  // The next call sets it up again while the first is still going.
+  sandbox.invalidate();
+  await sandbox.ready();
+  const destroyed = sandbox.destroy();
+  // As far as it gets without the first set-up, which must not run on after the delete.
+  await setImmediate();
+  wake();
+  await Promise.all([first, destroyed]);
+  // A set-up that outlived the delete finds its box gone and makes another.
+  assert.equal(boxes.boxes.size, 0);
+});
+
+test('commands that hit one dead box make one new box between them', async () => {
+  const boxes = localBoxes(mkdtempSync(path.join(tmpdir(), 'loop-dead-')));
+  const made: string[] = [];
+  const dead = new Set<string>();
+  let release = () => {};
+  const held = new Promise<void>(r => (release = r));
+  const sandbox = new CloudSandbox({
+    provider: {
+      ...boxes,
+      async create(opts) {
+        const id = await boxes.create(opts);
+        made.push(id);
+
+        return id;
+      },
+      async start(id) {
+        if (!dead.has(id)) return boxes.start(id);
+        await held;
+        throw new Error(`No box ${id}`);
+      },
+      async exec(id, command, opts) {
+        if (dead.has(id))
+          throw Object.assign(new Error('refused'), {code: 'ECONNREFUSED'});
+
+        return boxes.exec(id, command, opts);
+      },
+    },
+    repos: [{name: 'Personal', origin: async () => null}],
+  });
+
+  dead.add(await sandbox.ready());
+  const both = Promise.all([
+    sandbox.exec('echo one'),
+    sandbox.exec('echo two'),
+  ]);
+  // Both have failed by now, and the set-up is held at waking the dead box.
+  await setImmediate();
+  release();
+  await both;
+
+  assert.equal(made.length, 2);
+});
+
+test('a set-up that fails late leaves the newer one in place', async () => {
+  const boxes = localBoxes(mkdtempSync(path.join(tmpdir(), 'loop-late-')));
+  const boxId = await boxes.create({labels: {}});
+  let fail: (err: Error) => void = () => {};
+  const held = new Promise<void>((_, reject) => (fail = reject));
+  let starts = 0;
+  const sandbox = new CloudSandbox({
+    provider: {
+      ...boxes,
+      async start(id) {
+        if (++starts === 1) await held;
+
+        return boxes.start(id);
+      },
+    },
+    boxId,
+    repos: [{name: 'Personal', origin: async () => null}],
+  });
+
+  const old = sandbox.ready();
+  await setImmediate();
+  sandbox.invalidate();
+  await sandbox.ready();
+  fail(new SandboxError('Signed out.', 401));
+  await assert.rejects(old, /Signed out/);
+  await sandbox.ready();
+
+  assert.equal(starts, 2);
+});
+
+test('a box deleted while being made is not kept, or made again', async () => {
+  const boxes = localBoxes(mkdtempSync(path.join(tmpdir(), 'loop-destroy-')));
+  let release = () => {};
+  const held = new Promise<void>(r => (release = r));
+  let asked = () => {};
+  const creating = new Promise<void>(r => (asked = r));
+  const saved: string[] = [];
+  const sandbox = new CloudSandbox({
+    provider: {
+      ...boxes,
+      async create(opts) {
+        asked();
+        await held;
+
+        return boxes.create(opts);
+      },
+    },
+    onBox: id => saved.push(id),
+    repos: [{name: 'Personal', origin: async () => null}],
+  });
+
+  const ready = sandbox.ready().catch(() => {});
+  await creating;
+  const destroyed = sandbox.destroy();
+  release();
+  await Promise.all([ready, destroyed]);
+  await assert.rejects(sandbox.readFile('a.txt'), /was deleted/);
+  assert.deepEqual(saved, []);
+  assert.equal(boxes.boxes.size, 0);
 });
