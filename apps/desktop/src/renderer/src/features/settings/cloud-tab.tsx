@@ -5,6 +5,7 @@ import type {
 } from '@n8n-werk/protocol/host-api/types';
 
 import type {Save} from './agent-tab';
+import {gitTokenUpdate, shownTokenHost} from './git-token-host';
 
 type CloudMachineSize = 'small' | 'medium' | 'large';
 import {
@@ -43,6 +44,8 @@ import {
   useAccountStatus,
 } from '@/lib/account';
 import {local} from '@/lib/host';
+import {ipcErrorMessage} from '@/lib/ipc-error';
+import {notify} from '@/lib/notify';
 import {markExplicitWebSignOut} from '@/lib/web-session';
 
 const TOKEN_KEY = 'rokura.deviceToken';
@@ -84,7 +87,7 @@ function syncStatusLabel(status: AccountStatus): {
 
 /**
  * Account & Cloud settings: sign in for cloud sandboxes and automatic background sync,
- * pick default sandbox placement and machine size, and manage your GitHub token.
+ * pick default sandbox placement and machine size, and manage your git token and the host it's for.
  */
 export function CloudTab({
   settings,
@@ -101,6 +104,21 @@ export function CloudTab({
   const daytona = settings.daytona;
   const size = daytona?.machineSize ?? 'medium';
   const placement = daytona?.defaultPlacement ?? 'cloud';
+  /** What's typed as the token's host and not saved yet. A token saved meanwhile goes to it. */
+  const [typedHost, setTypedHost] = useState<string>();
+  const [replacing, setReplacing] = useState(false);
+  // Absent from older hosts, which have no token host and refuse one: they aren't shown the row it's typed in.
+  const savedHost = daytona?.gitTokenHost;
+  /** A token is being entered. Its host is saved with it, so the row has nothing to save by itself. */
+  const newToken = !daytona?.hasGitToken || replacing;
+  const tokenHost = shownTokenHost(typedHost, savedHost, newToken);
+
+  const saveHost = () =>
+    onSave({gitTokenHost: tokenHost}).then(
+      () => setTypedHost(undefined),
+      // What was typed stays, to be put right.
+      (err: unknown) => notify(ipcErrorMessage(err), 'error'),
+    );
 
   return (
     <>
@@ -181,10 +199,48 @@ export function CloudTab({
             hint="Used by cloud sandboxes to clone private repositories and push branches."
           >
             <SettingsCard>
-              <GitHubTokenRow
+              {savedHost !== undefined && (
+                <SettingsRow
+                  title="Token’s host"
+                  description={
+                    newToken
+                      ? 'Saved with the new token, which is sent to this host only. Leave empty for github.com.'
+                      : 'The token is sent to this host only. Repositories elsewhere are cloned without it.'
+                  }
+                >
+                  <div className="flex w-80 max-w-full items-center gap-2 max-md:w-full">
+                    <Input
+                      autoComplete="off"
+                      aria-label="Token’s host"
+                      placeholder="github.com"
+                      className="h-8 flex-1"
+                      value={tokenHost}
+                      onChange={e => setTypedHost(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter' && !newToken) void saveHost();
+                      }}
+                    />
+                    <Button
+                      size="sm"
+                      className="h-8 px-3"
+                      disabled={newToken || tokenHost === savedHost}
+                      onClick={() => void saveHost()}
+                    >
+                      Save
+                    </Button>
+                  </div>
+                </SettingsRow>
+              )}
+              <GitTokenRow
                 isSet={Boolean(daytona?.hasGitToken)}
                 isDesktop={isDesktop}
-                onSave={value => onSave({gitToken: value})}
+                editing={replacing}
+                onEditing={setReplacing}
+                onSave={value =>
+                  onSave(gitTokenUpdate(value, typedHost)).then(() =>
+                    setTypedHost(undefined),
+                  )
+                }
               />
             </SettingsCard>
           </SettingsSection>
@@ -469,24 +525,37 @@ function WebAccountSection() {
   );
 }
 
-/** Unified GitHub token row: paste a token or pull it from your local gh CLI on desktop. */
-function GitHubTokenRow({
+/** Unified git token row: paste a token or pull GitHub's from your local gh CLI on desktop. */
+function GitTokenRow({
   isSet,
   isDesktop,
+  editing,
+  onEditing: setEditing,
   onSave,
 }: {
   isSet: boolean;
   isDesktop: boolean;
+  /** The saved token is being replaced. Kept by the tab, which shows the new token's host. */
+  editing: boolean;
+  onEditing: (editing: boolean) => void;
   onSave: (value: string | null) => Promise<void>;
 }) {
   const [value, setValue] = useState('');
-  const [editing, setEditing] = useState(false);
   const [ghBusy, setGhBusy] = useState(false);
   const [ghMsg, setGhMsg] = useState<string | null>(null);
 
   const save = async () => {
     if (!value.trim()) return;
-    await onSave(value.trim());
+
+    try {
+      await onSave(value.trim());
+    } catch (err) {
+      // Refused, as a token is with a host that isn't one: what was typed stays.
+      notify(ipcErrorMessage(err), 'error');
+
+      return;
+    }
+
     setValue('');
     setEditing(false);
     setGhMsg(null);
@@ -515,7 +584,7 @@ function GitHubTokenRow({
 
   return (
     <SettingsRow
-      title="GitHub token"
+      title="Git token"
       description={
         ghMsg ?? 'Paste a personal access token or sync from your local gh CLI.'
       }
@@ -578,7 +647,7 @@ function GitHubTokenRow({
             <Input
               type="password"
               autoComplete="off"
-              aria-label="GitHub token"
+              aria-label="Git token"
               placeholder="ghp_…"
               className="h-8 flex-1"
               value={value}

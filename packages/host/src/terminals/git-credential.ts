@@ -1,11 +1,12 @@
 import {randomBytes} from 'node:crypto';
 
 /**
- * Git in a cloud terminal signs in to GitHub without the token ever being stored on the machine. Git asks a credential
- * helper; the helper, which runs in the terminal, prints a request (an escape sequence the terminal doesn't show) with
- * the shell's own nonce, turns echo off and reads one line from the terminal. The host sees the request in the shell's
- * output, takes it out, and types the token back. So the token goes only to git, only when it asks, only over the
- * connection the host already holds, and nothing on the machine can reach the host to ask for it otherwise.
+ * Git in a cloud terminal signs in to the workspace's git hosts without the token ever being stored on the machine.
+ * Git asks a credential helper; the helper, which runs in the terminal, prints a request (an escape sequence the
+ * terminal doesn't show) with the shell's own nonce, turns echo off and reads one line from the terminal. The host
+ * sees the request in the shell's output, takes it out, and types the token back. So the token goes only to git, only
+ * when it asks, only over the connection the host already holds, and nothing on the machine can reach the host to ask
+ * for it otherwise.
  */
 const OSC = '\x1b]7799;loop-git-credential=';
 const BEL = '\x07';
@@ -15,8 +16,9 @@ export const newNonce = () => randomBytes(18).toString('base64url');
 
 /**
  * Git's credential helper, inline: for `get` only, it asks over the terminal and answers git with the token as the
- * password of `x-access-token`, which GitHub takes for both kinds of token. With no terminal (`git` run by a script
- * with its output piped and no tty), it gives nothing and git fails as it would without a login.
+ * password of `x-access-token`, which GitHub takes for both kinds of token (other git hosts take any name). With no
+ * terminal (`git` run by a script with its output piped and no tty), it gives nothing and git fails as it would
+ * without a login.
  */
 const HELPER = [
   'f() {',
@@ -36,18 +38,29 @@ const HELPER = [
 ].join(' ');
 
 /**
- * The environment that points git at the helper for GitHub only. The first value empties the helper list for that
- * host, so a helper the machine already has (one that stores what it's given) never sees the token.
+ * The environment that points git at the helper for `origins` only, those of the workspace's repositories. For each, the
+ * first value empties the helper list, so a helper the machine already has (one that stores what it's given) never sees
+ * the token. With no origins the shell gets no nonce, so it has nothing to ask for the token with.
  */
-export function gitCredentialEnv(nonce: string): Record<string, string> {
-  return {
+export function gitCredentialEnv(
+  nonce: string,
+  origins: readonly string[],
+): Record<string, string> {
+  if (origins.length === 0) return {};
+  const env: Record<string, string> = {
     LOOP_GIT_NONCE: nonce,
-    GIT_CONFIG_COUNT: '2',
-    GIT_CONFIG_KEY_0: 'credential.https://github.com.helper',
-    GIT_CONFIG_VALUE_0: '',
-    GIT_CONFIG_KEY_1: 'credential.https://github.com.helper',
-    GIT_CONFIG_VALUE_1: `!${HELPER}`,
+    GIT_CONFIG_COUNT: String(origins.length * 2),
   };
+
+  origins.forEach((origin, i) => {
+    const key = `credential.${origin}.helper`;
+    env[`GIT_CONFIG_KEY_${2 * i}`] = key;
+    env[`GIT_CONFIG_VALUE_${2 * i}`] = '';
+    env[`GIT_CONFIG_KEY_${2 * i + 1}`] = key;
+    env[`GIT_CONFIG_VALUE_${2 * i + 1}`] = `!${HELPER}`;
+  });
+
+  return env;
 }
 
 /**

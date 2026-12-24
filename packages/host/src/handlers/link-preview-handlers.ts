@@ -15,7 +15,8 @@ export function linkPreviewHandlers(
     // The GitHub CLI's sign-in on this machine, else the one the account synced from it, as on a cloud server where
     // there's no `gh`; the PR panel signs in the same ways.
     github: githubResolverWith({
-      token: async () => (await ghCliToken()) ?? ctx.cloud.gitToken,
+      token: async () =>
+        (await ghCliToken()) ?? ctx.cloud.gitToken('github.com'),
     }),
   });
 

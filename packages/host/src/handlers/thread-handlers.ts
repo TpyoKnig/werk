@@ -1505,7 +1505,7 @@ export function threadHandlers(
             locks: ctx.gitLocks,
             workspaceId: at.workspaceId,
           },
-          () => ctx.cloud.gitToken,
+          () => ctx.cloud.gitToken('github.com'),
         );
 
       return new LocalThreadGit({
@@ -1527,7 +1527,7 @@ export function threadHandlers(
           locks: ctx.gitLocks,
           workspaceId: meta.workspaceId,
         },
-        () => ctx.cloud.gitToken,
+        () => ctx.cloud.gitToken('github.com'),
       );
 
     return new LocalThreadGit({

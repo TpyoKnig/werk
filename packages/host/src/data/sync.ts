@@ -25,6 +25,7 @@ import {
   MERGEABLE_COLLECTION_DOCS,
   mergeDocSyncMeta,
   parseDocSyncMeta,
+  readableGitTokenHost,
   serializeDocSyncMeta,
   shouldTakeIncomingField,
   withDocSyncLock,
@@ -224,6 +225,29 @@ function isNewerChatGptOAuth(
   );
 }
 
+/**
+ * An incoming `auth.json` as it's taken whole, where there's nothing to merge it into: without a git token whose host
+ * can't be read, which a merge doesn't take either.
+ */
+function authJsonTakenWhole(text: string): string {
+  let auth: unknown;
+
+  try {
+    auth = JSON.parse(text);
+  } catch {
+    return text;
+  }
+
+  if (!isPlainObject(auth) || !isPlainObject(auth.daytona)) return text;
+  if (readableGitTokenHost(auth.daytona.gitTokenHost)) return text;
+
+  const daytona = {...auth.daytona};
+  delete daytona.gitToken;
+  delete daytona.gitTokenHost;
+
+  return JSON.stringify({...auth, daytona}, null, 2);
+}
+
 export function mergeAuthJson(
   existingText: string,
   incomingText: string,
@@ -237,7 +261,7 @@ export function mergeAuthJson(
   try {
     existing = JSON.parse(existingText);
   } catch {
-    return incomingText;
+    return authJsonTakenWhole(incomingText);
   }
 
   try {
@@ -246,7 +270,7 @@ export function mergeAuthJson(
     return null;
   }
 
-  if (!isPlainObject(existing)) return incomingText;
+  if (!isPlainObject(existing)) return authJsonTakenWhole(incomingText);
   if (!isPlainObject(incoming)) return null;
 
   const merged: Record<string, unknown> = {...existing};
@@ -344,9 +368,14 @@ export function mergeAuthJson(
       const unitKey = `daytona.${field}`;
 
       if (isTombstoned(unitKey, sync)) {
-        if (field in existingDaytona) {
-          delete existingDaytona[field];
-          daytonaChanged = true;
+        // The host goes where its token goes. One left here with no token goes too: the next token isn't given it.
+        const gone = field === 'gitToken' ? [field, 'gitTokenHost'] : [field];
+
+        for (const key of gone) {
+          if (key in existingDaytona) {
+            delete existingDaytona[key];
+            daytonaChanged = true;
+          }
         }
 
         continue;
@@ -355,11 +384,25 @@ export function mergeAuthJson(
       const incomingVal = incomingDaytona?.[field];
       if (typeof incomingVal !== 'string' || incomingVal.length === 0) continue;
       const prev = existingDaytona[field];
+      // The host a git token is for is part of it: the same token moved to another host is a change to take too.
+      let incomingHost: string | undefined;
+
+      if (field === 'gitToken') {
+        const host = incomingDaytona?.gitTokenHost;
+        // A token whose host can't be read isn't taken: it would be saved for no host, or for GitHub in its place.
+        if (!readableGitTokenHost(host)) continue;
+        incomingHost = host || undefined;
+      }
+
+      const differs =
+        prev !== incomingVal ||
+        (field === 'gitToken' &&
+          (existingDaytona.gitTokenHost || undefined) !== incomingHost);
 
       if (
         typeof prev !== 'string' ||
         prev.length === 0 ||
-        (prev !== incomingVal &&
+        (differs &&
           shouldTakeIncomingField(
             unitKey,
             prev,
@@ -370,6 +413,12 @@ export function mergeAuthJson(
       ) {
         existingDaytona[field] = incomingVal;
         daytonaChanged = true;
+
+        // The host goes where its token goes.
+        if (field === 'gitToken') {
+          if (incomingHost) existingDaytona.gitTokenHost = incomingHost;
+          else delete existingDaytona.gitTokenHost;
+        }
       }
     }
 
@@ -1922,7 +1971,12 @@ export async function importSyncMeta(
           }
         }
 
-        await rawDocs.write(name, text);
+        // Nothing here to merge it into (a computer's first copy), or it replaces what's here.
+        await rawDocs.write(
+          name,
+          name === 'auth.json' ? authJsonTakenWhole(text) : text,
+        );
+
         result.documents++;
       }
 
