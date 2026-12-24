@@ -9,6 +9,7 @@ import {
 import {createServer} from 'node:http';
 import type {AddressInfo} from 'node:net';
 
+import {APICallError} from 'ai';
 import {z} from 'zod';
 
 import type {Catalog, CatalogModel} from '../catalog.ts';
@@ -910,6 +911,19 @@ export async function chatgptRefresh(
       );
     }
 
+    const timedOut = error instanceof Error && error.name === 'TimeoutError';
+
+    // Trouble of OpenAI's own, which the turn tries again as it does for a model call.
+    if (error instanceof TokenRejected || (timedOut && !signal?.aborted)) {
+      throw new APICallError({
+        message: 'OpenAI couldn’t renew the ChatGPT sign-in.',
+        url: `${ISSUER}/api/accounts/oauth/token`,
+        requestBodyValues: {},
+        statusCode: error instanceof TokenRejected ? error.statusCode : 504,
+        cause: error,
+      });
+    }
+
     if (error instanceof Error) throw error;
     throw new Error('ChatGPT is temporarily unavailable. Try again.');
   }
@@ -1211,6 +1225,39 @@ function assertAllowedChatGptUrl(input: Parameters<typeof fetch>[0]): void {
   }
 }
 
+/** What ends a reply; model output can't contain it, since quotes inside a JSON string are escaped. */
+const REPLY_END =
+  /"type"\s*:\s*"(?:response\.(?:completed|incomplete|failed)|error)"/;
+
+/** Fails a stream that closes before its reply ended, which would otherwise pass for a short but complete one. */
+function untilReplyEnds(
+  body: ReadableStream<Uint8Array>,
+): ReadableStream<Uint8Array> {
+  const decoder = new TextDecoder();
+  let tail = '';
+  let ended = false;
+
+  return body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        if (!ended) {
+          tail += decoder.decode(chunk, {stream: true});
+          ended = REPLY_END.test(tail);
+          tail = tail.slice(-64);
+        }
+
+        controller.enqueue(chunk);
+      },
+      flush(controller) {
+        if (!ended)
+          controller.error(
+            new Error('Stream closed: the reply ended unexpectedly'),
+          );
+      },
+    }),
+  );
+}
+
 export function createChatGptFetch(options: {
   getAccessToken: (forceRefresh?: boolean) => Promise<string>;
   extraBody?: Record<string, unknown>;
@@ -1324,6 +1371,21 @@ export function createChatGptFetch(options: {
       if (!contentType.includes('application/json')) {
         return collectResponsesSseToJson(response);
       }
+    }
+
+    if (
+      wantsStream &&
+      response.ok &&
+      response.body &&
+      response.headers
+        .get('content-type')
+        ?.toLowerCase()
+        .includes('text/event-stream')
+    ) {
+      return new Response(untilReplyEnds(response.body), {
+        status: response.status,
+        headers: response.headers,
+      });
     }
 
     return response;

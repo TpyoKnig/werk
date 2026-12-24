@@ -868,7 +868,10 @@ async function verifyAccountIdentity(
   const lastOk = accountCheckCache.get(cacheKey);
   if (lastOk && Date.now() - lastOk < ACCOUNT_CACHE_TTL_MS) return;
 
-  const status = await readAuthStatus(command, configDir, signal);
+  // Asked twice: a busy machine can keep Claude Code from answering in time, and reconnecting wouldn't help that.
+  const status =
+    (await readAuthStatus(command, configDir, signal)) ??
+    (await readAuthStatus(command, configDir, signal));
 
   if (signal?.aborted) {
     throw new Error('Request was aborted');
@@ -2213,7 +2216,12 @@ function startRelay(input: {
           }
         }
 
-        fail(new Error(`Claude upstream request failed: ${message}`));
+        // The cause is how the turn knows a dropped connection, worth another try, from anything else.
+        fail(
+          new Error(`Claude upstream request failed: ${message}`, {
+            cause: error,
+          }),
+        );
         respondNative(
           res,
           502,
@@ -2291,6 +2299,7 @@ function startRelay(input: {
       const decoder = new TextDecoder();
       let pending = '';
       let streamError: Error | undefined;
+      let ended = false;
 
       const rewrite = (line: string) => {
         if (!line.startsWith('data:')) return line;
@@ -2300,6 +2309,9 @@ function startRelay(input: {
             type?: string;
             content_block?: {type?: string; name?: string};
           };
+
+          if (event.type === 'message_stop' || event.type === 'error')
+            ended = true;
 
           const block = event.content_block;
 
@@ -2339,6 +2351,9 @@ function startRelay(input: {
 
         pending += decoder.decode();
         if (pending && !toCaller.destroyed) toCaller.write(rewrite(pending));
+        // Would otherwise pass for a short but complete reply.
+        if (!ended)
+          throw new Error('Stream closed: the reply ended unexpectedly');
       } catch (error) {
         streamError = error instanceof Error ? error : new Error(String(error));
 
@@ -2850,8 +2865,21 @@ export function createClaudeCodeFetch(
           if (signal.aborted) throw new Error('Request was aborted');
 
           if (!ack) {
-            throw new Error(
-              `Claude Code did not acknowledge replayed history${nativeError ? `: ${nativeError.text}` : ''}${stderr.length ? ` (${stderr.join('').trim().slice(-300)})` : ''}`,
+            const status = nativeError?.code
+              ? NATIVE_ERROR_STATUS[nativeError.code]
+              : undefined;
+
+            cleanup();
+
+            return Response.json(
+              {
+                type: 'error',
+                error: {
+                  type: status === 401 ? 'authentication_error' : 'api_error',
+                  message: `Claude Code did not acknowledge replayed history${nativeError ? `: ${nativeError.text}` : ''}${stderr.length ? ` (${stderr.join('').trim().slice(-300)})` : ''}`,
+                },
+              },
+              {status: status ?? 500},
             );
           }
 
