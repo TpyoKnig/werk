@@ -1230,6 +1230,7 @@ export class SettingsStore {
             : {}
           : {model: apiKey}),
         ...(headers ? {headers} : {}),
+        ...(credential.providerId === 'custom' && {customEndpoint: true}),
         ...(credential.adapter === 'google-vertex' && !apiKey
           ? {project: credential.project, location: credential.location}
           : {}),
@@ -3147,6 +3148,7 @@ export class SettingsStore {
                     ? {keyless: true}
                     : {}),
               ...(headers ? {headers} : {}),
+              ...(credential.providerId === 'custom' && {customEndpoint: true}),
             },
       fingerprint: this.credentialFingerprint(credential),
     };

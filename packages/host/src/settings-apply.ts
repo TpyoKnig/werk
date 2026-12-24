@@ -350,7 +350,10 @@ function startOpenAICompatibleCredentialCheck(
         try {
           await testModelConnection({
             ...resolveModel(minimalReasoning(candidate), keys, {}),
-            ...(usesLocalTimeout ? {timeoutMs: 60_000} : {}),
+            // A custom endpoint keeps its own, longer wait: its server may load the model first.
+            ...(usesLocalTimeout && !probe.keys.customEndpoint
+              ? {timeoutMs: 60_000}
+              : {}),
           });
 
           settings.setCredentialCheck(id, {

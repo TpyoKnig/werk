@@ -1039,11 +1039,14 @@ export function settingsHandlers(
         );
       }
 
+      const {customEndpoint} = connection.keys;
+
       await testModelConnection(
         resolveModel(
           minimalReasoning(config),
           {
             model: apiKey,
+            customEndpoint,
             ...(connection.keys.headers
               ? {headers: connection.keys.headers}
               : {}),
