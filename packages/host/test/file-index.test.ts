@@ -670,3 +670,128 @@ test('WorkspaceFileIndex notifyLocalRename removes old spelling and cloud invali
     rmSync(dir, {recursive: true, force: true});
   }
 });
+
+test('WorkspaceFileIndex ignores files inside ignored directories and handles leading-dash directories', async () => {
+  const dir = makeTempDir('file-index-ignored-dir-');
+  let onEvent: ((rel: string | null) => void) | undefined;
+
+  try {
+    writeFileSync(join(dir, '.ignore'), 'generated/\n');
+    mkdirSync(join(dir, 'generated'), {recursive: true});
+    mkdirSync(join(dir, '--example'), {recursive: true});
+    writeFileSync(join(dir, 'app.ts'), 'export const a = 1;\n');
+
+    const index = new WorkspaceFileIndex({
+      watch: (_abs, _rec, _ignore, listener) => {
+        onEvent = listener.onEvent;
+
+        return () => {};
+      },
+    });
+
+    const search = async (q: string) => {
+      const topK = new TopKMatches(20);
+      await index.searchLocalDir(
+        dir,
+        'repo',
+        false,
+        normalizeFileQuery(q),
+        topK,
+      );
+
+      return topK.toSortedPaths();
+    };
+
+    try {
+      assert.deepEqual(await search('app'), ['repo/app.ts']);
+
+      // New file inside an ignored directory must stay excluded.
+      writeFileSync(join(dir, 'generated/out.ts'), 'export const g = 1;\n');
+      onEvent?.('generated/out.ts');
+      assert.deepEqual(await search('out.ts'), []);
+
+      // New file inside a directory starting with '-' must be included.
+      writeFileSync(join(dir, '--example/new.ts'), 'export const e = 1;\n');
+      onEvent?.('--example/new.ts');
+      assert.deepEqual(await search('new.ts'), ['repo/--example/new.ts']);
+    } finally {
+      index.dispose();
+    }
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('WorkspaceFileIndex marks entry dirty on failed refresh and preserves case-only rename removals mid-refresh', async () => {
+  const dir = makeTempDir('file-index-failed-refresh-');
+  let clock = 1000;
+  let watchAttempt = 0;
+  let listAttempt = 0;
+  let releaseRefresh!: () => void;
+
+  try {
+    writeFileSync(join(dir, 'foo.ts'), 'export const f = 1;\n');
+
+    const index = new WorkspaceFileIndex({
+      unwatchedTtlMs: 500,
+      now: () => clock,
+      watch: () => {
+        watchAttempt++;
+        if (watchAttempt === 1) throw new Error('watcher unavailable');
+
+        return () => {};
+      },
+      listLocal: async () => {
+        listAttempt++;
+        if (listAttempt === 1) return ['foo.ts'];
+        if (listAttempt === 2) throw new Error('transient scan failure');
+
+        if (listAttempt === 3) {
+          await new Promise<void>(resolve => {
+            releaseRefresh = resolve;
+          });
+
+          // Snapshot captured before case-only rename completed.
+          return ['foo.ts'];
+        }
+
+        return ['Foo.ts'];
+      },
+    });
+
+    const search = async (q: string) => {
+      const topK = new TopKMatches(10);
+      await index.searchLocalDir(
+        dir,
+        'repo',
+        false,
+        normalizeFileQuery(q),
+        topK,
+      );
+
+      return topK.toSortedPaths();
+    };
+
+    try {
+      // Initial scan succeeds without a watcher.
+      assert.deepEqual(await search('foo'), ['repo/foo.ts']);
+
+      // Unwatched TTL expires; refresh attaches watcher (attempt 2) but listing fails -> entry must stay dirty.
+      clock += 600;
+      await assert.rejects(() => search('foo'), /transient scan failure/);
+
+      // Next search MUST trigger attempt 3 (not serve stale clean watched entry).
+      const refreshSearch = search('foo');
+      renameSync(join(dir, 'foo.ts'), join(dir, 'Foo.ts'));
+      index.notifyLocalRename(join(dir, 'foo.ts'), join(dir, 'Foo.ts'));
+      releaseRefresh();
+
+      assert.deepEqual(await refreshSearch, ['repo/Foo.ts']);
+      assert.equal(listAttempt, 3);
+    } finally {
+      index.dispose();
+    }
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+});

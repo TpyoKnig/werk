@@ -1,5 +1,5 @@
 import {spawn} from 'node:child_process';
-import {lstat} from 'node:fs/promises';
+import {lstat, readdir} from 'node:fs/promises';
 import {
   basename,
   dirname,
@@ -337,7 +337,7 @@ function rgFiles(
     else args.push('-g', g);
 
   return new Promise((resolvePromise, reject) => {
-    const rg = spawn('rg', [...args, target], {
+    const rg = spawn('rg', [...args, '--', target], {
       cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -442,15 +442,62 @@ export async function listLocalFiles(
   return files;
 }
 
+const MAX_PRUNE_GLOBS = 500;
+
+/** Escapes ripgrep glob metacharacters in a literal directory name. */
+function escapeRgGlob(segment: string): string {
+  return segment.replace(/[*?[\]{}!]/g, m => `[${m}]`);
+}
+
 /**
- * Filters newly added candidate paths using ripgrep's exact ignore rules (`.gitignore`, `.ignore`, `.rgignore`,
- * and hidden-file policy) by scanning only each candidate's immediate parent directory (`--max-depth 1`).
+ * Builds negative globs excluding every sibling directory along `dirParts` so `rg --files -- .` walks ONLY
+ * `dirParts` while evaluating ripgrep's exact ignore rules (`.gitignore`, `.ignore`, `.rgignore`, and hidden
+ * policy) on every ancestor directory. Returns `null` if the directory vanished or has too many siblings for argv.
+ */
+async function ancestorPruneGlobs(
+  rootAbs: string,
+  dirParts: string[],
+): Promise<string[] | null> {
+  const globs = ['!.git'];
+  let curDir = rootAbs;
+  let prefix = '';
+
+  for (const keep of dirParts) {
+    let entries;
+
+    try {
+      entries = await readdir(curDir, {withFileTypes: true});
+    } catch {
+      return null;
+    }
+
+    for (const entry of entries) {
+      if (entry.name === keep || entry.name === '.git') continue;
+
+      if (entry.isDirectory() || entry.isSymbolicLink()) {
+        const escaped = escapeRgGlob(entry.name);
+        globs.push(`!/${prefix ? `${prefix}/` : ''}${escaped}/`);
+        if (globs.length > MAX_PRUNE_GLOBS) return null;
+      }
+    }
+
+    curDir = join(curDir, keep);
+    prefix = prefix ? `${prefix}/${escapeRgGlob(keep)}` : escapeRgGlob(keep);
+  }
+
+  return globs;
+}
+
+/**
+ * Filters newly added candidate paths using ripgrep's exact ignore rules from `rootAbs` (evaluating ancestor
+ * directory ignores like `generated/` as well as file rules like `*.log`). Returns `null` if pruning exceeds the
+ * argv cap so the caller can mark the root dirty instead.
  */
 async function filterAllowedByRipgrep(
   rootAbs: string,
   candidates: string[],
   hidden: boolean,
-): Promise<Set<string>> {
+): Promise<Set<string> | null> {
   const byParent = new Map<string, string[]>();
 
   for (const rel of candidates) {
@@ -462,17 +509,50 @@ async function filterAllowedByRipgrep(
   }
 
   const allowed = new Set<string>();
+  let overflowed = false;
 
   await Promise.all(
     [...byParent.keys()].map(async parent => {
+      const dirParts = parent === '.' ? [] : parent.split('/');
+      const globs = await ancestorPruneGlobs(rootAbs, dirParts);
+
+      if (!globs) {
+        overflowed = true;
+
+        return;
+      }
+
+      // Exclude child subdirectories of `parent` itself so only direct children of `parent` are walked.
+      const parentAbs = parent === '.' ? rootAbs : join(rootAbs, parent);
+      const prefix = dirParts.map(escapeRgGlob).join('/');
+
+      try {
+        for (const entry of await readdir(parentAbs, {withFileTypes: true})) {
+          if (entry.name === '.git') continue;
+
+          if (entry.isDirectory() || entry.isSymbolicLink()) {
+            const escaped = escapeRgGlob(entry.name);
+            globs.push(`!/${prefix ? `${prefix}/` : ''}${escaped}/`);
+
+            if (globs.length > MAX_PRUNE_GLOBS) {
+              overflowed = true;
+
+              return;
+            }
+          }
+        }
+      } catch {
+        return;
+      }
+
       try {
         const listed = await rgFiles(
           rootAbs,
-          ['!.git'],
+          globs,
           hidden,
           undefined,
-          ['--max-depth', '1'],
-          parent,
+          ['--max-depth', String(dirParts.length + 1)],
+          '.',
         );
 
         for (const f of listed) allowed.add(f);
@@ -482,7 +562,52 @@ async function filterAllowedByRipgrep(
     }),
   );
 
-  return allowed;
+  return overflowed ? null : allowed;
+}
+
+/**
+ * Lists files under a newly added subdirectory `dirRel` while evaluating ripgrep's ignore rules from `rootAbs`
+ * (so an ignored directory like `generated/` yields no files). Returns `null` if sibling pruning exceeds the cap.
+ */
+async function listSubdirFromRoot(
+  rootAbs: string,
+  dirRel: string,
+  hidden: boolean,
+): Promise<string[] | null> {
+  const dirParts = dirRel.split('/');
+  const globs = await ancestorPruneGlobs(rootAbs, dirParts);
+  if (!globs) return null;
+
+  const prefix = `${dirRel}/`;
+  const listed = await rgFiles(rootAbs, globs, hidden, undefined, [], '.');
+  const out = listed.filter(f => f.startsWith(prefix));
+
+  if (hidden) {
+    const env = await rgFiles(
+      join(rootAbs, dirRel),
+      [
+        '--no-ignore',
+        '.env*',
+        '!**/.git',
+        '!**/node_modules',
+        '!**/dist',
+        '!**/build',
+        '!**/.turbo',
+      ],
+      true,
+    ).catch(() => []);
+
+    if (env.length > 0) {
+      const seen = new Set(out);
+
+      for (const f of env) {
+        const full = `${dirRel}/${f}`;
+        if (!seen.has(full) && isAllowedEnvFile(full)) out.push(full);
+      }
+    }
+  }
+
+  return out;
 }
 
 function isAllowedEnvFile(rel: string): boolean {
@@ -509,6 +634,7 @@ function isIgnoreRulesFile(rel: string): boolean {
 
 interface ScanBuffer {
   changes: Set<string>;
+  removals: Set<string>;
   overflow: boolean;
 }
 
@@ -729,7 +855,7 @@ export class WorkspaceFileIndex {
 
       if (oldRel && oldRel !== newRel) {
         if (entry.scanBuffer) {
-          this.recordScanChange(entry.scanBuffer, oldRel);
+          entry.scanBuffer.removals.add(oldRel);
         } else if (!entry.dirty) {
           if (removeFileFromTable(entry.table, oldRel)) {
             this.totalFiles--;
@@ -836,7 +962,12 @@ export class WorkspaceFileIndex {
     hidden: boolean,
     signal: AbortSignal,
   ): Promise<LocalRootEntry> {
-    const scanBuffer: ScanBuffer = {changes: new Set(), overflow: false};
+    const scanBuffer: ScanBuffer = {
+      changes: new Set(),
+      removals: new Set(),
+      overflow: false,
+    };
+
     const existing = this.local.get(key);
 
     // Start watching BEFORE enumerating so files created/deleted mid-scan are buffered and applied after the scan.
@@ -895,15 +1026,21 @@ export class WorkspaceFileIndex {
     try {
       files = await this.listLocalFn(abs, hidden, signal);
     } catch (err) {
-      if (existing && existing.scanBuffer === scanBuffer)
-        existing.scanBuffer = undefined;
+      if (existing) {
+        if (existing.scanBuffer === scanBuffer) existing.scanBuffer = undefined;
+        this.markDirty(existing);
+      }
+
       watchState.release?.();
       throw err;
     }
 
     if (this.disposed || signal.aborted) {
-      if (existing && existing.scanBuffer === scanBuffer)
-        existing.scanBuffer = undefined;
+      if (existing) {
+        if (existing.scanBuffer === scanBuffer) existing.scanBuffer = undefined;
+        this.markDirty(existing);
+      }
+
       watchState.release?.();
       throw new Error('File index scan aborted.');
     }
@@ -925,6 +1062,11 @@ export class WorkspaceFileIndex {
       prev.flushTimer = undefined;
 
       if (!scanBuffer.overflow) {
+        for (const oldRel of scanBuffer.removals) {
+          if (!removeFileFromTable(table, oldRel))
+            removePrefixFromTable(table, oldRel);
+        }
+
         for (const rel of scanBuffer.changes) prev.pendingChanges.add(rel);
       }
 
@@ -933,6 +1075,13 @@ export class WorkspaceFileIndex {
       this.enforceBudgets(key);
 
       return prev;
+    }
+
+    if (!scanBuffer.overflow) {
+      for (const oldRel of scanBuffer.removals) {
+        if (!removeFileFromTable(table, oldRel))
+          removePrefixFromTable(table, oldRel);
+      }
     }
 
     const entry: LocalRootEntry = {
@@ -1130,7 +1279,79 @@ export class WorkspaceFileIndex {
 
     if (!this.isEntryLive(entry)) return;
 
-    // 1. Remove deleted files or directories.
+    // Perform all async checks and directory listings BEFORE mutating entry.table / totalFiles, so a mid-batch
+    // dirty transition or eviction never leaves partial mutations or skips global budget enforcement.
+    const toAdd: string[] = [];
+
+    // 1. Check new candidate files against ripgrep's exact ignore rules from rootAbs.
+    if (newCandidates.length > 0) {
+      const toCheck: string[] = [];
+
+      for (const rel of newCandidates) {
+        if (entry.hidden && isAllowedEnvFile(rel)) toAdd.push(rel);
+        else toCheck.push(rel);
+      }
+
+      if (toCheck.length > 0) {
+        const allowed = await filterAllowedByRipgrep(
+          entry.abs,
+          toCheck,
+          entry.hidden,
+        );
+
+        if (!this.isEntryLive(entry)) return;
+
+        if (allowed === null) {
+          this.markDirty(entry);
+
+          return;
+        }
+
+        for (const rel of toCheck) {
+          if (allowed.has(rel)) toAdd.push(rel);
+        }
+      }
+    }
+
+    // 2. For newly created or renamed-in directories, scan each subdirectory respecting root ignore rules.
+    for (const dirRel of newDirs) {
+      if (!this.isEntryLive(entry)) return;
+      if (!entry.hidden && hasDotSegment(dirRel)) continue;
+
+      try {
+        if (this.listLocalFn === listLocalFiles) {
+          const subFiles = await listSubdirFromRoot(
+            entry.abs,
+            dirRel,
+            entry.hidden,
+          );
+
+          if (!this.isEntryLive(entry)) return;
+
+          if (subFiles === null) {
+            this.markDirty(entry);
+
+            return;
+          }
+
+          for (const fullRel of subFiles) toAdd.push(fullRel);
+        } else {
+          const subFiles = await this.listLocalFn(
+            join(entry.abs, dirRel),
+            entry.hidden,
+          );
+
+          if (!this.isEntryLive(entry)) return;
+          for (const sub of subFiles) toAdd.push(`${dirRel}/${sub}`);
+        }
+      } catch {
+        // Directory vanished before scan completed; ignore.
+      }
+    }
+
+    // 3. Atomic commit: only mutate table and totalFiles if the entry is still live, then enforce global budgets.
+    if (!this.isEntryLive(entry)) return;
+
     for (const rel of missing) {
       if (removeFileFromTable(entry.table, rel)) {
         this.totalFiles--;
@@ -1141,67 +1362,14 @@ export class WorkspaceFileIndex {
 
     let addedCount = 0;
 
-    // 2. Check new candidate files against ripgrep's exact ignore rules (.gitignore, .ignore, .rgignore, hidden).
-    if (newCandidates.length > 0) {
-      const toCheck: string[] = [];
-      const envAllowed: string[] = [];
-
-      for (const rel of newCandidates) {
-        if (entry.hidden && isAllowedEnvFile(rel)) envAllowed.push(rel);
-        else toCheck.push(rel);
-      }
-
-      const allowed =
-        toCheck.length > 0
-          ? await filterAllowedByRipgrep(entry.abs, toCheck, entry.hidden)
-          : new Set<string>();
-
-      if (!this.isEntryLive(entry)) return;
-
-      for (const rel of envAllowed) {
-        if (addToTable(entry.table, rel)) {
-          this.totalFiles++;
-          addedCount++;
-        }
-      }
-
-      for (const rel of toCheck) {
-        if (allowed.has(rel) && addToTable(entry.table, rel)) {
-          this.totalFiles++;
-          addedCount++;
-        }
+    for (const rel of toAdd) {
+      if (addToTable(entry.table, rel)) {
+        this.totalFiles++;
+        addedCount++;
       }
     }
 
-    // 3. For newly created or renamed-in directories, scan just that subdirectory and merge its files.
-    for (const dirRel of newDirs) {
-      if (!this.isEntryLive(entry)) return;
-      if (!entry.hidden && hasDotSegment(dirRel)) continue;
-
-      try {
-        const subFiles = await this.listLocalFn(
-          join(entry.abs, dirRel),
-          entry.hidden,
-        );
-
-        if (!this.isEntryLive(entry)) return;
-
-        for (const sub of subFiles) {
-          const fullRel = `${dirRel}/${sub}`;
-
-          if (addToTable(entry.table, fullRel)) {
-            this.totalFiles++;
-            addedCount++;
-          }
-        }
-      } catch {
-        // Directory vanished before scan completed; ignore.
-      }
-    }
-
-    if (addedCount > 0 && this.isEntryLive(entry)) {
-      this.enforceBudgets(entry.key);
-    }
+    if (addedCount > 0) this.enforceBudgets(entry.key);
   }
 
   private async ensureCloud(
