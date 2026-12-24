@@ -1,6 +1,6 @@
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {mkdirSync, rmSync, statSync} from 'node:fs';
+import {existsSync, mkdirSync, rmSync, statSync} from 'node:fs';
 import {mkdir, readdir, readFile, stat, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 
@@ -175,6 +175,45 @@ export function localBoxes(root: string): CloudProvider & {
       live(id);
 
       return localPty(opts);
+    },
+  };
+}
+
+/**
+ * `localBoxes` for a server with several projects: each gets a folder of its own under `root`, so deleting one leaves
+ * the others' checkouts alone, and repositories of the same name don't share one.
+ */
+export function localMachines(root: string): CloudProvider {
+  const projects = new Map<string, CloudProvider>();
+  const shared = path.join(root, 'workspace');
+
+  // All projects used to work here. Nothing is moved, so say where unpushed work is.
+  if (existsSync(shared))
+    console.warn(
+      `Projects now have folders of their own; earlier checkouts stay in ${shared}.`,
+    );
+
+  return {
+    ...localBoxes(root),
+    forProject(projectId) {
+      const known = projects.get(projectId);
+      if (known) return known;
+      // It names a folder that is later deleted whole.
+      if (!/^[\w-]+$/.test(projectId))
+        throw new Error(`Can't make a folder for project ${projectId}.`);
+      const dir = path.join(root, projectId);
+      const boxes = localBoxes(dir);
+      const provider: CloudProvider = {
+        ...boxes,
+        async delete(id) {
+          await boxes.delete(id);
+          rmSync(dir, {recursive: true, force: true});
+        },
+      };
+
+      projects.set(projectId, provider);
+
+      return provider;
     },
   };
 }

@@ -101,6 +101,11 @@ export interface CloudProvider {
   /** The folder in every box that workspaces go under. */
   readonly workdir: string;
   /**
+   * The provider to use for one project, where boxes share a disk and so need a `workdir` each. Absent, every box has a
+   * disk of its own.
+   */
+  forProject?(projectId: string): CloudProvider;
+  /**
    * Whether an error from a provider call means the box is stopped, asleep, unreachable or mid-start
    * and should be woken/restarted and retried by `CloudSandbox`.
    * Each provider can classify its own error codes/messages; `CloudSandbox` also checks generic network/5xx errors.

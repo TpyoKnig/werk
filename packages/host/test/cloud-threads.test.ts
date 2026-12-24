@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 
-import {CloudSandbox, localBoxes} from '@n8n-werk/sandbox';
+import {CloudSandbox, localBoxes, localMachines} from '@n8n-werk/sandbox';
 
 import {memoryStorage} from '../src/data/memory-storage.ts';
 import {createHost} from '../src/index.ts';
@@ -122,6 +122,63 @@ test('a cloud thread works, commits and pushes in its box, never in the laptop c
   );
 
   host.dispose();
+});
+
+test('projects on one disk keep their own checkouts, and deleting one leaves the others', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'loop-cloud-'));
+  const {work} = checkout(dir);
+
+  const start = async () => {
+    const host = await createHost({
+      env: {
+        ...testEnv(join(dir, 'data')),
+        cloudProvider: localMachines(join(dir, 'machines')),
+        featureFlags: {cloud: true},
+      },
+      loadCatalog: false,
+    });
+
+    host.context.settings.update({gitToken: 'ghp_test'});
+
+    return host;
+  };
+
+  const first = await start();
+  const {store, cloud} = first.context;
+
+  // The same repository in each, so its folder has the same name.
+  const [kept, deleted, later] = ['Kept', 'Deleted', 'Later'].map(
+    name =>
+      store.createProject({name, sources: [{kind: 'folder', path: work}]}).id,
+  );
+
+  assert.ok(kept && deleted && later);
+
+  for (const id of [kept, deleted, later])
+    await cloud.place(id, null).writeFile('note.txt', id);
+
+  const note = (id: string) =>
+    join(dir, 'machines', id, 'workspace', 'app', 'note.txt');
+
+  for (const id of [kept, deleted, later])
+    assert.equal(readFileSync(note(id), 'utf8'), id);
+
+  const boxId = store.project(later)?.cloud?.boxId;
+  await cloud.destroyMachine(deleted);
+  assert.equal(existsSync(join(dir, 'machines', deleted)), false);
+  assert.equal(readFileSync(note(kept), 'utf8'), kept);
+  await first.dispose();
+
+  // After a restart: work is found again, and a project not opened since can still be deleted.
+  const second = await start();
+  await second.context.cloud.destroyMachine(later, boxId);
+  assert.equal(existsSync(join(dir, 'machines', later)), false);
+  assert.equal(
+    await second.context.cloud.place(kept, null).readFile('note.txt'),
+    kept,
+  );
+
+  await second.dispose();
 });
 
 test('without a cloud sandbox set up, new threads stay on this computer', async () => {
