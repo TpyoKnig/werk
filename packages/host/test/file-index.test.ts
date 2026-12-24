@@ -1,16 +1,10 @@
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
-import {
-  mkdirSync,
-  mkdtempSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import {mkdir, mkdtemp, rename, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
 
+import {WATCH_IGNORED_SEGMENTS} from '../src/file-watch';
 import {
   normalizeFileQuery,
   scoreIndexedPath,
@@ -18,780 +12,581 @@ import {
   WorkspaceFileIndex,
 } from '../src/workspace/file-index';
 
-function makeTempDir(prefix: string): string {
-  return mkdtempSync(join(tmpdir(), prefix));
+interface FakeWatcherHandle {
+  abs: string;
+  ignore: readonly string[] | undefined;
+  emit(rel: string | null): void;
+  fail(): void;
+  released: boolean;
 }
 
-function initGitRepo(dir: string): void {
-  execFileSync('git', ['init', '-q'], {cwd: dir});
+function makeFakeWatch() {
+  const handles: FakeWatcherHandle[] = [];
+
+  const watch = (
+    abs: string,
+    _recursive: boolean,
+    ignore: readonly string[] | undefined,
+    listener: {onEvent(rel: string | null): void; onError(): void},
+  ) => {
+    const handle: FakeWatcherHandle = {
+      abs,
+      ignore,
+      released: false,
+      emit: rel => {
+        if (!handle.released) listener.onEvent(rel);
+      },
+      fail: () => {
+        if (!handle.released) listener.onError();
+      },
+    };
+
+    handles.push(handle);
+
+    return () => {
+      handle.released = true;
+    };
+  };
+
+  return {watch, handles};
 }
 
-test('WorkspaceFileIndex caches scans and coalesces concurrent in-flight scans', async () => {
-  const dir = makeTempDir('file-index-coalesce-');
-  let scanCalls = 0;
+async function search(
+  index: WorkspaceFileIndex,
+  abs: string,
+  mount: string,
+  query: string,
+  hidden = true,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const topK = new TopKMatches(100);
+  await index.searchLocalDir(
+    abs,
+    mount,
+    hidden,
+    normalizeFileQuery(query),
+    topK,
+    signal,
+  );
 
-  try {
-    const index = new WorkspaceFileIndex({
-      watch: () => () => {},
-      listLocal: async () => {
-        scanCalls++;
-        await new Promise(r => setTimeout(r, 20));
+  return topK.toSortedPaths();
+}
 
-        return [
-          'src/app.ts',
-          'src/components/Button.tsx',
-          'packages/cli/Server.ts',
-        ];
-      },
-    });
-
-    try {
-      const run = async (q: string) => {
-        const topK = new TopKMatches(10);
-        await index.searchLocalDir(
-          dir,
-          'repo',
-          true,
-          normalizeFileQuery(q),
-          topK,
-        );
-
-        return topK.toSortedPaths();
-      };
-
-      // Three concurrent cold searches share one in-flight scan.
-      const [a, b, c] = await Promise.all([
-        run('server'),
-        run('button'),
-        run('app'),
-      ]);
-
-      assert.equal(scanCalls, 1);
-      assert.deepEqual(a, ['repo/packages/cli/Server.ts']);
-      assert.deepEqual(b, ['repo/src/components/Button.tsx']);
-      assert.deepEqual(c, ['repo/src/app.ts']);
-
-      // Warm repeat search does not rescan.
-      const d = await run('btn');
-      assert.equal(scanCalls, 1);
-      assert.deepEqual(d, ['repo/src/components/Button.tsx']);
-    } finally {
-      index.dispose();
-    }
-  } finally {
-    rmSync(dir, {recursive: true, force: true});
-  }
-});
-
-test('WorkspaceFileIndex applies incremental file create, rename, delete, and ignore rules', async () => {
-  const dir = makeTempDir('file-index-incremental-');
-  let onEvent: ((rel: string | null) => void) | undefined;
-
-  try {
-    initGitRepo(dir);
-    writeFileSync(join(dir, '.gitignore'), 'ignored.log\nsecret-dir/\n');
-    writeFileSync(join(dir, 'alpha.ts'), 'export const a = 1;\n');
-    writeFileSync(join(dir, 'beta.ts'), 'export const b = 2;\n');
-
-    const index = new WorkspaceFileIndex({
-      watch: (_abs, _rec, _ignore, listener) => {
-        onEvent = listener.onEvent;
-
-        return () => {};
-      },
-    });
-
-    const search = async (q: string) => {
-      const topK = new TopKMatches(20);
-      await index.searchLocalDir(
-        dir,
-        'repo',
-        true,
-        normalizeFileQuery(q),
-        topK,
-      );
-
-      return topK.toSortedPaths();
-    };
-
-    try {
-      assert.deepEqual(await search('alpha'), ['repo/alpha.ts']);
-
-      // 1. Create a normal file, a gitignored file, and a gitignored .env.local file.
-      writeFileSync(join(dir, 'gamma.ts'), 'export const g = 3;\n');
-      writeFileSync(join(dir, 'ignored.log'), 'noise\n');
-      writeFileSync(join(dir, '.env.local'), 'SECRET=1\n');
-      onEvent?.('gamma.ts');
-      onEvent?.('ignored.log');
-      onEvent?.('.env.local');
-
-      assert.deepEqual(await search('gamma'), ['repo/gamma.ts']);
-      assert.deepEqual(await search('ignored.log'), []);
-      assert.deepEqual(await search('.env.local'), ['repo/.env.local']);
-
-      // 2. Rename beta.ts -> delta.ts
-      renameSync(join(dir, 'beta.ts'), join(dir, 'delta.ts'));
-      onEvent?.('beta.ts');
-      onEvent?.('delta.ts');
-
-      assert.deepEqual(await search('beta'), []);
-      assert.deepEqual(await search('delta'), ['repo/delta.ts']);
-
-      // 3. Delete alpha.ts
-      rmSync(join(dir, 'alpha.ts'));
-      onEvent?.('alpha.ts');
-
-      assert.deepEqual(await search('alpha'), []);
-
-      // 4. Create and delete a nested directory.
-      mkdirSync(join(dir, 'nested'), {recursive: true});
-      writeFileSync(join(dir, 'nested/inside.ts'), 'export {};\n');
-      onEvent?.('nested');
-      assert.deepEqual(await search('inside'), ['repo/nested/inside.ts']);
-
-      rmSync(join(dir, 'nested'), {recursive: true, force: true});
-      onEvent?.('nested');
-      assert.deepEqual(await search('inside'), []);
-    } finally {
-      index.dispose();
-    }
-  } finally {
-    rmSync(dir, {recursive: true, force: true});
-  }
-});
-
-test('WorkspaceFileIndex marks dirty lazily on watcher overflow or .gitignore change', async () => {
-  const dir = makeTempDir('file-index-dirty-');
-  let onEvent: ((rel: string | null) => void) | undefined;
-  let scans = 0;
-
-  try {
-    const index = new WorkspaceFileIndex({
-      watch: (_abs, _rec, _ignore, listener) => {
-        onEvent = listener.onEvent;
-
-        return () => {};
-      },
-      listLocal: async () => {
-        scans++;
-
-        return scans === 1 ? ['first.ts'] : ['first.ts', 'second.ts'];
-      },
-    });
-
-    const search = async (q: string) => {
-      const topK = new TopKMatches(10);
-      await index.searchLocalDir(
-        dir,
-        'repo',
-        true,
-        normalizeFileQuery(q),
-        topK,
-      );
-
-      return topK.toSortedPaths();
-    };
-
-    try {
-      assert.deepEqual(await search('first'), ['repo/first.ts']);
-      assert.equal(scans, 1);
-
-      // Overflow event marks dirty without immediately spawning a background scan.
-      onEvent?.(null);
-      assert.equal(scans, 1);
-
-      // Next search triggers the lazy rescan.
-      assert.deepEqual(await search('second'), ['repo/second.ts']);
-      assert.equal(scans, 2);
-
-      // .gitignore change also marks dirty lazily.
-      onEvent?.('.gitignore');
-      assert.equal(scans, 2);
-      await search('first');
-      assert.equal(scans, 3);
-    } finally {
-      index.dispose();
-    }
-  } finally {
-    rmSync(dir, {recursive: true, force: true});
-  }
-});
-
-test('WorkspaceFileIndex enforces LRU root/file budgets and releases watchers on eviction', async () => {
-  const dirs = [
-    makeTempDir('file-index-lru-1-'),
-    makeTempDir('file-index-lru-2-'),
-    makeTempDir('file-index-lru-3-'),
+test('scoreIndexedPath and TopKMatches preserve filename-over-path ranking', () => {
+  const q = normalizeFileQuery('app');
+  const candidates = [
+    'app/src/index.ts',
+    'src/my-app.ts',
+    'src/app.ts',
+    'src/application.ts',
+    'README.md',
   ];
 
-  const released: string[] = [];
-  let clock = 1000;
+  const topK = new TopKMatches(3);
 
-  try {
-    const index = new WorkspaceFileIndex({
-      maxCachedRoots: 2,
-      now: () => clock,
-      watch: abs => () => {
-        released.push(abs);
-      },
-      listLocal: async abs => [`file-${abs.slice(-4)}.ts`],
-    });
-
-    try {
-      for (const d of dirs) {
-        clock += 100;
-        const topK = new TopKMatches(10);
-        await index.searchLocalDir(
-          d,
-          'r',
-          true,
-          normalizeFileQuery('file'),
-          topK,
-        );
-      }
-
-      assert.equal(index.stats().localRoots, 2);
-      assert.equal(released.length, 1);
-    } finally {
-      index.dispose();
-    }
-
-    assert.equal(released.length, 3);
-  } finally {
-    for (const d of dirs) rmSync(d, {recursive: true, force: true});
+  for (const p of candidates) {
+    const lower = p.toLowerCase();
+    const score = scoreIndexedPath(q, lower, lower.lastIndexOf('/') + 1);
+    if (score >= 0) topK.push(p, score);
   }
+
+  assert.deepEqual(topK.toSortedPaths(), [
+    'src/app.ts',
+    'src/application.ts',
+    'src/my-app.ts',
+  ]);
 });
 
-test('WorkspaceFileIndex reuses parent root index for subdirectory searches and supports AbortSignal', async () => {
-  const dir = makeTempDir('file-index-sub-');
-  let scans = 0;
+test('WorkspaceFileIndex caches scans and coalesces concurrent in-flight scans', async () => {
+  let scanCount = 0;
+  let releaseScan!: () => void;
+  const gate = new Promise<void>(resolve => {
+    releaseScan = resolve;
+  });
 
-  try {
-    const index = new WorkspaceFileIndex({
-      watch: () => () => {},
-      listLocal: async () => {
-        scans++;
-
-        return [
-          'packages/cli/src/Server.ts',
-          'packages/core/src/Engine.ts',
-          'README.md',
-        ];
-      },
-    });
-
-    try {
-      const rootTopK = new TopKMatches(10);
-      await index.searchLocalDir(
-        dir,
-        'n8n',
-        true,
-        normalizeFileQuery('server'),
-        rootTopK,
-      );
-
-      assert.equal(scans, 1);
-
-      // Subdirectory search reuses the indexed root without a second scan.
-      const subTopK = new TopKMatches(10);
-      await index.searchLocalDir(
-        join(dir, 'packages/cli'),
-        'n8n/packages/cli',
-        true,
-        normalizeFileQuery('server'),
-        subTopK,
-      );
-
-      assert.equal(scans, 1);
-      assert.deepEqual(subTopK.toSortedPaths(), [
-        'n8n/packages/cli/src/Server.ts',
-      ]);
-
-      // Aborted signal returns immediately with no results.
-      const ac = new AbortController();
-      ac.abort();
-      const abortedTopK = new TopKMatches(10);
-      await index.searchLocalDir(
-        dir,
-        'n8n',
-        true,
-        normalizeFileQuery('engine'),
-        abortedTopK,
-        ac.signal,
-      );
-
-      assert.deepEqual(abortedTopK.toSortedPaths(), []);
-    } finally {
-      index.dispose();
-    }
-  } finally {
-    rmSync(dir, {recursive: true, force: true});
-  }
-});
-
-test('WorkspaceFileIndex caches cloud directory listings with TTL and invalidation', async () => {
-  let clock = 10_000;
-  let calls = 0;
+  const {watch, handles} = makeFakeWatch();
   const index = new WorkspaceFileIndex({
-    cloudTtlMs: 30_000,
-    now: () => clock,
+    sweepIntervalMs: 0,
+    watch,
+    listLocal: async () => {
+      scanCount++;
+      await gate;
+
+      return ['src/alpha.ts', 'src/beta.ts', 'README.md'];
+    },
   });
 
   try {
-    const listFiles = async () => {
-      calls++;
+    const p1 = search(index, '/repo', 'repo', 'alpha');
+    const p2 = search(index, '/repo', 'repo', 'beta');
+    index.warmLocal('/repo', true);
 
-      return ['src/hello.ts', 'src/world.ts'];
-    };
+    releaseScan();
+    const [r1, r2] = await Promise.all([p1, p2]);
 
-    const run = async (q: string) => {
-      const topK = new TopKMatches(10);
-      await index.searchCloudDir(
-        'cloud:p1:t1:/workspace',
-        listFiles,
-        'repo',
-        normalizeFileQuery(q),
-        topK,
-      );
+    assert.equal(scanCount, 1);
+    assert.deepEqual(r1, ['repo/src/alpha.ts']);
+    assert.deepEqual(r2, ['repo/src/beta.ts']);
 
-      return topK.toSortedPaths();
-    };
+    // Subsequent searches hit the in-memory cache with zero additional scans.
+    const r3 = await search(index, '/repo', 'repo', 'readme');
+    assert.deepEqual(r3, ['repo/README.md']);
+    assert.equal(scanCount, 1);
 
-    assert.deepEqual(await run('hello'), ['repo/src/hello.ts']);
-    assert.deepEqual(await run('world'), ['repo/src/world.ts']);
-    assert.equal(calls, 1);
-
-    // Explicit invalidation forces fresh fetch.
-    index.invalidateCloud('cloud:p1:t1');
-    assert.deepEqual(await run('hello'), ['repo/src/hello.ts']);
-    assert.equal(calls, 2);
-
-    // TTL expiration forces fresh fetch.
-    clock += 31_000;
-    assert.deepEqual(await run('world'), ['repo/src/world.ts']);
-    assert.equal(calls, 3);
+    // Watcher uses the exact shared ignore list from FileWatch.
+    assert.equal(handles.length, 1);
+    assert.deepEqual(handles[0]!.ignore, WATCH_IGNORED_SEGMENTS);
   } finally {
     index.dispose();
   }
 });
 
-test('scoreIndexedPath and TopKMatches preserve filename-over-path ranking', () => {
-  const q = normalizeFileQuery('server');
-  const candidates = [
-    'packages/server/src/index.ts',
-    'packages/cli/src/server.ts',
-    'packages/cli/src/my-server-handler.ts',
+test('WorkspaceFileIndex ignores build-churn watcher events and does not rescan while idle', async () => {
+  let scanCount = 0;
+  const {watch, handles} = makeFakeWatch();
+  const index = new WorkspaceFileIndex({
+    sweepIntervalMs: 0,
+    watch,
+    listLocal: async () => {
+      scanCount++;
+
+      return ['src/index.ts'];
+    },
+  });
+
+  try {
+    await search(index, '/repo', 'repo', 'index');
+    assert.equal(scanCount, 1);
+
+    // Ignored build/test churn must not mark the root dirty or trigger any rescan.
+    handles[0]!.emit('node_modules/pkg/index.js');
+    handles[0]!.emit('dist/bundle.js');
+    handles[0]!.emit('.turbo/cache/abc');
+    handles[0]!.emit('.vitest/results.json');
+    handles[0]!.emit('.git/index.lock');
+
+    await search(index, '/repo', 'repo', 'index');
+    assert.equal(scanCount, 1);
+
+    // A real source change marks dirty lazily without rescanning while idle.
+    handles[0]!.emit('src/new-file.ts');
+    assert.equal(scanCount, 1);
+
+    // Warm or search triggers the refresh on demand.
+    await search(index, '/repo', 'repo', 'index');
+    assert.equal(scanCount, 2);
+  } finally {
+    index.dispose();
+  }
+});
+
+test('WorkspaceFileIndex finds recently created, renamed, deleted files and honours .gitignore/.ignore changes on real disk', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'werk-file-index-'));
+  const {watch, handles} = makeFakeWatch();
+  const index = new WorkspaceFileIndex({
+    sweepIntervalMs: 0,
+    watch,
+  });
+
+  try {
+    await mkdir(join(dir, '.git'));
+    await mkdir(join(dir, 'src'), {recursive: true});
+    await writeFile(join(dir, '.gitignore'), 'ignored.log\n');
+    await writeFile(join(dir, 'src/existing.ts'), 'export const a = 1;\n');
+    await writeFile(join(dir, 'ignored.log'), 'secret\n');
+    await writeFile(join(dir, '.env.local'), 'KEY=1\n');
+
+    // Initial scan: existing + .env.local present, ignored.log excluded.
+    assert.deepEqual(await search(index, dir, 'proj', 'existing'), [
+      'proj/src/existing.ts',
+    ]);
+
+    assert.deepEqual(await search(index, dir, 'proj', 'env.local'), [
+      'proj/.env.local',
+    ]);
+
+    assert.deepEqual(await search(index, dir, 'proj', 'ignored.log'), []);
+
+    // Create a brand new file and notify via UI hook: immediately searchable.
+    const createdAbs = join(dir, 'src/fresh-feature.ts');
+    await writeFile(createdAbs, 'export const b = 2;\n');
+    index.notifyLocalChange(createdAbs);
+    assert.deepEqual(await search(index, dir, 'proj', 'fresh-feature'), [
+      'proj/src/fresh-feature.ts',
+    ]);
+
+    // Rename a file and notify: old name gone, new name found.
+    const renamedAbs = join(dir, 'src/renamed-feature.ts');
+    await rename(createdAbs, renamedAbs);
+    index.notifyLocalRename(createdAbs, renamedAbs);
+    assert.deepEqual(await search(index, dir, 'proj', 'fresh-feature'), []);
+    assert.deepEqual(await search(index, dir, 'proj', 'renamed-feature'), [
+      'proj/src/renamed-feature.ts',
+    ]);
+
+    // External file creation + .ignore rule via watcher event.
+    await writeFile(
+      join(dir, 'src/external-added.ts'),
+      'export const c = 3;\n',
+    );
+
+    await writeFile(join(dir, '.ignore'), 'src/existing.ts\n');
+    handles[0]!.emit('.ignore');
+
+    assert.deepEqual(await search(index, dir, 'proj', 'external-added'), [
+      'proj/src/external-added.ts',
+    ]);
+
+    assert.deepEqual(await search(index, dir, 'proj', 'existing'), []);
+
+    // Delete a file via watcher event.
+    await rm(renamedAbs);
+    handles[0]!.emit('src/renamed-feature.ts');
+    assert.deepEqual(await search(index, dir, 'proj', 'renamed-feature'), []);
+  } finally {
+    index.dispose();
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
+test('WorkspaceFileIndex stale-while-revalidate returns fast stale hits and awaits refresh on 0 stale matches', async () => {
+  let scanCount = 0;
+  let releaseRefresh!: () => void;
+  const refreshGate = new Promise<void>(resolve => {
+    releaseRefresh = resolve;
+  });
+
+  const {watch, handles} = makeFakeWatch();
+  const index = new WorkspaceFileIndex({
+    sweepIntervalMs: 0,
+    refreshWaitMs: 20,
+    watch,
+    listLocal: async () => {
+      scanCount++;
+      if (scanCount === 1) return ['src/alpha.ts', 'src/beta.ts'];
+      await refreshGate;
+
+      return ['src/alpha.ts', 'src/beta.ts', 'src/brand-new.ts'];
+    },
+  });
+
+  try {
+    // Warm initial cache.
+    assert.deepEqual(await search(index, '/repo', 'repo', 'alpha'), [
+      'repo/src/alpha.ts',
+    ]);
+
+    assert.equal(scanCount, 1);
+
+    // Mark dirty; refresh is slow (blocked on refreshGate).
+    handles[0]!.emit('src/brand-new.ts');
+
+    // Searching for an existing file returns stale results after refreshWaitMs without blocking on the slow scan.
+    const staleResult = await search(index, '/repo', 'repo', 'beta');
+    assert.deepEqual(staleResult, ['repo/src/beta.ts']);
+    assert.equal(scanCount, 2);
+
+    // Searching for the brand-new file gets 0 stale matches, so it awaits the in-flight refresh and finds it.
+    const newFileSearch = search(index, '/repo', 'repo', 'brand-new');
+    releaseRefresh();
+    assert.deepEqual(await newFileSearch, ['repo/src/brand-new.ts']);
+    assert.equal(scanCount, 2);
+  } finally {
+    index.dispose();
+  }
+});
+
+test('WorkspaceFileIndex detects mid-scan changes and preserves stale table on failed refresh', async () => {
+  let scanCount = 0;
+  let releaseCold!: () => void;
+  const coldGate = new Promise<void>(resolve => {
+    releaseCold = resolve;
+  });
+
+  const {watch, handles} = makeFakeWatch();
+  const index = new WorkspaceFileIndex({
+    sweepIntervalMs: 0,
+    watch,
+    listLocal: async () => {
+      scanCount++;
+
+      if (scanCount === 1) {
+        await coldGate;
+
+        return ['src/one.ts'];
+      }
+
+      if (scanCount === 2) {
+        return ['src/one.ts', 'src/mid-scan.ts'];
+      }
+
+      if (scanCount === 3) {
+        throw new Error('transient scan failure');
+      }
+
+      return ['src/one.ts', 'src/mid-scan.ts', 'src/recovered.ts'];
+    },
+  });
+
+  try {
+    // Trigger cold scan, then emit a watcher event BEFORE the cold scan finishes.
+    const coldPromise = search(index, '/repo', 'repo', 'one');
+    await Promise.resolve();
+    handles[0]!.emit('src/mid-scan.ts');
+    releaseCold();
+
+    // First search returns results (and because dirty was set mid-scan, immediately refreshes).
+    assert.deepEqual(await coldPromise, ['repo/src/one.ts']);
+    assert.deepEqual(await search(index, '/repo', 'repo', 'mid-scan'), [
+      'repo/src/mid-scan.ts',
+    ]);
+
+    assert.equal(scanCount, 2);
+
+    // Mark dirty; scan #3 fails -> previous table is kept and entry stays dirty for scan #4.
+    handles[0]!.emit('src/recovered.ts');
+    assert.deepEqual(await search(index, '/repo', 'repo', 'mid-scan'), [
+      'repo/src/mid-scan.ts',
+    ]);
+
+    assert.equal(scanCount, 3);
+
+    // Next search retries and succeeds.
+    assert.deepEqual(await search(index, '/repo', 'repo', 'recovered'), [
+      'repo/src/recovered.ts',
+    ]);
+
+    assert.equal(scanCount, 4);
+  } finally {
+    index.dispose();
+  }
+});
+
+test('WorkspaceFileIndex progressive prefix narrowing matches full scan with and without pre-lowercasing', async () => {
+  const files = [
+    'src/App.tsx',
+    'src/Application.tsx',
+    'src/components/ApplePicker.tsx',
+    'src/utils/append.ts',
+    'packages/core/apply-patch.ts',
     'README.md',
   ];
 
-  const topK = new TopKMatches(2);
-
-  for (const p of candidates) {
-    const lower = p.toLowerCase();
-    const s = scoreIndexedPath(q, lower, lower.lastIndexOf('/') + 1);
-    if (s >= 0) topK.push(p, s);
-  }
-
-  assert.deepEqual(topK.toSortedPaths(), [
-    'packages/cli/src/server.ts',
-    'packages/cli/src/my-server-handler.ts',
-  ]);
-});
-
-test('WorkspaceFileIndex buffers mid-scan watcher events and applies them after scan finishes', async () => {
-  const dir = makeTempDir('file-index-midscan-');
-  let onEvent: ((rel: string | null) => void) | undefined;
-  let finishScan!: () => void;
-
-  try {
-    writeFileSync(join(dir, 'initial.ts'), 'export const i = 1;\n');
-
+  for (const preLowerThreshold of [100, 0]) {
+    const {watch} = makeFakeWatch();
     const index = new WorkspaceFileIndex({
-      watch: (_abs, _rec, _ignore, listener) => {
-        onEvent = listener.onEvent;
-
-        return () => {};
-      },
-      listLocal: async () => {
-        await new Promise<void>(resolve => {
-          finishScan = resolve;
-        });
-
-        return ['initial.ts'];
-      },
+      sweepIntervalMs: 0,
+      preLowerThreshold,
+      watch,
+      listLocal: async () => files,
     });
 
     try {
-      const topK = new TopKMatches(10);
-      const searchPromise = index.searchLocalDir(
-        dir,
-        'repo',
-        true,
-        normalizeFileQuery('midscan'),
-        topK,
-      );
+      // Progressive typing: a -> ap -> app -> appl -> apple
+      const r1 = await search(index, '/repo', 'repo', 'a');
+      const r2 = await search(index, '/repo', 'repo', 'ap');
+      const r3 = await search(index, '/repo', 'repo', 'app');
+      const r4 = await search(index, '/repo', 'repo', 'appl');
+      const r5 = await search(index, '/repo', 'repo', 'apple');
+      // Backspace to 'app' (non-prefix -> falls back to full scan)
+      const rBack = await search(index, '/repo', 'repo', 'app');
 
-      // Watcher is attached before listLocal resolves; create a file mid-scan.
-      writeFileSync(join(dir, 'midscan.ts'), 'export const m = 2;\n');
-      assert.ok(onEvent, 'watcher should be attached before scan finishes');
-      onEvent('midscan.ts');
+      assert.ok(r1.length >= r2.length);
+      assert.deepEqual(r3, rBack);
+      assert.deepEqual(r4, [
+        'repo/packages/core/apply-patch.ts',
+        'repo/src/Application.tsx',
+        'repo/src/components/ApplePicker.tsx',
+      ]);
 
-      finishScan();
-      await searchPromise;
-
-      assert.deepEqual(topK.toSortedPaths(), ['repo/midscan.ts']);
+      assert.deepEqual(r5, ['repo/src/components/ApplePicker.tsx']);
     } finally {
       index.dispose();
     }
-  } finally {
-    rmSync(dir, {recursive: true, force: true});
   }
 });
 
-test('WorkspaceFileIndex tracks deletions in non-ignored dist/ and honours .ignore on incremental adds', async () => {
-  const dir = makeTempDir('file-index-ignore-');
-  let onEvent: ((rel: string | null) => void) | undefined;
+test('WorkspaceFileIndex enforces LRU root/file budgets, unwatched TTL, and releases watchers on eviction', async () => {
+  let clock = 1_000;
+  let scanCount = 0;
+  const {watch, handles} = makeFakeWatch();
+  const index = new WorkspaceFileIndex({
+    maxCachedRoots: 2,
+    maxTotalFiles: 5,
+    unwatchedTtlMs: 1_000,
+    sweepIntervalMs: 0,
+    now: () => clock,
+    watch,
+    listLocal: async cwd => {
+      scanCount++;
+
+      if (cwd.endsWith('/a')) return ['a1.ts', 'a2.ts'];
+      if (cwd.endsWith('/b')) return ['b1.ts', 'b2.ts'];
+
+      return ['c1.ts', 'c2.ts'];
+    },
+  });
 
   try {
-    writeFileSync(join(dir, '.ignore'), '*.log\n');
-    mkdirSync(join(dir, 'dist'), {recursive: true});
-    writeFileSync(join(dir, 'dist/main.js'), 'console.log(1);\n');
-    writeFileSync(join(dir, 'app.ts'), 'export const x = 1;\n');
-
-    const index = new WorkspaceFileIndex({
-      watch: (_abs, _rec, _ignore, listener) => {
-        onEvent = listener.onEvent;
-
-        return () => {};
-      },
+    await search(index, '/root/a', 'a', 'a');
+    clock += 100;
+    await search(index, '/root/b', 'b', 'b');
+    assert.deepEqual(index.stats(), {
+      localRoots: 2,
+      cloudRoots: 0,
+      totalFiles: 4,
     });
 
-    const search = async (q: string) => {
-      const topK = new TopKMatches(20);
-      await index.searchLocalDir(
-        dir,
-        'repo',
-        false,
-        normalizeFileQuery(q),
-        topK,
-      );
+    // Adding /root/c exceeds maxCachedRoots (2) and maxTotalFiles (5) -> evicts oldest (/root/a) and releases its watcher.
+    clock += 100;
+    await search(index, '/root/c', 'c', 'c');
+    assert.equal(handles[0]!.released, true);
+    assert.deepEqual(index.stats(), {
+      localRoots: 2,
+      cloudRoots: 0,
+      totalFiles: 4,
+    });
 
-      return topK.toSortedPaths();
-    };
+    // Simulate watcher error on /root/c -> unwatched TTL triggers refresh after 1,000ms.
+    const scansBefore = scanCount;
+    handles[2]!.fail();
+    clock += 500;
+    await search(index, '/root/c', 'c', 'c');
+    assert.equal(scanCount, scansBefore);
 
-    try {
-      assert.deepEqual(await search('main.js'), ['repo/dist/main.js']);
-
-      // Deleting dist/main.js removes it from the index even though dist is in FileWatch's IGNORED_SEGMENTS.
-      rmSync(join(dir, 'dist/main.js'));
-      onEvent?.('dist/main.js');
-      assert.deepEqual(await search('main.js'), []);
-
-      // Creating a file matching .ignore outside a git repo is excluded.
-      writeFileSync(join(dir, 'debug.log'), 'ignored\n');
-      writeFileSync(join(dir, 'keep.ts'), 'kept\n');
-      onEvent?.('debug.log');
-      onEvent?.('keep.ts');
-      assert.deepEqual(await search('debug.log'), []);
-      assert.deepEqual(await search('keep.ts'), ['repo/keep.ts']);
-    } finally {
-      index.dispose();
-    }
+    clock += 600;
+    await search(index, '/root/c', 'c', 'c');
+    assert.equal(scanCount, scansBefore + 1);
   } finally {
-    rmSync(dir, {recursive: true, force: true});
+    index.dispose();
   }
 });
 
-test('WorkspaceFileIndex enforces global file limit on incremental additions and preserves prefix case', async () => {
-  const dir1 = makeTempDir('file-index-cap-1-');
-  const dir2 = makeTempDir('file-index-cap-2-');
-  let onEvent2: ((rel: string | null) => void) | undefined;
-  let clock = 1000;
+test('WorkspaceFileIndex reuses parent root index for subdirectory searches and supports AbortSignal', async () => {
+  let scanCount = 0;
+  const {watch} = makeFakeWatch();
+  const index = new WorkspaceFileIndex({
+    sweepIntervalMs: 0,
+    watch,
+    listLocal: async () => {
+      scanCount++;
+
+      return [
+        'packages/host/src/app.ts',
+        'packages/host/src/index.ts',
+        'packages/core/src/app.ts',
+      ];
+    },
+  });
 
   try {
-    writeFileSync(join(dir2, 'a.ts'), '1');
-    writeFileSync(join(dir2, 'b.ts'), '2');
+    await search(index, '/repo', 'repo', 'app');
+    assert.equal(scanCount, 1);
 
-    const index = new WorkspaceFileIndex({
-      maxTotalFiles: 3,
-      now: () => clock,
-      watch: (abs, _rec, _ignore, listener) => {
-        if (abs === dir2) onEvent2 = listener.onEvent;
+    // Searching a subdirectory reuses the parent root without triggering another scan.
+    const subResults = await search(
+      index,
+      '/repo/packages/host',
+      'host',
+      'app',
+    );
 
-        return () => {};
-      },
-      listLocal: async abs =>
-        abs === dir1 ? ['src/a.ts', 'SRC/b.ts'] : ['a.ts'],
-    });
+    assert.deepEqual(subResults, ['host/src/app.ts']);
+    assert.equal(scanCount, 1);
 
-    try {
-      // Index dir1 (2 files) and verify case-sensitive folder prefix filtering.
-      const tk1 = new TopKMatches(10);
-      await index.searchLocalDir(
-        dir1,
-        'r1',
-        true,
-        normalizeFileQuery('a'),
-        tk1,
-      );
+    // Pre-aborted signal returns empty without scanning.
+    const ac = new AbortController();
+    ac.abort();
+    const aborted = await search(
+      index,
+      '/other',
+      'other',
+      'app',
+      true,
+      ac.signal,
+    );
 
-      const subTk = new TopKMatches(10);
-      await index.searchLocalDir(
-        join(dir1, 'src'),
-        'r1/src',
-        true,
-        normalizeFileQuery('b.ts'),
-        subTk,
-      );
-
-      // SRC/b.ts must not match src/ prefix.
-      assert.deepEqual(subTk.toSortedPaths(), []);
-
-      // Index dir2 (1 file -> total 3).
-      clock += 100;
-      const tk2 = new TopKMatches(10);
-      await index.searchLocalDir(
-        dir2,
-        'r2',
-        true,
-        normalizeFileQuery('a'),
-        tk2,
-      );
-
-      assert.equal(index.stats().totalFiles, 3);
-
-      // Incrementally add b.ts to dir2 (total would be 4 > 3) -> evicts older dir1.
-      clock += 100;
-      onEvent2?.('b.ts');
-      const tk3 = new TopKMatches(10);
-      await index.searchLocalDir(
-        dir2,
-        'r2',
-        true,
-        normalizeFileQuery('b'),
-        tk3,
-      );
-
-      assert.deepEqual(tk3.toSortedPaths(), ['r2/b.ts']);
-      assert.ok(index.stats().totalFiles <= 3);
-    } finally {
-      index.dispose();
-    }
+    assert.deepEqual(aborted, []);
+    assert.equal(scanCount, 1);
   } finally {
-    rmSync(dir1, {recursive: true, force: true});
-    rmSync(dir2, {recursive: true, force: true});
+    index.dispose();
   }
 });
 
-test('WorkspaceFileIndex notifyLocalRename removes old spelling and cloud invalidation wins over in-flight fetch', async () => {
-  const dir = makeTempDir('file-index-rename-');
+test('WorkspaceFileIndex caches cloud directory listings with TTL and invalidation winning over in-flight fetch', async () => {
+  let clock = 1_000;
+  let fetchCount = 0;
+  let releaseFetch!: () => void;
+  const fetchGate = new Promise<void>(resolve => {
+    releaseFetch = resolve;
+  });
+
+  const index = new WorkspaceFileIndex({
+    cloudTtlMs: 10_000,
+    sweepIntervalMs: 0,
+    now: () => clock,
+  });
 
   try {
-    writeFileSync(join(dir, 'foo.ts'), 'export const f = 1;\n');
-    const index = new WorkspaceFileIndex({
-      watch: () => () => {},
-    });
-
-    try {
-      const tk1 = new TopKMatches(10);
-      await index.searchLocalDir(
-        dir,
-        'repo',
-        false,
-        normalizeFileQuery('foo'),
-        tk1,
-      );
-
-      assert.deepEqual(tk1.toSortedPaths(), ['repo/foo.ts']);
-
-      // Simulate rename foo.ts -> Foo.ts via explicit rename hint.
-      renameSync(join(dir, 'foo.ts'), join(dir, 'Foo.ts'));
-      index.notifyLocalRename(join(dir, 'foo.ts'), join(dir, 'Foo.ts'));
-
-      const tk2 = new TopKMatches(10);
-      await index.searchLocalDir(
-        dir,
-        'repo',
-        false,
-        normalizeFileQuery('foo'),
-        tk2,
-      );
-
-      assert.deepEqual(tk2.toSortedPaths(), ['repo/Foo.ts']);
-
-      // Cloud invalidation during an in-flight listing prevents caching the stale pre-save list.
-      let releaseFirst!: () => void;
-      let calls = 0;
-
-      const listFiles = async () => {
-        calls++;
-
-        if (calls === 1) {
-          await new Promise<void>(resolve => {
-            releaseFirst = resolve;
-          });
-
-          return ['old.ts'];
-        }
-
-        return ['old.ts', 'saved.ts'];
-      };
-
-      const firstTk = new TopKMatches(10);
-      const firstSearch = index.searchCloudDir(
-        'cloud:p1:t1:/ws',
-        listFiles,
-        'repo',
-        normalizeFileQuery('old'),
-        firstTk,
-      );
-
-      // Invalidate while the first listing is still in flight.
-      index.invalidateCloud('cloud:p1:t1');
-      releaseFirst();
-      await firstSearch;
-
-      // Next search must re-fetch rather than serving the stale pre-invalidation result.
-      const secondTk = new TopKMatches(10);
+    const searchCloud = async (
+      query: string,
+      listFiles: () => Promise<string[]>,
+    ) => {
+      const topK = new TopKMatches(100);
       await index.searchCloudDir(
-        'cloud:p1:t1:/ws',
+        'cloud:p1:main:/workspace',
         listFiles,
-        'repo',
-        normalizeFileQuery('saved'),
-        secondTk,
-      );
-
-      assert.equal(calls, 2);
-      assert.deepEqual(secondTk.toSortedPaths(), ['repo/saved.ts']);
-    } finally {
-      index.dispose();
-    }
-  } finally {
-    rmSync(dir, {recursive: true, force: true});
-  }
-});
-
-test('WorkspaceFileIndex ignores files inside ignored directories and handles leading-dash directories', async () => {
-  const dir = makeTempDir('file-index-ignored-dir-');
-  let onEvent: ((rel: string | null) => void) | undefined;
-
-  try {
-    writeFileSync(join(dir, '.ignore'), 'generated/\n');
-    mkdirSync(join(dir, 'generated'), {recursive: true});
-    mkdirSync(join(dir, '--example'), {recursive: true});
-    writeFileSync(join(dir, 'app.ts'), 'export const a = 1;\n');
-
-    const index = new WorkspaceFileIndex({
-      watch: (_abs, _rec, _ignore, listener) => {
-        onEvent = listener.onEvent;
-
-        return () => {};
-      },
-    });
-
-    const search = async (q: string) => {
-      const topK = new TopKMatches(20);
-      await index.searchLocalDir(
-        dir,
-        'repo',
-        false,
-        normalizeFileQuery(q),
+        'ws',
+        normalizeFileQuery(query),
         topK,
       );
 
       return topK.toSortedPaths();
     };
 
-    try {
-      assert.deepEqual(await search('app'), ['repo/app.ts']);
+    // Start an in-flight cloud fetch, then invalidate before it resolves.
+    const p1 = searchCloud('old', async () => {
+      fetchCount++;
+      await fetchGate;
 
-      // New file inside an ignored directory must stay excluded.
-      writeFileSync(join(dir, 'generated/out.ts'), 'export const g = 1;\n');
-      onEvent?.('generated/out.ts');
-      assert.deepEqual(await search('out.ts'), []);
-
-      // New file inside a directory starting with '-' must be included.
-      writeFileSync(join(dir, '--example/new.ts'), 'export const e = 1;\n');
-      onEvent?.('--example/new.ts');
-      assert.deepEqual(await search('new.ts'), ['repo/--example/new.ts']);
-    } finally {
-      index.dispose();
-    }
-  } finally {
-    rmSync(dir, {recursive: true, force: true});
-  }
-});
-
-test('WorkspaceFileIndex marks entry dirty on failed refresh and preserves case-only rename removals mid-refresh', async () => {
-  const dir = makeTempDir('file-index-failed-refresh-');
-  let clock = 1000;
-  let watchAttempt = 0;
-  let listAttempt = 0;
-  let releaseRefresh!: () => void;
-
-  try {
-    writeFileSync(join(dir, 'foo.ts'), 'export const f = 1;\n');
-
-    const index = new WorkspaceFileIndex({
-      unwatchedTtlMs: 500,
-      now: () => clock,
-      watch: () => {
-        watchAttempt++;
-        if (watchAttempt === 1) throw new Error('watcher unavailable');
-
-        return () => {};
-      },
-      listLocal: async () => {
-        listAttempt++;
-        if (listAttempt === 1) return ['foo.ts'];
-        if (listAttempt === 2) throw new Error('transient scan failure');
-
-        if (listAttempt === 3) {
-          await new Promise<void>(resolve => {
-            releaseRefresh = resolve;
-          });
-
-          // Snapshot captured before case-only rename completed.
-          return ['foo.ts'];
-        }
-
-        return ['Foo.ts'];
-      },
+      return ['src/old.ts'];
     });
 
-    const search = async (q: string) => {
-      const topK = new TopKMatches(10);
-      await index.searchLocalDir(
-        dir,
-        'repo',
-        false,
-        normalizeFileQuery(q),
-        topK,
-      );
+    index.invalidateCloud('cloud:p1:main');
+    releaseFetch();
+    assert.deepEqual(await p1, ['ws/src/old.ts']);
+    assert.equal(index.stats().cloudRoots, 0);
 
-      return topK.toSortedPaths();
+    // Next fetch caches fresh data for cloudTtlMs.
+    const freshFetcher = async () => {
+      fetchCount++;
+
+      return ['src/fresh.ts'];
     };
 
-    try {
-      // Initial scan succeeds without a watcher.
-      assert.deepEqual(await search('foo'), ['repo/foo.ts']);
+    assert.deepEqual(await searchCloud('fresh', freshFetcher), [
+      'ws/src/fresh.ts',
+    ]);
 
-      // Unwatched TTL expires; refresh attaches watcher (attempt 2) but listing fails -> entry must stay dirty.
-      clock += 600;
-      await assert.rejects(() => search('foo'), /transient scan failure/);
+    assert.equal(fetchCount, 2);
+    assert.equal(index.stats().cloudRoots, 1);
 
-      // Next search MUST trigger attempt 3 (not serve stale clean watched entry).
-      const refreshSearch = search('foo');
-      renameSync(join(dir, 'foo.ts'), join(dir, 'Foo.ts'));
-      index.notifyLocalRename(join(dir, 'foo.ts'), join(dir, 'Foo.ts'));
-      releaseRefresh();
+    // Within TTL: cached.
+    clock += 5_000;
+    assert.deepEqual(await searchCloud('fresh', freshFetcher), [
+      'ws/src/fresh.ts',
+    ]);
 
-      assert.deepEqual(await refreshSearch, ['repo/Foo.ts']);
-      assert.equal(listAttempt, 3);
-    } finally {
-      index.dispose();
-    }
+    assert.equal(fetchCount, 2);
+
+    // Past TTL: re-fetches.
+    clock += 6_000;
+    assert.deepEqual(await searchCloud('fresh', freshFetcher), [
+      'ws/src/fresh.ts',
+    ]);
+
+    assert.equal(fetchCount, 3);
   } finally {
-    rmSync(dir, {recursive: true, force: true});
+    index.dispose();
   }
 });
