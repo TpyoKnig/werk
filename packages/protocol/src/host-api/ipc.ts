@@ -1127,6 +1127,10 @@ export const invokes = {
   themes: returns<UserTheme[]>()(none),
   /** Shows the themes folder in Finder, making it with an example theme the first time. */
   openThemes: returns()(none),
+  /** File icon themes the user added: each folder in `~/.n8n-werk/icon-themes` with a `theme.json`, by name. Read-only. */
+  iconThemes: returns<UserIconTheme[]>()(none),
+  /** Shows the icon-themes folder in Finder, creating it the first time. */
+  openIconThemes: returns()(none),
   /**
    * The user's keys for Vim-style navigation, read from `~/.config/loop/keymap.json`, which is data and never run.
    * Read-only: with no file there are no keys of the user's, and none is made. Asked for while the navigation is on.
@@ -1872,6 +1876,8 @@ export interface Pushes {
   keepAwakeChanged: KeepAwakeState;
   /** A theme in the themes folder was added, edited or removed; theme lists should fetch again. */
   themesChanged: null;
+  /** An icon theme in the icon-themes folder was added, edited or removed; icon theme lists should fetch again. */
+  iconThemesChanged: null;
   /** The user's `keymap.json` was saved, made or removed; the keys should be fetched again. */
   keymapChanged: null;
   /** Desktop cloud account state changed (signed in, signed out, uploading, error). */
@@ -1921,6 +1927,26 @@ export interface UserTheme {
   /** The folder's name, readable: `my-theme` is "My theme". */
   name: string;
   css: string;
+}
+
+/** A declarative file icon pack from `~/.n8n-werk/icon-themes/<id>/`. */
+export interface UserIconTheme {
+  /** The folder's name. */
+  id: string;
+  /** Display name from `theme.json`, or the folder's name humanized. */
+  name: string;
+  /** Validated SVG data URIs keyed by normalized relative asset path. */
+  assets: Record<string, string>;
+  /** Fallback icon asset keys: `file` is required; `folder` and `folder-open` are optional. */
+  icons: {
+    file: string;
+    folder?: string;
+    'folder-open'?: string;
+  };
+  /** Lowercased exact filename -> asset key. */
+  fileNames: Record<string, string>;
+  /** Lowercased extension without leading dot (e.g. `ts`, `component.ts`) -> asset key. */
+  fileExtensions: Record<string, string>;
 }
 
 /** Where a find-in-page search stands: the match picked out (1-based, 0 when none) and how many there are. */

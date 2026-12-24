@@ -1,5 +1,14 @@
 import assert from 'node:assert/strict';
-import {existsSync, mkdtempSync, readdirSync, writeFileSync} from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmdirSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
@@ -73,6 +82,51 @@ test('only the last 30 are kept, and a new host starts with none', async () => {
   assert.equal((await get(last)).status, 404);
 });
 
+test('the oldest are dropped first, even when every file has the same time', async () => {
+  const {data, stage, get} = setup();
+  const dir = stagedDir(data);
+  const at = new Date('2026-01-01T00:00:00Z');
+  const urls: string[] = [];
+
+  for (let i = 0; i < 35; i++) {
+    urls.push(stage.page(`page ${i}`));
+    for (const name of readdirSync(dir)) utimesSync(join(dir, name), at, at);
+  }
+
+  const statuses = await Promise.all(
+    urls.map(async url => (await get(url)).status),
+  );
+
+  assert.deepEqual(statuses, [
+    ...Array<number>(5).fill(404),
+    ...Array<number>(30).fill(200),
+  ]);
+
+  // Each page is a body and its description; both go.
+  assert.equal(readdirSync(dir).length, 60);
+});
+
+test('a file that could not be dropped is dropped the next time', async () => {
+  const {data, stage, get} = setup();
+  const urls: string[] = [];
+  for (let i = 0; i < 30; i++) urls.push(stage.page(`page ${i}`));
+
+  // A folder in the place of the oldest page's description can't be removed as a file.
+  const meta = join(stagedDir(data), `${urls[0]!.split('/').at(-1)}.json`);
+  rmSync(meta);
+  mkdirSync(meta);
+  assert.throws(() => stage.page('page 30'));
+
+  rmdirSync(meta);
+  writeFileSync(meta, JSON.stringify({html: true}));
+  assert.equal((await get(urls[0]!)).status, 200);
+
+  stage.page('page 31');
+  assert.equal((await get(urls[0]!)).status, 404);
+  assert.equal((await get(urls[1]!)).status, 404);
+  assert.equal((await get(urls[2]!)).status, 200);
+});
+
 test('a key that is not a staged name is refused', async () => {
   const {get} = setup();
   const res = await get(
@@ -87,7 +141,6 @@ test('video assets inside a saved show_page preview folder support byte-range se
   const threadId = '11111111-1111-4111-8111-111111111111';
   const key = '0123456789abcdef';
   const dir = join(data, 'previews', key);
-  const {mkdirSync} = await import('node:fs');
   mkdirSync(dir, {recursive: true});
   writeFileSync(
     join(dir, 'before.mp4'),

@@ -139,6 +139,11 @@ export function applySettings(
       ctx.broadcastSettings();
 
       return;
+    case 'settings.setIconTheme':
+      settings.setIconTheme(req.iconTheme);
+      ctx.broadcastSettings();
+
+      return;
   }
 
   // In a thread, a model and its effort/fast are that thread's; outside one, a new effort/fast is the model's, for new threads.

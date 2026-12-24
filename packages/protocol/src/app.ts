@@ -468,5 +468,7 @@ function describeSettings(
       return `Remove the API key for ${subject ?? 'this credential'}`;
     case 'settings.setTheme':
       return `Switch the theme to ${subject ?? r.theme}`;
+    case 'settings.setIconTheme':
+      return `Switch the file icon theme to ${subject ?? r.iconTheme}`;
   }
 }

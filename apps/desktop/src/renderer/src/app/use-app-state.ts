@@ -38,6 +38,7 @@ import {runningTurnPrompt} from './running-turn-prompt';
 import {SessionCache} from './session-cache';
 import {shareStructure} from './share-structure';
 import {onlyProgress, onlyStreams, TranscriptStore} from './transcript-store';
+import type {Chimed} from './use-next-needy';
 
 /** How far behind the transcript the shell's copy may be when only subagents' progress changed. */
 const SHELL_LAG_MS = 250;
@@ -144,6 +145,8 @@ export function useAppState(callbacks: Callbacks) {
   const botProjects = useRef<ReadonlySet<string>>(new Set());
   const mutedBotProjects = useRef<ReadonlySet<string>>(new Set());
   const mutedBotIds = useRef<ReadonlySet<string>>(new Set());
+  // The last chime, so the title bar can say which thread it was.
+  const [chimed, setChimed] = useState<Chimed | null>(null);
   // A message on its way to starting a turn, before the transcript shows the agent running.
   const [sending, setSending] = useState(false);
   const attemptRef = useRef<{stopped: boolean} | null>(null);
@@ -911,7 +914,12 @@ export function useAppState(callbacks: Callbacks) {
         else if (finished.every(isBot)) kind = 'bot';
         else kind = 'thread';
 
-        playChime(kind);
+        if (playChime(kind)) {
+          // The thread the sound was picked for, when several finished at once.
+          const candidates = negative.length ? negative : finished;
+          const heard = candidates.find(t => !isBot(t)) ?? candidates[0]!;
+          setChimed({threadId: heard.id});
+        }
       }
 
       lastWorkspace.current = next;
@@ -1215,6 +1223,7 @@ export function useAppState(callbacks: Callbacks) {
     settings,
     setSettings,
     workspace,
+    chimed,
     session,
     loadError,
     retryLoad,
