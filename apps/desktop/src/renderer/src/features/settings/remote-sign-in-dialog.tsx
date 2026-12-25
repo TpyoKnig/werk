@@ -1,5 +1,5 @@
 import {CircleAlertIcon, ExternalLinkIcon, Loader2Icon} from 'lucide-react';
-import {useEffect, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 
 import {Field, FieldLabel} from '@/components/field';
 import {Alert, AlertDescription} from '@/components/ui/alert';
@@ -45,24 +45,46 @@ function SignInForm({signIn}: {signIn: RemoteSignIn}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [unreachable, setUnreachable] = useState(false);
+  // The host ended this sign-in: only Cancel is left.
+  const [failed, setFailed] = useState(false);
   const copy = COPY[signIn.provider];
 
+  // False once this form is gone or the sign-in has failed: what is still on its way then is no longer for it.
+  const live = useRef(true);
+
+  // Checks go on while a submit is out: if its answer is lost, they are what ends the wait. One at a time.
   useEffect(() => {
-    if (busy) return;
+    live.current = true;
+    let checking = false;
+
     const timer = setInterval(() => {
-      signIn.check().then(
-        failure => {
-          setUnreachable(false);
-          if (!failure) return;
-          clearInterval(timer);
-          setError(failure);
-        },
-        () => setUnreachable(true),
-      );
+      if (checking) return;
+      checking = true;
+      signIn
+        .check()
+        .then(
+          failure => {
+            if (!live.current) return;
+            setUnreachable(false);
+            if (!failure) return;
+            live.current = false;
+            clearInterval(timer);
+            setError(failure);
+            setBusy(false);
+            setFailed(true);
+          },
+          () => {
+            if (live.current) setUnreachable(true);
+          },
+        )
+        .finally(() => (checking = false));
     }, CHECK_MS);
 
-    return () => clearInterval(timer);
-  }, [busy, signIn]);
+    return () => {
+      live.current = false;
+      clearInterval(timer);
+    };
+  }, [signIn]);
 
   const submit = async () => {
     setBusy(true);
@@ -71,6 +93,7 @@ function SignInForm({signIn}: {signIn: RemoteSignIn}) {
     try {
       await signIn.submit(response.trim());
     } catch (err) {
+      if (!live.current) return;
       // `fetch` rejects with a TypeError when it can't connect. The code may have arrived all the same: the checks tell.
       if (err instanceof TypeError) setUnreachable(true);
       else setError(ipcErrorMessage(err));
@@ -119,7 +142,7 @@ function SignInForm({signIn}: {signIn: RemoteSignIn}) {
               className="h-8 font-mono type-small"
               value={response}
               onChange={e => setResponse(e.target.value)}
-              disabled={busy}
+              disabled={busy || failed}
               autoComplete="off"
               spellCheck={false}
             />
@@ -144,7 +167,11 @@ function SignInForm({signIn}: {signIn: RemoteSignIn}) {
             >
               Cancel
             </Button>
-            <Button type="submit" size="sm" disabled={busy || !response.trim()}>
+            <Button
+              type="submit"
+              size="sm"
+              disabled={busy || failed || !response.trim()}
+            >
               {busy && <Loader2Icon className="size-3.5 animate-spin" />}
               Complete sign-in
             </Button>

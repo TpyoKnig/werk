@@ -220,6 +220,22 @@ test('checking catches up with what no call was waiting on', async () => {
   assert.equal(shownSignIn(), null);
 });
 
+test('a submit whose answer never comes is ended by a check that finds the sign-in done', async () => {
+  const {done, signIn} = await started();
+  host.completeSubscriptionSignIn = () => new Promise(() => {});
+  const lost = signIn.submit('code');
+  lost.catch(() => {});
+
+  // Still pending on the host: checks see the same page and change nothing.
+  assert.equal(await signIn.check(), undefined);
+  assert.equal(shownSignIn(), signIn);
+
+  host.checkSubscriptionSignIn = async () => ({settings});
+  await signIn.check();
+  assert.equal(await done, settings);
+  assert.equal(shownSignIn(), null);
+});
+
 test('canceling while the host is still starting the sign-in opens no dialog', async () => {
   let answer!: (step: {url: string}) => void;
   host.startSubscriptionSignIn = () =>

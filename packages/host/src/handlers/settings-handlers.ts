@@ -74,7 +74,11 @@ interface RemoteSignIn {
   submit?: (response: string) => void;
   /** How it ended, for a client that wasn't waiting on a call when it did. */
   ended?: {error?: unknown};
-  /** Answers the call waiting for the next step. */
+  /** The calls waiting for the next step: a resent answer waits beside the one it repeats, and all get the same step. */
+  waiters: Set<SignInWaiter>;
+}
+
+interface SignInWaiter {
   resolve: (step: SubscriptionSignInStep) => void;
   reject: (err: unknown) => void;
 }
@@ -477,20 +481,26 @@ export function settingsHandlers(
       }
 
       return new Promise((resolve, reject) => {
-        const signIn: RemoteSignIn = {resolve, reject};
+        const signIn: RemoteSignIn = {waiters: new Set([{resolve, reject}])};
+        const settle = (fn: (w: SignInWaiter) => void) => {
+          // resolve and reject only queue their reactions, so nothing re-enters `waiters` mid-loop.
+          for (const w of signIn.waiters) fn(w);
+          signIn.waiters.clear();
+        };
+
         remoteSignIns.set(provider, signIn);
         void connectSubscription(provider, credentialId, (url, submit) => {
           signIn.url = url;
           signIn.submit = submit;
-          signIn.resolve({url});
+          settle(w => w.resolve({url}));
         }).then(
           connected => {
             signIn.ended = {};
-            signIn.resolve({settings: connected});
+            settle(w => w.resolve({settings: connected}));
           },
           (error: unknown) => {
             signIn.ended = {error};
-            signIn.reject(error);
+            settle(w => w.reject(error));
           },
         );
       });
@@ -517,8 +527,7 @@ export function settingsHandlers(
       signIn.submit = undefined;
 
       return new Promise((resolve, reject) => {
-        signIn.resolve = resolve;
-        signIn.reject = reject;
+        signIn.waiters.add({resolve, reject});
       });
     },
     cancelSubscriptionSignIn(provider) {
