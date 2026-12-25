@@ -25,6 +25,9 @@ export interface BoxExecOptions {
   maxOutputBytes?: number;
 }
 
+/** What a streamed command's result keeps unless `maxOutputBytes` says otherwise: its caller has had all of it. */
+export const STREAMED_OUTPUT_KEPT = 256 * 1024;
+
 /** An interactive shell to open on a box, at its terminal's size. */
 export interface BoxPtyOptions {
   /** Absolute directory inside the box the shell starts in. */

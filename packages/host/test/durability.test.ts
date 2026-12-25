@@ -346,6 +346,79 @@ test('a thread stays waiting while its card is open, whatever else the turn emit
   registry.shutdown();
 });
 
+test('a running command’s output is not all held, though clients are sent all of it', async () => {
+  const {WorkspaceStore, SettingsStore, ThreadRegistry} = await load();
+  const store = await WorkspaceStore.open(null, dir);
+  const project = store.createProject({
+    name: 'loud',
+    sources: [{kind: 'folder', path: work}],
+  });
+
+  const thread = store.createThread(project.id, 'loud');
+  let sent = 0;
+  const registry = new ThreadRegistry({
+    settings: await SettingsStore.open(env),
+    store,
+    runtime: () =>
+      ({
+        model: fakeModel([]),
+        sandbox: new LocalSandbox({root: work, isolation: 'none'}),
+        inputs: {image: true, pdf: false},
+      }) as never,
+    extraTools: async () => ({tools: {}}),
+    onEvent: e => {
+      if (e.type === 'tool.output') sent += e.chunk.length;
+    },
+    onTurnFinished: () => {},
+    onStatusChanged: () => {},
+    onThreadChanged: () => {},
+    onTurnWithdrawn: () => {},
+  });
+
+  await registry.session(thread.id);
+
+  const print = (callId: string, chunk: string, seq: number) =>
+    (
+      registry as unknown as {
+        onSessionEvent(id: string, e: CoreEvent): void;
+      }
+    ).onSessionEvent(thread.id, {
+      type: 'tool.output',
+      callId,
+      chunk,
+      sessionId: thread.id,
+      seq,
+    } as CoreEvent);
+
+  // Two commands printing at once, far more than a client shows.
+  const chunk = (seq: number) => `${seq};`.padEnd(64 * 1024, '.');
+  for (let seq = 0; seq < 40; seq++)
+    print(seq % 2 ? 'b' : 'a', chunk(seq), seq);
+
+  // One large chunk and then a little: the large one is still most of what a client would show.
+  print('c', 'x'.repeat(250 * 1024), 40);
+  print('c', 'y'.repeat(10 * 1024), 41);
+
+  const {events} = await registry.eventsSince(thread.id, -1);
+  const held = (callId: string) =>
+    events
+      .map(e =>
+        e.type === 'tool.output' && e.callId === callId ? e.chunk : '',
+      )
+      .join('');
+
+  assert.equal(sent, 40 * 64 * 1024 + 260 * 1024);
+  // Every event keeps its place; only the oldest chunks of each command are emptied.
+  assert.deepEqual(
+    events.map(e => e.seq),
+    Array.from({length: 42}, (_, seq) => seq),
+  );
+  assert.equal(held('a'), [32, 34, 36, 38].map(chunk).join(''));
+  assert.equal(held('b'), [33, 35, 37, 39].map(chunk).join(''));
+  assert.equal(held('c').length, 260 * 1024);
+  registry.shutdown();
+});
+
 test('a call still waiting for approval is recorded as not run, and a torn last line is dropped', async () => {
   const {WorkspaceStore} = await load();
   const store = await WorkspaceStore.open(null, dir);

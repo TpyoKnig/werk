@@ -169,7 +169,8 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
  */
 function botOnlySandboxes(dataDir: string): SandboxFactory {
   const botsRoot = resolve(dataDir, 'bots') + sep;
-  const local = localSandboxes('auto');
+  // Bot commands run in this server's own container: its secrets stay out of their environment.
+  const local = localSandboxes('auto', {machineEnvOnly: true});
 
   return req => {
     const allowed =

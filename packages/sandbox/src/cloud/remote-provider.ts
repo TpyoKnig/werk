@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 
 import {API_ROUTES} from '@n8n-werk/protocol/constants';
 
+import {keepTail} from '../capped-buffer.ts';
 import type {DirEntry, FileStat} from '../types.ts';
 import {isDaytonaBoxStoppedError} from './daytona.ts';
 import {
@@ -12,6 +13,7 @@ import {
   type CloudProvider,
   notFound,
   SandboxError,
+  STREAMED_OUTPUT_KEPT,
 } from './provider.ts';
 
 /** Authenticated JSON RPC endpoint on the cloud account server that proxies managed cloud sandboxes. */
@@ -449,7 +451,9 @@ export function remoteCloudProvider(
       );
 
       if (wantsStream) {
+        // What an aborted command answers with; capped like a result.
         let streamedStdout = '';
+        const keep = opts?.maxOutputBytes ?? STREAMED_OUTPUT_KEPT;
 
         try {
           const res = await fetchFn(execStreamEndpoint, {
@@ -489,7 +493,7 @@ export function remoteCloudProvider(
 
             await readNdjsonStream<ExecStreamFrame>(res.body, frame => {
               if (frame.type === 'chunk') {
-                streamedStdout += frame.data;
+                streamedStdout = keepTail(streamedStdout + frame.data, keep);
                 opts?.onChunk?.(frame.data);
               } else if (frame.type === 'ping') {
                 // Keepalive heartbeat from server; no action needed.

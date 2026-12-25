@@ -6,7 +6,7 @@ import path from 'node:path';
 
 import {LINUX_HELP, spawnBubblewrap} from './bubblewrap.ts';
 import {CappedBuffer} from './capped-buffer.ts';
-import {commandEnv} from './env.ts';
+import {commandEnv, machineEnv} from './env.ts';
 import {
   type NetworkMode,
   SEATBELT_BIN,
@@ -49,6 +49,8 @@ export class LocalSandbox implements Sandbox {
   private readonly allowed = new Set<string>();
   /** Extra folders mounted read-only inside the Linux sandbox. */
   private readonly readOnly: readonly string[];
+  /** See `LocalSandboxOptions.machineEnvOnly`. */
+  private readonly machineEnvOnly: boolean;
   /** Host-created outputs for this sandbox only, never the shared temp directory. */
   readonly toolOutputFiles?: Set<string>;
   /** Folders a retarget moved away from, each with the folder that took its place. */
@@ -91,6 +93,7 @@ export class LocalSandbox implements Sandbox {
     else if (seatbeltAvailable()) this.backend = 'seatbelt';
     else if (!isWslMount && windowsSandboxAvailable()) this.backend = 'windows';
     else this.backend = 'none';
+    this.machineEnvOnly = Boolean(opts.machineEnvOnly);
     this.canEscalate = this.backend !== 'none';
     this.readOnly = (opts.readOnly ?? []).map(resolveRealPath);
 
@@ -196,6 +199,8 @@ export class LocalSandbox implements Sandbox {
         [...args],
         {
           cwd: opts.cwd,
+          // Git reads its folder's config, which can name programs to start. Undefined inherits this process's.
+          env: this.machineEnvOnly ? machineEnv(process.env) : undefined,
           timeout: opts.timeoutMs,
           maxBuffer: opts.maxBuffer ?? 16 * 1024 * 1024,
           encoding: 'utf8',
@@ -354,6 +359,10 @@ export class LocalSandbox implements Sandbox {
       );
     }
 
+    const env = this.machineEnvOnly
+      ? machineEnv(process.env)
+      : commandEnv(process.env);
+
     const child = linux
       ? spawnBubblewrap(
           command,
@@ -380,7 +389,7 @@ export class LocalSandbox implements Sandbox {
               command,
             ],
             {
-              env: commandEnv(process.env),
+              env,
               stdio: ['ignore', 'pipe', 'pipe'],
               windowsHide: true,
             },
@@ -388,7 +397,7 @@ export class LocalSandbox implements Sandbox {
         : winSandboxed
           ? spawnWindowsSandbox(command, {
               cwd,
-              env: commandEnv(process.env),
+              env,
               readOnlyMounts: false,
             })
           : (() => {
@@ -396,7 +405,7 @@ export class LocalSandbox implements Sandbox {
                 const prepared = prepareWindowsShellCommand(command);
                 const proc = spawn(prepared.command, prepared.args, {
                   cwd,
-                  env: commandEnv(process.env),
+                  env,
                   stdio: ['ignore', 'pipe', 'pipe'],
                   detached: false,
                   windowsHide: true,
@@ -416,7 +425,7 @@ export class LocalSandbox implements Sandbox {
 
               return spawn(file, args, {
                 cwd,
-                env: commandEnv(process.env),
+                env,
                 stdio: ['ignore', 'pipe', 'pipe'],
                 detached: true,
                 windowsHide: true,

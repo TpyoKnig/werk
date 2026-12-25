@@ -48,6 +48,8 @@ export function deviceGate(devices: DeviceStore, host: Reached): Gate {
       }
 
       if (method === 'POST' && path === API_ROUTES.pair) {
+        // Another site's page could otherwise spend the guesses that cancel a code.
+        assertSameOriginMutation(req);
         const body = (await readJson(req)) as {code?: unknown; name?: unknown};
         const paired =
           typeof body.code === 'string' &&
