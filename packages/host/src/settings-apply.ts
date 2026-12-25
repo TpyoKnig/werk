@@ -1,3 +1,5 @@
+import {rmSync} from 'node:fs';
+
 import {
   BIFROST_PROVIDER_ID,
   claudeCliAuthSchema,
@@ -30,6 +32,21 @@ export type SettingsDeps = Pick<
   | 'broadcastSettings'
 > &
   Partial<Pick<AppContext, 'bots' | 'telemetry' | 'env'>>;
+
+/** Deletes the Claude Code sign-in this host made itself, unless a connection still uses it. */
+export function removeUnusedClaudeSignIn(
+  ctx: Pick<SettingsDeps, 'settings' | 'env'>,
+): void {
+  const claude = ctx.env?.subscriptionSignIn;
+  if (
+    claude &&
+    !ctx.settings.credentials.some(c => c.authKind === 'claude-subscription')
+  ) {
+    // One still under way would save a connection to the sign-in deleted here.
+    ctx.settings.activeSignIns.get('anthropic')?.abort();
+    rmSync(claude.claudeConfigDir, {recursive: true, force: true});
+  }
+}
 
 /**
  * Applies a settings change from any client: the settings page, a proposal card, or the agent's tool.
@@ -130,9 +147,13 @@ export function applySettings(
       )
         checkSoon = req.credentialId;
       break;
-    case 'settings.removeCredential':
+    case 'settings.removeCredential': {
+      const removed = settings.credentials.find(c => c.id === req.credentialId);
       settings.removeCredential(req.credentialId, req.keepModels);
+      if (removed?.authKind === 'claude-subscription')
+        removeUnusedClaudeSignIn(ctx);
       break;
+    }
     case 'settings.setTheme':
       // Only the windows care: no session needs rebuilding.
       settings.setTheme(req.theme);

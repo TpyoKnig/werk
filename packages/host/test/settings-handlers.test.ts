@@ -671,3 +671,181 @@ process.exit(0);
 
   await settings.flush();
 });
+
+/** A remote host: the sign-in page is shown to the user, who brings back a code. */
+async function remoteHost(prefix: string) {
+  const {SettingsStore} = await import('../src/stores/settings-store.ts');
+  const {settingsHandlers} =
+    await import('../src/handlers/settings-handlers.ts');
+
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  dirs.push(dir);
+  const env = {...testEnv(dir), subscriptionSignIn: {claudeConfigDir: dir}};
+  const settings = await SettingsStore.open(env);
+
+  const ctx = {
+    settings,
+    catalog,
+    env,
+    threads: {invalidateAll: mock.fn()},
+    broadcastSettings: mock.fn(),
+    broadcastSession: mock.fn(),
+    telemetry: {track: mock.fn()},
+  } as unknown as AppContext;
+
+  return {dir, settings, handler: settingsHandlers(ctx)};
+}
+
+/** Claude Code that prints a sign-in page and then judges the code: `good` signs in, `hang` never ends, else fails. */
+function loginCli(dir: string): string {
+  const marker = join(dir, 'logged-in');
+
+  return fakeClaudeCli(`
+import {existsSync, writeFileSync} from 'node:fs';
+const renewed = existsSync(${JSON.stringify(marker)});
+if (args[0] === 'auth' && args[1] === 'status') {
+  console.log(JSON.stringify(renewed
+    ? {loggedIn: true, authMethod: 'claude.ai', email: 'a@example.com', subscriptionType: 'pro'}
+    : {loggedIn: false}));
+  process.exit(0);
+}
+if (args[0] === 'auth' && args[1] === 'login') {
+  console.log('Open https://claude.test/login to sign in\\n');
+  process.stdin.once('data', data => {
+    const code = data.toString().trim();
+    if (code === 'hang') return;
+    if (code !== 'good') process.exit(1);
+    writeFileSync(${JSON.stringify(marker)}, '1', 'utf8');
+    process.exit(0);
+  });
+} else if (args[0] === '-p') {
+  console.log(JSON.stringify({type: 'result', subtype: 'success', is_error: false, result: 'OK'}));
+  process.exit(0);
+}
+`);
+}
+
+function useCli(t: {after(fn: () => void): void}, cli: string) {
+  const previous = process.env.WERK_CLAUDE_PATH;
+  process.env.WERK_CLAUDE_PATH = cli;
+  t.after(() => {
+    if (previous === undefined) delete process.env.WERK_CLAUDE_PATH;
+    else process.env.WERK_CLAUDE_PATH = previous;
+  });
+}
+
+test(
+  'a code sent twice while its sign-in is finishing gives both calls the outcome',
+  {timeout: 20_000},
+  async t => {
+    const {dir, settings, handler} = await remoteHost('loop-remote-ok-');
+    useCli(t, loginCli(dir));
+
+    assert.deepEqual(await handler.startSubscriptionSignIn('anthropic'), {
+      url: 'https://claude.test/login',
+    });
+
+    const first = handler.completeSubscriptionSignIn('anthropic', 'good');
+    const second = handler.completeSubscriptionSignIn('anthropic', 'good');
+
+    const [a, b] = await Promise.all([first, second]);
+    assert.ok('settings' in a && 'settings' in b);
+    assert.equal(settings.credentials.length, 1);
+    await settings.flush();
+  },
+);
+
+test(
+  'a code sent twice is refused for both when the sign-in fails',
+  {timeout: 20_000},
+  async t => {
+    const {dir, settings, handler} = await remoteHost('loop-remote-fail-');
+    useCli(t, loginCli(dir));
+    await handler.startSubscriptionSignIn('anthropic');
+
+    const first = handler.completeSubscriptionSignIn('anthropic', 'bad');
+    const second = handler.completeSubscriptionSignIn('anthropic', 'bad');
+    const refused = (err: unknown) =>
+      err instanceof ClaudeCliError && err.problem === 'login-failed';
+
+    await Promise.all([
+      assert.rejects(first, refused),
+      assert.rejects(second, refused),
+    ]);
+
+    assert.ok('error' in handler.checkSubscriptionSignIn('anthropic'));
+    await settings.flush();
+  },
+);
+
+test(
+  'canceling ends every call waiting on the sign-in',
+  {timeout: 20_000},
+  async t => {
+    const {dir, settings, handler} = await remoteHost('loop-remote-cancel-');
+    useCli(t, loginCli(dir));
+    await handler.startSubscriptionSignIn('anthropic');
+
+    const first = handler.completeSubscriptionSignIn('anthropic', 'hang');
+    const second = handler.completeSubscriptionSignIn('anthropic', 'hang');
+    handler.cancelSubscriptionSignIn('anthropic');
+
+    await Promise.all([
+      assert.rejects(first, /canceled/),
+      assert.rejects(second, /canceled/),
+    ]);
+    await settings.flush();
+  },
+);
+
+test(
+  'a ChatGPT retry page reaches every call waiting, and a mistyped address stays retryable',
+  {timeout: 20_000},
+  async t => {
+    const {settings, handler} = await remoteHost('loop-remote-retry-');
+    t.mock.method(globalThis, 'fetch', async () =>
+      Response.json({error: 'invalid_grant'}, {status: 400}),
+    );
+    t.after(() => handler.cancelSubscriptionSignIn('openai'));
+
+    const callback = (page: string) => {
+      const url = new URL(page);
+
+      return `${url.searchParams.get('redirect_uri')}?code=c&state=${url.searchParams.get('state')}&client_id=app_test`;
+    };
+
+    const started = await handler.startSubscriptionSignIn('openai');
+    assert.ok('url' in started);
+
+    assert.throws(
+      () => handler.completeSubscriptionSignIn('openai', 'not an address'),
+      /full address/,
+    );
+
+    const first = handler.completeSubscriptionSignIn(
+      'openai',
+      callback(started.url),
+    );
+    const second = handler.completeSubscriptionSignIn(
+      'openai',
+      callback(started.url),
+    );
+    const [a, b] = await Promise.all([first, second]);
+    assert.ok('url' in a && 'url' in b);
+    assert.equal(a.url, b.url);
+    assert.notEqual(a.url, started.url);
+    assert.deepEqual(handler.checkSubscriptionSignIn('openai'), {url: a.url});
+
+    // The second page's answer is refused for good: both calls hear it.
+    const third = handler.completeSubscriptionSignIn('openai', callback(a.url));
+    const fourth = handler.completeSubscriptionSignIn(
+      'openai',
+      callback(a.url),
+    );
+    await Promise.all([
+      assert.rejects(third, /approve/),
+      assert.rejects(fourth, /approve/),
+    ]);
+    await settings.flush();
+  },
+);

@@ -7,7 +7,7 @@
  * short total window), and each retry surfaces a short reason for the UI's loading row.
  */
 
-import {APICallError} from 'ai';
+import {APICallError, StreamProviderError} from 'ai';
 
 import {
   contextOverflow,
@@ -52,6 +52,17 @@ const RETRY_WINDOW_MS = 60_000;
 
 /** Delays before the 2nd and 3rd tries when the provider didn't say how long to wait (as the AI SDK's). */
 const BACKOFF_MS = [2_000, 4_000] as const;
+
+/** Error events a provider sends partway through a reply for trouble of its own, by their `type` or `code`. */
+const PROVIDER_TROUBLE = new Set([
+  'api_error',
+  'overloaded_error',
+  'rate_limit_error',
+  'rate_limit_exceeded',
+  'server_error',
+  'server_is_overloaded',
+  'timeout_error',
+]);
 
 export interface ModelRetryDecision {
   retry: boolean;
@@ -136,7 +147,11 @@ export function decideModelRetry(
 
   const retryable = APICallError.isInstance(err)
     ? err.isRetryable || noHttpErrorStatus || transientStream
-    : transientStream;
+    : StreamProviderError.isInstance(err)
+      ? err.isRetryable ||
+        PROVIDER_TROUBLE.has(err.type ?? '') ||
+        PROVIDER_TROUBLE.has(String(err.code ?? ''))
+      : transientStream;
 
   if (!retryable) return no;
 
@@ -180,6 +195,7 @@ export function shortRetryReason(err: unknown): string {
     if (status !== undefined && status < 300) return 'Connection reset';
   }
 
+  if (StreamProviderError.isInstance(err)) return 'Provider error';
   if (isConnectionTimeoutError(err)) return 'Connection timed out';
   if (isTransientStreamError(err)) return 'Connection reset';
 

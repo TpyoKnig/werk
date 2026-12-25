@@ -17,6 +17,10 @@ import {
   testModelConnection,
 } from '@n8n-werk/core';
 import type {SettingsRequest, SubscriptionProvider} from '@n8n-werk/protocol';
+import type {
+  AppSettings,
+  SubscriptionSignInStep,
+} from '@n8n-werk/protocol/host-api/types';
 
 import type {AppContext} from '../app-context';
 import type {Handlers} from '../dispatcher';
@@ -25,6 +29,7 @@ import {
   applySettings,
   type SettingsDeps,
   startCredentialCheck,
+  removeUnusedClaudeSignIn,
 } from '../settings-apply';
 import {
   isChatGptSubscriptionModel,
@@ -44,6 +49,9 @@ type SettingsHandlers = Pick<
   | 'testCredential'
   | 'subscriptionCliStatus'
   | 'signInSubscription'
+  | 'startSubscriptionSignIn'
+  | 'completeSubscriptionSignIn'
+  | 'checkSubscriptionSignIn'
   | 'cancelSubscriptionSignIn'
   | 'discoverCredentialModels'
   | 'testModelKey'
@@ -55,6 +63,25 @@ type SettingsHandlers = Pick<
 >;
 
 const log = logger('settings');
+
+const SIGN_IN_EXPIRED = 'This sign-in has expired. Cancel, then sign in again.';
+
+/** A sign-in on a host the user isn't sitting at, waiting for what they bring back from the sign-in page. */
+interface RemoteSignIn {
+  /** The page the user is to open, once there is one. */
+  url?: string;
+  /** Takes what they bring back; absent once they have. */
+  submit?: (response: string) => void;
+  /** How it ended, for a client that wasn't waiting on a call when it did. */
+  ended?: {error?: unknown};
+  /** The calls waiting for the next step: a resent answer waits beside the one it repeats, and all get the same step. */
+  waiters: Set<SignInWaiter>;
+}
+
+interface SignInWaiter {
+  resolve: (step: SubscriptionSignInStep) => void;
+  reject: (err: unknown) => void;
+}
 
 export function settingsHandlers(
   ctx: SettingsDeps &
@@ -69,8 +96,140 @@ export function settingsHandlers(
     Partial<Pick<AppContext, 'mods'>>,
 ): SettingsHandlers {
   const {settings, store} = ctx;
-  const activeSignIns = new Map<SubscriptionProvider, AbortController>();
+  const {activeSignIns} = settings;
+  const remoteSignIns = new Map<SubscriptionProvider, RemoteSignIn>();
   const publicSettings = () => settings.toPublic(ctx.catalog);
+
+  /** Signs in and saves the subscription. `prompt` shows the user the page; absent, this computer's browser opens it. */
+  async function connectSubscription(
+    provider: SubscriptionProvider,
+    credentialId?: string,
+    prompt?: (url: string, submit: (response: string) => void) => void,
+  ): Promise<AppSettings> {
+    if (credentialId) {
+      settings.refresh();
+      settings.assertSubscriptionReconnectTarget(
+        credentialId,
+        provider,
+        provider === 'anthropic'
+          ? 'claude-subscription'
+          : 'chatgpt-subscription',
+      );
+    }
+
+    activeSignIns.get(provider)?.abort();
+    const controller = new AbortController();
+    activeSignIns.set(provider, controller);
+
+    try {
+      if (provider === 'anthropic') {
+        const previous = credentialId
+          ? claudeCliAuthSchema.safeParse(
+              settings.subscriptionSecret(credentialId),
+            ).data
+          : undefined;
+
+        const auth = await claudeSignIn({
+          signal: controller.signal,
+          previous,
+          configDir: ctx.env.subscriptionSignIn?.claudeConfigDir,
+          onPrompt: prompt,
+        }).catch((err: unknown) => {
+          // The UI shows a short message; what Claude Code printed goes to the log in full.
+          if (err instanceof ClaudeCliError)
+            log.warn(
+              `Claude sign-in: ${err.problem}${err.detail ? `\n${err.detail}` : ''}`,
+            );
+          throw err;
+        });
+
+        if (controller.signal.aborted) {
+          throw new Error('Claude sign-in was canceled.');
+        }
+
+        const id = settings.saveSubscriptionCredential({
+          providerId: 'anthropic',
+          authKind: 'claude-subscription',
+          accountEmail: auth.email,
+          accountPlan: auth.plan,
+          secretJson: JSON.stringify(auth),
+          credentialId,
+        });
+
+        if (!credentialId) {
+          ctx.telemetry?.track('provider_connected', {
+            provider: 'anthropic',
+            billing: 'plan',
+            source: 'user',
+          });
+        }
+
+        ctx.threads.invalidateAll();
+        startCredentialCheck(ctx, id);
+        ctx.broadcastSession(false);
+        ctx.broadcastSettings();
+
+        return publicSettings();
+      }
+
+      const openExternal = ctx.env.desktop?.openExternal;
+
+      if (!prompt && !openExternal) {
+        throw new Error(
+          'ChatGPT sign-in requires the desktop app to open your browser.',
+        );
+      }
+
+      const previous = credentialId
+        ? chatGptOAuthSchema.safeParse(
+            settings.subscriptionSecret(credentialId),
+          ).data
+        : undefined;
+
+      const auth = await chatgptSignIn({
+        signal: controller.signal,
+        hostId: settings.hostId,
+        previous,
+        openUrl: async (url, submit) =>
+          prompt ? prompt(url, submit) : openExternal?.(url),
+      });
+
+      if (controller.signal.aborted) {
+        throw new Error('ChatGPT sign-in was canceled.');
+      }
+
+      const id = settings.saveSubscriptionCredential({
+        providerId: 'openai',
+        authKind: 'chatgpt-subscription',
+        accountEmail: auth.email,
+        secretJson: JSON.stringify(auth),
+        credentialId,
+      });
+
+      if (!credentialId) {
+        ctx.telemetry?.track('provider_connected', {
+          provider: 'openai',
+          billing: 'plan',
+          source: 'user',
+        });
+      }
+
+      ctx.threads.invalidateAll();
+      startCredentialCheck(ctx, id);
+      ctx.broadcastSession(false);
+      ctx.broadcastSettings();
+
+      return publicSettings();
+    } finally {
+      if (activeSignIns.get(provider) === controller) {
+        activeSignIns.delete(provider);
+      }
+
+      // Canceled after Claude Code had signed in: nothing shows that sign-in, so it can't stay. A newer one may need it.
+      if (provider === 'anthropic' && !activeSignIns.has(provider))
+        removeUnusedClaudeSignIn(ctx);
+    }
+  }
 
   const catalogList = () => {
     const ids = new Set<string>(PRESET_PROVIDERS);
@@ -312,122 +471,64 @@ export function settingsHandlers(
         );
       }
 
-      if (credentialId) {
-        settings.refresh();
-        settings.assertSubscriptionReconnectTarget(
-          credentialId,
-          provider,
-          provider === 'anthropic'
-            ? 'claude-subscription'
-            : 'chatgpt-subscription',
+      return connectSubscription(provider, credentialId);
+    },
+    startSubscriptionSignIn(provider, credentialId) {
+      if (!ctx.env.subscriptionSignIn) {
+        throw new Error(
+          'Subscription sign-in is not available on this server.',
         );
       }
 
-      activeSignIns.get(provider)?.abort();
-      const controller = new AbortController();
-      activeSignIns.set(provider, controller);
+      return new Promise((resolve, reject) => {
+        const signIn: RemoteSignIn = {waiters: new Set([{resolve, reject}])};
+        const settle = (fn: (w: SignInWaiter) => void) => {
+          // resolve and reject only queue their reactions, so nothing re-enters `waiters` mid-loop.
+          for (const w of signIn.waiters) fn(w);
+          signIn.waiters.clear();
+        };
 
-      try {
-        if (provider === 'anthropic') {
-          const previous = credentialId
-            ? claudeCliAuthSchema.safeParse(
-                settings.subscriptionSecret(credentialId),
-              ).data
-            : undefined;
+        remoteSignIns.set(provider, signIn);
+        void connectSubscription(provider, credentialId, (url, submit) => {
+          signIn.url = url;
+          signIn.submit = submit;
+          settle(w => w.resolve({url}));
+        }).then(
+          connected => {
+            signIn.ended = {};
+            settle(w => w.resolve({settings: connected}));
+          },
+          (error: unknown) => {
+            signIn.ended = {error};
+            settle(w => w.reject(error));
+          },
+        );
+      });
+    },
+    checkSubscriptionSignIn(provider) {
+      const signIn = remoteSignIns.get(provider);
+      const error = signIn?.ended?.error;
+      if (error)
+        return {error: error instanceof Error ? error.message : String(error)};
+      if (signIn?.ended) return {settings: publicSettings()};
+      // Unknown here: the host restarted since it began.
+      if (!signIn?.url) return {error: SIGN_IN_EXPIRED};
 
-          const auth = await claudeSignIn({
-            signal: controller.signal,
-            previous,
-          }).catch((err: unknown) => {
-            // The UI shows a short message; what Claude Code printed goes to the log in full.
-            if (err instanceof ClaudeCliError)
-              log.warn(
-                `Claude sign-in: ${err.problem}${err.detail ? `\n${err.detail}` : ''}`,
-              );
-            throw err;
-          });
+      return {url: signIn.url};
+    },
+    completeSubscriptionSignIn(provider, response) {
+      const signIn = remoteSignIns.get(provider);
+      if (!signIn?.url || signIn.ended?.error) throw new Error(SIGN_IN_EXPIRED);
+      if (signIn.ended) return {settings: publicSettings()};
 
-          if (controller.signal.aborted) {
-            throw new Error('Claude sign-in was canceled.');
-          }
+      // Throws on a mistyped address, leaving the sign-in waiting for the right one. Absent when an earlier answer to
+      // this was lost and it's sent again: then only the outcome is still to come.
+      signIn.submit?.(response);
+      signIn.submit = undefined;
 
-          const id = settings.saveSubscriptionCredential({
-            providerId: 'anthropic',
-            authKind: 'claude-subscription',
-            accountEmail: auth.email,
-            accountPlan: auth.plan,
-            secretJson: JSON.stringify(auth),
-            credentialId,
-          });
-
-          if (!credentialId) {
-            ctx.telemetry?.track('provider_connected', {
-              provider: 'anthropic',
-              billing: 'plan',
-              source: 'user',
-            });
-          }
-
-          ctx.threads.invalidateAll();
-          startCredentialCheck(ctx, id);
-          ctx.broadcastSession(false);
-          ctx.broadcastSettings();
-
-          return publicSettings();
-        }
-
-        const openUrl = ctx.env.desktop?.openExternal;
-
-        if (!openUrl) {
-          throw new Error(
-            'ChatGPT sign-in requires the desktop app to open your browser.',
-          );
-        }
-
-        const previous = credentialId
-          ? chatGptOAuthSchema.safeParse(
-              settings.subscriptionSecret(credentialId),
-            ).data
-          : undefined;
-
-        const auth = await chatgptSignIn({
-          signal: controller.signal,
-          hostId: settings.hostId,
-          previous,
-          openUrl: url => openUrl(url),
-        });
-
-        if (controller.signal.aborted) {
-          throw new Error('ChatGPT sign-in was canceled.');
-        }
-
-        const id = settings.saveSubscriptionCredential({
-          providerId: 'openai',
-          authKind: 'chatgpt-subscription',
-          accountEmail: auth.email,
-          secretJson: JSON.stringify(auth),
-          credentialId,
-        });
-
-        if (!credentialId) {
-          ctx.telemetry?.track('provider_connected', {
-            provider: 'openai',
-            billing: 'plan',
-            source: 'user',
-          });
-        }
-
-        ctx.threads.invalidateAll();
-        startCredentialCheck(ctx, id);
-        ctx.broadcastSession(false);
-        ctx.broadcastSettings();
-
-        return publicSettings();
-      } finally {
-        if (activeSignIns.get(provider) === controller) {
-          activeSignIns.delete(provider);
-        }
-      }
+      return new Promise((resolve, reject) => {
+        signIn.waiters.add({resolve, reject});
+      });
     },
     cancelSubscriptionSignIn(provider) {
       activeSignIns.get(provider)?.abort();
@@ -439,7 +540,7 @@ export function settingsHandlers(
       if (!target) throw new Error('Credential not found.');
 
       if (target.authKind === 'claude-subscription') {
-        if (ctx.env.cloudOnly) {
+        if (ctx.env.cloudOnly && !ctx.env.subscriptionSignIn) {
           throw new Error(
             'Claude subscription discovery is only available on the local desktop app.',
           );

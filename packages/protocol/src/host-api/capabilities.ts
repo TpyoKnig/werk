@@ -107,7 +107,6 @@ const LOCAL_ONLY_INVOKES = [
   'syncGhToken',
   'subscriptionCliStatus',
   'signInSubscription',
-  'cancelSubscriptionSignIn',
   'voiceMicStatus',
   'voiceRequestMicPermission',
   'contextMenuAction',
@@ -154,6 +153,8 @@ export type LocalPushName = (typeof LOCAL_ONLY_PUSHES)[number];
 export interface HostCapabilities {
   /** The host runs on the machine the user sits at, so `local-only` calls work. */
   local: boolean;
+  /** A remote host that connects Claude and ChatGPT subscriptions, with `startSubscriptionSignIn`. */
+  subscriptionSignIn?: boolean;
 }
 
 const localInvokes: ReadonlySet<string> = new Set(LOCAL_ONLY_INVOKES);

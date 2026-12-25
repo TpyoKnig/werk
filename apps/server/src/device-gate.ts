@@ -17,7 +17,7 @@ export function deviceGate(devices: DeviceStore, host: Reached): Gate {
   return {
     refusal: 'Pair this device first.',
     reach: token => (devices.authenticate(token) ? host : undefined),
-    capabilities: () => ({signIn: 'pairing'}),
+    capabilities: () => ({signIn: 'pairing', subscriptionSignIn: true}),
     async routes(req, res, path) {
       const method = req.method ?? 'GET';
 

@@ -28,6 +28,12 @@ const BASE = '';
 
 type SignInMode = 'pairing' | 'google' | 'local';
 
+interface ServerCapabilities {
+  signIn: SignInMode;
+  telemetryDisabled: boolean;
+  subscriptionSignIn: boolean;
+}
+
 // After a server rebuild, an already-open tab can request a retired hashed chunk (e.g. Monaco or xterm loaded via
 // React.lazy). Reload once so the browser fetches the new HTML and chunk manifest instead of crashing into a blank screen.
 const reloadKey = `${PRELOAD_RELOAD_KEY}:${location.pathname}`;
@@ -57,13 +63,10 @@ function clearLegacyToken(): void {
   }
 }
 
-async function readCapabilities(): Promise<{
-  signIn: SignInMode;
-  telemetryDisabled: boolean;
-}> {
+async function readCapabilities(): Promise<ServerCapabilities> {
   const caps = (await fetch(`${BASE}${API_ROUTES.capabilities}`)
     .then(r => (r.ok ? r.json() : {}))
-    .catch(() => ({}))) as {signIn?: SignInMode; telemetryDisabled?: boolean};
+    .catch(() => ({}))) as Partial<ServerCapabilities>;
 
   return {
     signIn:
@@ -71,10 +74,11 @@ async function readCapabilities(): Promise<{
         ? caps.signIn
         : 'pairing',
     telemetryDisabled: caps.telemetryDisabled === true,
+    subscriptionSignIn: caps.subscriptionSignIn === true,
   };
 }
 
-function start(signedInEmail?: string, telemetryDisabled = false): void {
+function start(caps: ServerCapabilities, signedInEmail?: string): void {
   let unauthorizedCheck: Promise<void> | null = null;
   let notified = false;
 
@@ -122,7 +126,8 @@ function start(signedInEmail?: string, telemetryDisabled = false): void {
       onReconnect: () => {
         window.dispatchEvent(new Event(HOST_RECONNECTED_EVENT));
       },
-      telemetryDisabled,
+      telemetryDisabled: caps.telemetryDisabled,
+      subscriptionSignIn: caps.subscriptionSignIn,
     }),
   );
 
@@ -165,10 +170,10 @@ async function boot(): Promise<void> {
     if (signedIn) {
       // POST /auth/token already set the HttpOnly session cookie; remove any legacy localStorage token.
       clearLegacyToken();
-      const {telemetryDisabled} = await capsPromise;
+      const caps = await capsPromise;
       root.unmount();
 
-      return start(undefined, telemetryDisabled);
+      return start(caps);
     }
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
@@ -191,10 +196,10 @@ async function boot(): Promise<void> {
         account?: {email?: string};
       };
 
-      const {telemetryDisabled} = await capsPromise;
+      const caps = await capsPromise;
       root.unmount();
 
-      return start(body.account?.email, telemetryDisabled);
+      return start(caps, body.account?.email);
     }
 
     if (res.status === 401) {

@@ -3,7 +3,7 @@ import {test} from 'node:test';
 
 import type {LanguageModelV4StreamPart} from '@ai-sdk/provider';
 import type {CoreEvent} from '@n8n-werk/protocol';
-import {APICallError, simulateReadableStream} from 'ai';
+import {APICallError, simulateReadableStream, StreamProviderError} from 'ai';
 import {MockLanguageModelV4} from 'ai/test';
 import {z} from 'zod';
 
@@ -37,6 +37,28 @@ function apiError(
     isRetryable: statusCode === 429 || statusCode >= 500,
   });
 }
+
+test('decideModelRetry retries an error event for the provider’s own trouble, named by type or code', () => {
+  const at = {tries: 1, attemptMs: 500, elapsedMs: 500};
+
+  for (const named of [
+    {type: 'overloaded_error'},
+    {code: 'server_is_overloaded'},
+  ]) {
+    const decision = decideModelRetry(
+      new StreamProviderError({message: 'busy', ...named}),
+      at,
+    );
+    assert.equal(decision.retry, true);
+    assert.equal(decision.reason, 'Provider error');
+  }
+
+  const refused = new StreamProviderError({
+    message: 'bad',
+    type: 'invalid_request_error',
+  });
+  assert.equal(decideModelRetry(refused, at).retry, false);
+});
 
 test('decideModelRetry retries quick 503s with bounded backoff', () => {
   const err = apiError(503, 'Service Unavailable');

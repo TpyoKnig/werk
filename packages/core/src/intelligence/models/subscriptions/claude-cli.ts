@@ -67,6 +67,20 @@ const INSTALL_HINT =
 const LOGIN_HINT =
   'Claude Code is not signed in to a Claude plan. Run `claude auth login`, then connect again.';
 
+// A sign-in with a `configDir` is a server's, whose user has no terminal there: these say what they can do instead.
+const SERVER_INSTALL_HINT =
+  'n8n Werk could not find Claude Code on the server. Install it there with `npm install -g @anthropic-ai/claude-code`, then connect again.';
+
+const SERVER_LOGIN_HINT =
+  'Claude Code is not signed in to a Claude plan. Reconnect your Claude subscription in Settings → Models.';
+
+function missingCli(configDir: string | undefined): ClaudeCliError {
+  return new ClaudeCliError(
+    'missing',
+    configDir ? SERVER_INSTALL_HINT : INSTALL_HINT,
+  );
+}
+
 const MINIMUM_VERSION = [2, 1, 280] as const;
 const TOOL_PREFIX = 'mcp__loop__';
 
@@ -500,6 +514,8 @@ export function claudeChildEnv(configDir?: string): NodeJS.ProcessEnv {
 
     if (
       upper.startsWith('LOOP_') ||
+      upper.startsWith('N8N_LOOP_') ||
+      upper.startsWith('N8N_WERK_') ||
       upper.startsWith('ROKURA_') ||
       CLAUDE_ENV_DENYLIST.has(upper) ||
       /(?:_API_KEY|_SECRET|_TOKEN|_PASSWORD|_ACCESS_KEY)$/i.test(key)
@@ -801,13 +817,20 @@ function isPlanAuthStatus(status: AuthStatus): boolean {
 
 function planCredential(status: AuthStatus, configDir?: string): ClaudeCliAuth {
   if (status.loggedIn !== true) {
-    throw new ClaudeCliError('signed-out', LOGIN_HINT);
+    throw new ClaudeCliError(
+      'signed-out',
+      configDir ? SERVER_LOGIN_HINT : LOGIN_HINT,
+    );
   }
 
   if (!isPlanAuthStatus(status)) {
     throw new ClaudeCliError(
       'api-key',
-      'Claude Code is signed in with an API key or cloud backend, which bills API usage instead of a Claude plan. Run `claude auth login` with your Claude account, then connect again.',
+      `Claude Code is signed in with an API key or cloud backend, which bills API usage instead of a Claude plan. ${
+        configDir
+          ? 'Reconnect your Claude subscription in Settings → Models with your Claude account.'
+          : 'Run `claude auth login` with your Claude account, then connect again.'
+      }`,
       `auth method: ${status.authMethod ?? 'unknown'}${status.apiProvider ? `, provider: ${status.apiProvider}` : ''}`,
     );
   }
@@ -845,7 +868,10 @@ async function verifyAccountIdentity(
   const lastOk = accountCheckCache.get(cacheKey);
   if (lastOk && Date.now() - lastOk < ACCOUNT_CACHE_TTL_MS) return;
 
-  const status = await readAuthStatus(command, configDir, signal);
+  // Asked twice: a busy machine can keep Claude Code from answering in time, and reconnecting wouldn't help that.
+  const status =
+    (await readAuthStatus(command, configDir, signal)) ??
+    (await readAuthStatus(command, configDir, signal));
 
   if (signal?.aborted) {
     throw new Error('Request was aborted');
@@ -904,10 +930,24 @@ export async function inspectClaudeCliSession(input?: {
   };
 }
 
+/**
+ * What Claude Code prints when Anthropic, not the code, is the trouble: Node's network errors (e.g.
+ * `connect ECONNREFUSED 160.79.104.10:443`), a connection closed on it, or a 429 or 5xx answer.
+ */
+const UNREACHABLE =
+  /\b(?:EAI_AGAIN|ENOTFOUND|ECONN[A-Z]+|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|socket hang up|status code (?:429|5\d\d))\b/;
+
 export async function claudeSignIn(input: {
   signal: AbortSignal;
   previous?: ClaudeCliAuth;
   command?: string;
+  /** Where Claude Code keeps a new sign-in; its own default folder when absent. */
+  configDir?: string;
+  /**
+   * For a host the user isn't sitting at: gets the sign-in page Claude Code prints, and `submit` for the code that page
+   * shows. Absent, Claude Code opens the browser itself.
+   */
+  onPrompt?: (url: string, submit: (code: string) => void) => void;
 }): Promise<ClaudeCliAuth> {
   if (input.signal.aborted) {
     throw new Error('Claude sign-in was canceled.');
@@ -921,7 +961,8 @@ export async function claudeSignIn(input: {
     throw new Error('Claude sign-in was canceled.');
   }
 
-  if (!command) throw new ClaudeCliError('missing', INSTALL_HINT);
+  const configDir = input.previous?.configDir ?? input.configDir;
+  if (!command) throw missingCli(configDir);
 
   await assertMinimumVersion(command, input.signal);
 
@@ -929,7 +970,6 @@ export async function claudeSignIn(input: {
     throw new Error('Claude sign-in was canceled.');
   }
 
-  const configDir = input.previous?.configDir;
   const status = input.previous
     ? undefined
     : await readAuthStatus(command, configDir, input.signal);
@@ -969,12 +1009,17 @@ export async function claudeSignIn(input: {
 
     const child = claudeSpawn(command, ['auth', 'login', '--claudeai'], {
       env: claudeChildEnv(configDir),
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: [input.onPrompt ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       windowsHide: true,
       detached: process.platform !== 'win32',
     });
 
+    // Claude Code can exit before it reads the code; `close` reports that.
+    child.stdin?.on('error', () => {});
+
     let output = '';
+    let prompted = false;
+    let submitted = false;
     let settled = false;
 
     const finish = (fn: () => void) => {
@@ -987,6 +1032,15 @@ export async function claudeSignIn(input: {
 
     const watch = (chunk: Buffer) => {
       output = (output + chunk.toString()).slice(-16_000);
+      if (!input.onPrompt || prompted) return;
+      // Followed by whitespace, so a URL split across chunks isn't taken half-way.
+      const url = /https:\/\/\S+(?=\s)/.exec(output)?.[0];
+      if (!url) return;
+      prompted = true;
+      input.onPrompt(url, code => {
+        submitted = true;
+        child.stdin?.write(`${code.replace(/\s+/g, '')}\n`);
+      });
     };
 
     child.stdout?.on('data', watch);
@@ -1034,7 +1088,11 @@ export async function claudeSignIn(input: {
           reject(
             new ClaudeCliError(
               'login-failed',
-              'Claude sign-in failed. Claude Code stopped before you finished signing in. Try again.',
+              !submitted
+                ? 'Claude sign-in failed. Claude Code stopped before you finished signing in. Try again.'
+                : UNREACHABLE.test(output)
+                  ? 'Claude Code couldn’t reach Anthropic to check that code. Cancel, then sign in again.'
+                  : 'Claude didn’t accept that code. Cancel, then sign in again to get a new one.',
               loginDetail(code, output),
             ),
           ),
@@ -1087,7 +1145,11 @@ export async function claudeSignIn(input: {
 
               if (!verified.ok) {
                 const message = verified.authFailure
-                  ? 'Claude sign-in finished, but the session was rejected. Run `claude auth login` and try again.'
+                  ? `Claude sign-in finished, but the session was rejected. ${
+                      configDir
+                        ? 'Cancel, then sign in again.'
+                        : 'Run `claude auth login` and try again.'
+                    }`
                   : 'Claude sign-in finished, but we could not verify the session. Check your connection and try again.';
 
                 finish(() =>
@@ -1146,7 +1208,7 @@ export async function claudeCliRefresh(
     commandOverride ??
     (await resolveClaudeCliAsync(process.env, process.platform, signal));
 
-  if (!command) throw new ClaudeCliError('missing', INSTALL_HINT);
+  if (!command) throw missingCli(credential.configDir);
   await assertMinimumVersion(command, signal);
   const status = await readAuthStatus(command, credential.configDir, signal);
 
@@ -2154,7 +2216,12 @@ function startRelay(input: {
           }
         }
 
-        fail(new Error(`Claude upstream request failed: ${message}`));
+        // The cause is how the turn knows a dropped connection, worth another try, from anything else.
+        fail(
+          new Error(`Claude upstream request failed: ${message}`, {
+            cause: error,
+          }),
+        );
         respondNative(
           res,
           502,
@@ -2232,6 +2299,7 @@ function startRelay(input: {
       const decoder = new TextDecoder();
       let pending = '';
       let streamError: Error | undefined;
+      let ended = false;
 
       const rewrite = (line: string) => {
         if (!line.startsWith('data:')) return line;
@@ -2241,6 +2309,9 @@ function startRelay(input: {
             type?: string;
             content_block?: {type?: string; name?: string};
           };
+
+          if (event.type === 'message_stop' || event.type === 'error')
+            ended = true;
 
           const block = event.content_block;
 
@@ -2280,6 +2351,9 @@ function startRelay(input: {
 
         pending += decoder.decode();
         if (pending && !toCaller.destroyed) toCaller.write(rewrite(pending));
+        // Would otherwise pass for a short but complete reply.
+        if (!ended)
+          throw new Error('Stream closed: the reply ended unexpectedly');
       } catch (error) {
         streamError = error instanceof Error ? error : new Error(String(error));
 
@@ -2358,7 +2432,7 @@ export function createClaudeCodeFetch(
       (await resolveClaudeCliAsync(process.env, process.platform, signal));
 
     if (signal.aborted) throw new Error('Request was aborted');
-    if (!command) throw new ClaudeCliError('missing', INSTALL_HINT);
+    if (!command) throw missingCli(options.configDir);
 
     await assertMinimumVersion(command, signal);
     if (signal.aborted) throw new Error('Request was aborted');
@@ -2791,8 +2865,21 @@ export function createClaudeCodeFetch(
           if (signal.aborted) throw new Error('Request was aborted');
 
           if (!ack) {
-            throw new Error(
-              `Claude Code did not acknowledge replayed history${nativeError ? `: ${nativeError.text}` : ''}${stderr.length ? ` (${stderr.join('').trim().slice(-300)})` : ''}`,
+            const status = nativeError?.code
+              ? NATIVE_ERROR_STATUS[nativeError.code]
+              : undefined;
+
+            cleanup();
+
+            return Response.json(
+              {
+                type: 'error',
+                error: {
+                  type: status === 401 ? 'authentication_error' : 'api_error',
+                  message: `Claude Code did not acknowledge replayed history${nativeError ? `: ${nativeError.text}` : ''}${stderr.length ? ` (${stderr.join('').trim().slice(-300)})` : ''}`,
+                },
+              },
+              {status: status ?? 500},
             );
           }
 

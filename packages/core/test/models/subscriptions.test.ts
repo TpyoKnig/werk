@@ -639,6 +639,119 @@ test('chatgptSignIn settles on malformed post-state callback, maps OAuth errors,
   await assert.rejects(() => timedOut, /timed out/i);
 });
 
+test('chatgptSignIn takes the callback address pasted by a user on another machine, and shows them the retry page', async () => {
+  const {publicKey, privateKey} = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+  });
+
+  const originalFetch = globalThis.fetch;
+  resetChatGptJwksCache();
+  let nonce = '';
+  let exchanges = 0;
+
+  const json = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: {'content-type': 'application/json'},
+    });
+
+  globalThis.fetch = (async input => {
+    if (String(input).endsWith('/jwks.json')) {
+      const jwk = publicKey.export({format: 'jwk'});
+
+      return json({keys: [{...jwk, kid: 'k1', use: 'sig', alg: 'RS256'}]});
+    }
+
+    exchanges += 1;
+    if (exchanges === 1) return json({error: 'invalid_grant'}, 400);
+
+    return json({
+      access_token: 'access',
+      refresh_token: 'refresh',
+      id_token: createSignedJwt(
+        privateKey,
+        {alg: 'RS256', kid: 'k1'},
+        {
+          iss: 'https://auth.openai.com',
+          aud: 'oaiapp_fixture',
+          sub: 'user_pasted',
+          nonce,
+          exp: Math.floor(Date.now() / 1000) + 300,
+        },
+      ),
+      expires_in: 3600,
+      scope: 'openid chatgpt.tokens.use.direct',
+    });
+  }) as typeof fetch;
+
+  try {
+    let pages = 0;
+
+    const result = await chatgptSignIn({
+      signal: new AbortController().signal,
+      timeoutMs: 5_000,
+      openUrl: async (raw, submit) => {
+        pages += 1;
+        const page = new URL(raw).searchParams;
+        nonce = page.get('nonce')!;
+        const callback = new URL(page.get('redirect_uri')!);
+        callback.searchParams.set('code', `code_${pages}`);
+        callback.searchParams.set('client_id', 'oaiapp_fixture');
+
+        // Mistakes leave the sign-in waiting for the right address.
+        assert.throws(() => submit('just-the-code'), /full address/);
+        callback.searchParams.set('state', 'someone-elses');
+        assert.throws(() => submit(callback.href), /invalid/);
+
+        callback.searchParams.set('state', page.get('state')!);
+        submit(` ${callback.href}\n`);
+      },
+    });
+
+    assert.equal(pages, 2);
+    assert.equal(result.accountId, 'user_pasted');
+  } finally {
+    globalThis.fetch = originalFetch;
+    resetChatGptJwksCache();
+  }
+});
+
+test('chatgptSignIn gives OpenAI half a minute to answer an approved sign-in', async t => {
+  const originalFetch = globalThis.fetch;
+  const waits: number[] = [];
+  // Half a minute, gone at once.
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+    waits.push(ms);
+
+    return AbortSignal.abort(new DOMException('timed out', 'TimeoutError'));
+  });
+  globalThis.fetch = (async (_input, init) => {
+    init?.signal?.throwIfAborted();
+    assert.fail('The exchange was left to wait as long as OpenAI likes.');
+  }) as typeof fetch;
+
+  try {
+    await assert.rejects(
+      chatgptSignIn({
+        signal: new AbortController().signal,
+        timeoutMs: 5_000,
+        openUrl: async (raw, submit) => {
+          const page = new URL(raw).searchParams;
+          const callback = new URL(page.get('redirect_uri')!);
+          callback.searchParams.set('state', page.get('state')!);
+          callback.searchParams.set('code', 'code');
+          callback.searchParams.set('client_id', 'oaiapp_fixture');
+          submit(callback.href);
+        },
+      }),
+      /reach OpenAI/,
+    );
+    assert.deepEqual(waits, [30_000]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('chatgptSignIn retries once with issued client_id on 400 invalid_grant and preserves scrubbed token errors', async () => {
   const {publicKey, privateKey} = generateKeyPairSync('rsa', {
     modulusLength: 2048,
@@ -2002,12 +2115,16 @@ test('claudeChildEnv scrubs mixed-case secrets/denylist vars and normalizes conf
     Anthropic_Api_Key: process.env.Anthropic_Api_Key,
     anthropic_base_url: process.env.anthropic_base_url,
     Loop_Custom: process.env.Loop_Custom,
+    N8N_WERK_SECRET_KEY: process.env.N8N_WERK_SECRET_KEY,
+    N8N_LOOP_DATABASE_URL: process.env.N8N_LOOP_DATABASE_URL,
     claude_config_dir: process.env.claude_config_dir,
   };
 
   process.env.Anthropic_Api_Key = 'sk-mixed-case';
   process.env.anthropic_base_url = 'https://override.example';
   process.env.Loop_Custom = 'internal';
+  process.env.N8N_WERK_SECRET_KEY = 'encrypts saved keys';
+  process.env.N8N_LOOP_DATABASE_URL = 'postgres://user:pass@db/werk';
   process.env.claude_config_dir = '/ignored';
 
   try {
@@ -2018,6 +2135,8 @@ test('claudeChildEnv scrubs mixed-case secrets/denylist vars and normalizes conf
     assert.equal(withHome.Anthropic_Api_Key, undefined);
     assert.equal(withHome.anthropic_base_url, undefined);
     assert.equal(withHome.Loop_Custom, undefined);
+    assert.equal(withHome.N8N_WERK_SECRET_KEY, undefined);
+    assert.equal(withHome.N8N_LOOP_DATABASE_URL, undefined);
     assert.equal(withHome.claude_config_dir, undefined);
     assert.equal(withHome.CLAUDE_CONFIG_DIR, undefined);
 

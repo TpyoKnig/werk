@@ -195,6 +195,11 @@ export interface HostEnv {
    * offer threads.
    */
   cloudOnly?: boolean;
+  /**
+   * Set on a cloud-only host that belongs to one person, who can then connect their own Claude and ChatGPT
+   * subscriptions. Claude Code keeps its sign-in in `claudeConfigDir`, which is removed with the connection.
+   */
+  subscriptionSignIn?: {claudeConfigDir: string};
   /** Multi-tenant account id, used to tag server-managed cloud sandboxes so billing and cleanup can group them. */
   accountId?: string;
   /** Where OAuth callbacks for remote MCP servers return; defaults to a local 127.0.0.1 callback server. */

@@ -25,6 +25,7 @@ import {
 import {Alert, AlertDescription} from '@/components/ui/alert';
 import {ProviderAvatar} from '@/features/settings/provider-avatar';
 import {local} from '@/lib/host';
+import {claudeCodeName, subscriptions} from '@/lib/subscription-sign-in';
 import {moveTabFocus} from '@/lib/tab-keys';
 import {cn} from '@/lib/utils';
 
@@ -190,7 +191,8 @@ export function ConnectStep({
   const placeholder = keyPlaceholder(provider);
   const isBifrost = provider === BIFROST;
   const isSubscriptionProvider =
-    Boolean(local()) && (provider === 'anthropic' || provider === 'openai');
+    Boolean(subscriptions()) &&
+    (provider === 'anthropic' || provider === 'openai');
 
   const useSubscription = isSubscriptionProvider && authMode === 'subscription';
   const hasDetectedClaude =
@@ -200,7 +202,7 @@ export function ConnectStep({
 
   const cliProblem =
     useSubscription && provider === 'anthropic' && !busy
-      ? claudeCliIssue(error ? errorInfo : undefined)
+      ? claudeCliIssue(error ? errorInfo : undefined, Boolean(local()))
       : null;
 
   const chatGptProblem =
@@ -258,7 +260,7 @@ export function ConnectStep({
         <p className="mt-1.5 text-[14px] text-muted-soft">
           {showOthers
             ? 'Pick a provider to connect. You can add others later.'
-            : local()
+            : subscriptions()
               ? 'Pick a provider to get started. You can add others anytime.'
               : 'Paste an API key from your preferred provider.'}
         </p>
@@ -470,7 +472,7 @@ export function ConnectStep({
                   <p className="mt-1 max-w-[340px] text-[13px] leading-relaxed text-muted-soft">
                     {detectedClaudeSession
                       ? 'Reused your existing Claude Code sign-in on this device.'
-                      : 'Connected via your local Claude Code CLI.'}
+                      : `Connected via ${claudeCodeName()}.`}
                   </p>
 
                   <div className="mt-4 w-full divide-y divide-hairline-soft rounded-lg border border-hairline-soft bg-canvas/70 text-left text-[12.5px]">
@@ -547,7 +549,7 @@ export function ConnectStep({
                       (provider === 'anthropic'
                         ? hasDetectedClaude
                           ? 'Your local Claude Code CLI is already signed in. No browser sign-in needed.'
-                          : 'Uses your Claude Pro or Max subscription via your local Claude Code CLI.'
+                          : `Uses your Claude Pro or Max subscription via ${claudeCodeName()}.`
                         : 'Opens OpenAI in your browser to sign in with ChatGPT Plus or Pro.')}
                   </p>
 

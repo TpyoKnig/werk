@@ -9,6 +9,7 @@ import {
 import {createServer} from 'node:http';
 import type {AddressInfo} from 'node:net';
 
+import {APICallError} from 'ai';
 import {z} from 'zod';
 
 import type {Catalog, CatalogModel} from '../catalog.ts';
@@ -20,6 +21,8 @@ const ALLOWED_API_ORIGIN = new URL(RESOURCE).origin;
 const REGISTRATION_CLIENT_ID = 'dynamic_agent_client';
 const PLAN_SCOPE = 'chatgpt.tokens.use.direct';
 const DEFAULT_SIGN_IN_TIMEOUT_MS = 10 * 60 * 1000;
+/** How long OpenAI gets to answer once the user has approved the sign-in. */
+const EXCHANGE_TIMEOUT_MS = 30_000;
 const CLOCK_SKEW_SECONDS = 60;
 
 const randomToken = () => randomBytes(32).toString('base64url');
@@ -423,7 +426,11 @@ export async function chatgptSignIn(input: {
   signal: AbortSignal;
   hostId?: string;
   previous?: ChatGptOAuth;
-  openUrl: (url: string) => Promise<void>;
+  /**
+   * Shows the user the sign-in page. `submit` takes the address their browser ended on, for when it runs on another
+   * machine and can't reach this one's callback server; a retry then calls `openUrl` again with a new page.
+   */
+  openUrl: (url: string, submit: (callback: string) => void) => Promise<void>;
   timeoutMs?: number;
 }): Promise<ChatGptOAuth> {
   const controller = new AbortController();
@@ -570,6 +577,16 @@ export async function chatgptSignIn(input: {
     const target = pendingGrant;
     pendingGrant = undefined;
     target?.resolve({code: codes[0]!, clientId: clientId!, redirect});
+  };
+
+  const submit = (text: string) => {
+    if (!URL.canParse(text.trim())) {
+      throw new Error(
+        `Paste the full address your browser ended on. It starts with ${expected.href}.`,
+      );
+    }
+
+    complete(new URL(text.trim()), url => void input.openUrl(url, submit));
   };
 
   const exchangeRef: {current?: Promise<ChatGptOAuth>} = {};
@@ -732,7 +749,7 @@ export async function chatgptSignIn(input: {
               code_verifier: activeVerifier,
               redirect_uri: expected.href,
             },
-            signal,
+            AbortSignal.any([signal, AbortSignal.timeout(EXCHANGE_TIMEOUT_MS)]),
           );
 
           if (!token.refresh_token) throw new Error('Missing refresh token.');
@@ -819,6 +836,17 @@ export async function chatgptSignIn(input: {
         throw new Error(error.message, {cause});
       }
 
+      // `fetch` rejects with a TypeError when it can't connect, and with a TimeoutError when we give up on it.
+      if (
+        error instanceof TypeError ||
+        (error instanceof Error && error.name === 'TimeoutError')
+      ) {
+        throw new Error(
+          'Couldn’t reach OpenAI to finish signing in. Cancel, then sign in again.',
+          {cause: error},
+        );
+      }
+
       if (error instanceof Error) throw error;
       throw new Error('ChatGPT sign-in didn’t finish. Try again.');
     }
@@ -828,7 +856,7 @@ export async function chatgptSignIn(input: {
   exchange.catch(() => {});
 
   try {
-    await input.openUrl(url);
+    await input.openUrl(url, submit);
   } catch (error) {
     clearTimeout(deadline);
     controller.abort();
@@ -881,6 +909,19 @@ export async function chatgptRefresh(
       throw new Error(
         'Reconnect your ChatGPT subscription in Settings → Models.',
       );
+    }
+
+    const timedOut = error instanceof Error && error.name === 'TimeoutError';
+
+    // Trouble of OpenAI's own, which the turn tries again as it does for a model call.
+    if (error instanceof TokenRejected || (timedOut && !signal?.aborted)) {
+      throw new APICallError({
+        message: 'OpenAI couldn’t renew the ChatGPT sign-in.',
+        url: `${ISSUER}/api/accounts/oauth/token`,
+        requestBodyValues: {},
+        statusCode: error instanceof TokenRejected ? error.statusCode : 504,
+        cause: error,
+      });
     }
 
     if (error instanceof Error) throw error;
@@ -1184,6 +1225,39 @@ function assertAllowedChatGptUrl(input: Parameters<typeof fetch>[0]): void {
   }
 }
 
+/** What ends a reply; model output can't contain it, since quotes inside a JSON string are escaped. */
+const REPLY_END =
+  /"type"\s*:\s*"(?:response\.(?:completed|incomplete|failed)|error)"/;
+
+/** Fails a stream that closes before its reply ended, which would otherwise pass for a short but complete one. */
+function untilReplyEnds(
+  body: ReadableStream<Uint8Array>,
+): ReadableStream<Uint8Array> {
+  const decoder = new TextDecoder();
+  let tail = '';
+  let ended = false;
+
+  return body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        if (!ended) {
+          tail += decoder.decode(chunk, {stream: true});
+          ended = REPLY_END.test(tail);
+          tail = tail.slice(-64);
+        }
+
+        controller.enqueue(chunk);
+      },
+      flush(controller) {
+        if (!ended)
+          controller.error(
+            new Error('Stream closed: the reply ended unexpectedly'),
+          );
+      },
+    }),
+  );
+}
+
 export function createChatGptFetch(options: {
   getAccessToken: (forceRefresh?: boolean) => Promise<string>;
   extraBody?: Record<string, unknown>;
@@ -1297,6 +1371,21 @@ export function createChatGptFetch(options: {
       if (!contentType.includes('application/json')) {
         return collectResponsesSseToJson(response);
       }
+    }
+
+    if (
+      wantsStream &&
+      response.ok &&
+      response.body &&
+      response.headers
+        .get('content-type')
+        ?.toLowerCase()
+        .includes('text/event-stream')
+    ) {
+      return new Response(untilReplyEnds(response.body), {
+        status: response.status,
+        headers: response.headers,
+      });
     }
 
     return response;
