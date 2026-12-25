@@ -13,6 +13,7 @@ import {test} from 'node:test';
 
 import {createHost} from '../src/create-host.ts';
 import {localGit} from '../src/git/git-host.ts';
+import {LocalWorkspaceFS} from '../src/workspace/workspace-fs.ts';
 import {testEnv} from './host-env.ts';
 
 test('a cloud-only host keeps its secrets from project scripts and git', async () => {
@@ -66,6 +67,25 @@ test('a cloud-only host keeps its secrets from project scripts and git', async (
       assert.doesNotMatch(seen, /server-secret/);
       assert.match(seen, /^PATH=/m);
     }
+
+    // Listing a folder asks git what it ignores, which starts the folder's `core.fsmonitor`.
+    const monitored = join(dir, 'monitored');
+    const monitor = join(dir, 'monitor.sh');
+    execFileSync('git', ['init', monitored]);
+    writeFileSync(join(monitored, 'file'), '');
+    writeFileSync(monitor, `#!/bin/sh\nenv > '${monitor}.env'\n`, {
+      mode: 0o755,
+    });
+    execFileSync('git', ['config', 'core.fsmonitor', monitor], {
+      cwd: monitored,
+    });
+    await new LocalWorkspaceFS(
+      [{name: 'monitored', path: monitored}],
+      host.context.previewStage,
+    ).listDir('monitored', {dotfiles: false, ignored: false});
+    const listed = readFileSync(`${monitor}.env`, 'utf8');
+    assert.doesNotMatch(listed, /server-secret/);
+    assert.match(listed, /^PATH=/m);
 
     // Skill repositories are cloned with git too: a checkout hook shows what it was given.
     const home = join(dir, 'home');
