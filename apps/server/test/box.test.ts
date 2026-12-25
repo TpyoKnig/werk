@@ -151,6 +151,50 @@ test('commands stream, keep their exit code and stderr, time out and can be stop
     fetched.mock.calls.map(c => String(c.arguments[0])),
     [`${url}${CLOUD_PROVIDER_EXEC_STREAM_PATH}`],
   );
+
+  // Scale fetch's header deadline down: an unlimited command must outlive it without losing its result.
+  // Real time is required here: fake JS timers cannot advance the shell process or HTTP socket.
+  fetched.mock.restore();
+  const realFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(), 200);
+
+    try {
+      return await realFetch(input, {
+        ...init,
+        signal: init?.signal
+          ? AbortSignal.any([init.signal, deadline.signal])
+          : deadline.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+  const cloud = boxProvider({url, token: TOKEN, root}).forProject!('exec');
+
+  for (const opts of [
+    undefined,
+    {},
+    {timeoutMs: undefined},
+    {timeoutMs: 0},
+    {timeoutMs: 600_000},
+  ]) {
+    const ran = await cloud.exec(
+      sandbox.box!,
+      'printf start; sleep 0.4; printf end',
+      opts,
+    );
+
+    assert.equal(ran.stdout, 'startend');
+    assert.equal(ran.exitCode, 0);
+  }
+
+  const short = await cloud.exec(sandbox.box!, 'printf short', {
+    timeoutMs: 5_000,
+  });
+
+  assert.equal(short.stdout, 'short');
 });
 
 test('files are read and written in the box, binary ones and missing ones too', async () => {

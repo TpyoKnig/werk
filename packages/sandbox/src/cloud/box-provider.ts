@@ -96,7 +96,9 @@ export function boxProvider({
       isBoxStoppedError: undefined,
       previewUrl: undefined,
       async exec(id, command, opts) {
-        const long = (opts?.timeoutMs ?? 0) > STREAM_OVER_MS;
+        // No timeout means unlimited, which `fetch` would give up on while waiting for headers.
+        const long =
+          opts?.timeoutMs === undefined || opts.timeoutMs > STREAM_OVER_MS;
 
         return remote
           .exec(
