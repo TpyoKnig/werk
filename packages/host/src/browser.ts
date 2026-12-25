@@ -198,6 +198,12 @@ const BROWSER_INSTRUCTIONS = `Drive the built-in browser with these 4 tools:
 
 Batch aggressively: combine \`page.open(url)\`, form fills, clicks, pagination loops, modal confirmations, waits, and DOM extraction into a single \`browser_run\` call instead of splitting sequential steps across turns. Avoid \`page.sleep()\`; wait on real DOM signals.`;
 
+/** Without `browser_run` nothing can click or type. */
+const NO_SCRIPT_INSTRUCTIONS = `Read pages in the built-in browser with these 3 tools:
+- \`browser_open\`: open a URL and read the page.
+- \`browser_read\`: read the current page (returns a compact diff on the same URL unless \`full: true\`; pass \`selector\` to read just one region, e.g. "main").
+- \`browser_screenshot\`: capture a PNG of the visible viewport.`;
+
 const clip = (text: string, max: number) =>
   text.length <= max
     ? text
@@ -609,11 +615,14 @@ function browserTool<S extends z.ZodType>(
 export function browserTools({
   browser,
   onOpen,
+  noScripts,
 }: {
   browser: BrowserControl;
   /** @deprecated Screenshots now go to the OS temp dir to avoid double-storing in threadDir. */
   threadDir?: string;
   onOpen?: () => void;
+  /** Leaves out `browser_run`, whose script would run in this process. */
+  noScripts?: boolean;
 }): ExtraTools {
   let lastRead: {url: string; text: string} | null = null;
 
@@ -663,8 +672,7 @@ export function browserTools({
       summary: ({url}) => url,
     }),
     browser_read: browserTool('browser_read', true, {
-      description:
-        'Read the page open in the built-in browser: its text, with interactive elements numbered as [ref] for browser_run (plus states like checked, disabled, expanded, dropdown options, and open dialogs). Returns only changes since the last read on the same URL unless full is true. Pass selector to read only one region (e.g. "main").',
+      description: `Read the page open in the built-in browser: its text, with interactive elements numbered as [ref]${noScripts ? '' : ' for browser_run'} (plus states like checked, disabled, expanded, dropdown options, and open dialogs). Returns only changes since the last read on the same URL unless full is true. Pass selector to read only one region (e.g. "main").`,
       schema: z.object({
         full: z
           .boolean()
@@ -758,13 +766,19 @@ export function browserTools({
     }),
   };
 
+  if (noScripts) delete tools.browser_run;
+
   const namespace: ToolNamespace = {
     name: NAMESPACE,
-    summary:
-      "The app's built-in browser, which the user sees in a tab of this thread: open pages, read them, run multi-step browser scripts (click, type, navigate, wait, eval), take screenshots",
-    instructions: BROWSER_INSTRUCTIONS,
+    summary: noScripts
+      ? "The app's built-in browser: open pages, read them, take screenshots"
+      : "The app's built-in browser, which the user sees in a tab of this thread: open pages, read them, run multi-step browser scripts (click, type, navigate, wait, eval), take screenshots",
+    instructions: noScripts ? NO_SCRIPT_INSTRUCTIONS : BROWSER_INSTRUCTIONS,
     tools,
   };
+
+  const intro = `n8n Werk has a built-in browser the user sees in a tab of this thread, with persistent sign-ins.`;
+  const elsewhere = `Never use the browser for a service that has a connected MCP server (even if its sign-in expired - call \`werk_mcp\` with \`action: "sign_in"\` so the user can sign in here), unless the task specifically needs the page itself (e.g. visual inspection, or a step the MCP tools don't support).`;
 
   return {
     tools: {},
@@ -773,11 +787,14 @@ export function browserTools({
       {
         slot: 'app',
         title: 'Browser',
-        body: `n8n Werk has a built-in browser the user sees in a tab of this thread, with persistent sign-ins. Drive it with the 4 tools in the tool catalog's ${NAMESPACE} namespace (\`browser_open\`, \`browser_read\`, \`browser_run\`, \`browser_screenshot\`):
+        body: noScripts
+          ? `${intro} The tool catalog's ${NAMESPACE} namespace opens, reads and screenshots pages (\`browser_open\`, \`browser_read\`, \`browser_screenshot\`); nothing there clicks or types.
+- ${elsewhere}`
+          : `${intro} Drive it with the 4 tools in the tool catalog's ${NAMESPACE} namespace (\`browser_open\`, \`browser_read\`, \`browser_run\`, \`browser_screenshot\`):
 - Prefer \`browser_run\` to batch multi-step flows into as few calls as possible. Combine \`page.open(url)\`, form fills, clicks, pagination loops, modal confirmations, waits, and DOM extraction in one script instead of splitting them across turns. Always pass a short \`title\`.
 - Wait on real DOM signals with \`page.waitFor\`, \`page.waitForText\`, or \`page.waitForFunction\` instead of \`page.sleep()\`; avoid fixed sleeps.
 - Use \`browser_open\` when you need to inspect an unknown page first before deciding what to do, and \`browser_read\` (returns only changes on the same URL unless \`full: true\`, with optional \`selector\`) to re-read without re-opening. Go straight to a direct URL when you know it.
-- Never use the browser for a service that has a connected MCP server (even if its sign-in expired - call \`werk_mcp\` with \`action: "sign_in"\` so the user can sign in here), unless the task specifically needs the page itself (e.g. visual inspection, or a step the MCP tools don't support). Use the browser for web apps you're working on, pages to read, sites with no connected MCP or API, or UI-only steps.`,
+- ${elsewhere} Use the browser for web apps you're working on, pages to read, sites with no connected MCP or API, or UI-only steps.`,
       },
     ],
   };

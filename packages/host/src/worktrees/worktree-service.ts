@@ -1895,7 +1895,7 @@ export function worktreeService(ctx: AppContext) {
     if (!own.length) return {};
 
     if (placement === 'cloud') {
-      const token = ctx.cloud.gitToken;
+      const token = ctx.cloud.gitToken('github.com');
       const slug = projectGitHubSlug(p);
       if (!token || !slug) return {};
 

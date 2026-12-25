@@ -34,7 +34,7 @@ export class CloudGit {
   constructor(
     private readonly box: CloudSandbox,
     private readonly lock?: CloudLock,
-    private readonly gitToken?: () => string | undefined,
+    private readonly githubToken?: () => string | undefined,
   ) {}
 
   /** Runs work holding the box's repository folders. */
@@ -396,7 +396,7 @@ export class CloudGit {
 
   /** The pull request opened from the first repository's branch, via GitHub's API using the account's token. */
   async branchPr(): Promise<BranchPr | null> {
-    const token = this.gitToken?.();
+    const token = this.githubToken?.();
     if (!token) return null;
     const g = new Git(this.box.git);
 

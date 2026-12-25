@@ -80,9 +80,17 @@ export class ScriptRunner {
   private readonly store: WorkspaceStore;
   private readonly onChanged: (projectId: string) => void;
 
-  constructor(store: WorkspaceStore, onChanged: (projectId: string) => void) {
+  /** Why scripts and hooks can't run here: they'd run in this process's own machine. */
+  private readonly refusal: string | undefined;
+
+  constructor(
+    store: WorkspaceStore,
+    onChanged: (projectId: string) => void,
+    {refusal}: {refusal?: string} = {},
+  ) {
     this.store = store;
     this.onChanged = onChanged;
+    this.refusal = refusal;
   }
 
   /** All known run states for a checkout, keyed by script or hook id. */
@@ -366,6 +374,7 @@ export class ScriptRunner {
     command: string,
     extraEnv?: Record<string, string>,
   ): ActiveRun {
+    if (this.refusal) throw new Error(this.refusal);
     const mounts = this.store.checkoutMounts(place);
     const cwd = mounts[0]?.path;
     if (!cwd)

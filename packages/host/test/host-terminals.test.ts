@@ -6,7 +6,11 @@ import {after, test} from 'node:test';
 
 import {localBoxes} from '@n8n-werk/sandbox';
 
-import {CredentialRequests, newNonce} from '../src/terminals/git-credential';
+import {
+  CredentialRequests,
+  gitCredentialEnv,
+  newNonce,
+} from '../src/terminals/git-credential';
 import {HostTerminals, type ShellTarget} from '../src/terminals/host-terminals';
 
 const root = mkdtempSync(join(tmpdir(), 'loop-terminals-'));
@@ -40,7 +44,11 @@ test('a request with another nonce is shown, not answered', () => {
 });
 
 /** Opens a tab on a local stand-in machine and collects what its shell prints, as a client would. */
-async function openShell(gitToken: string | undefined) {
+async function openShell(
+  gitToken: string | undefined,
+  origins = ['https://github.com'],
+  tokenHost = () => 'github.com',
+) {
   const boxes = localBoxes(root);
   const box = await boxes.create({labels: {}});
   const openPty = boxes.openPty;
@@ -57,7 +65,9 @@ async function openShell(gitToken: string | undefined) {
   const target: ShellTarget = {
     folder: {name: 'repo', path: root},
     open: spec => openPty(box, spec),
-    gitToken: () => gitToken,
+    gitToken: host => (host === tokenHost() ? gitToken : undefined),
+    gitTokenHost: tokenHost,
+    gitOrigins: async () => origins,
   };
 
   const tab = terminals.openTerminal(place, target, 'thread-1');
@@ -70,7 +80,12 @@ async function openShell(gitToken: string | undefined) {
     assert.ok(seen(), `${what}; got: ${JSON.stringify(out)}`);
   };
 
+  /** Input typed before the shell is there is dropped: its first output says it is. */
+  const started = () =>
+    until(() => /\$|%|#/.test(out), 'the shell printed its prompt');
+
   return {
+    started,
     terminals,
     tab,
     id: tab.terminalId,
@@ -81,11 +96,57 @@ async function openShell(gitToken: string | undefined) {
   };
 }
 
+/** What `git credential fill` gets for a host, asked exactly as `git push` asks. */
+const fill = (host: string) =>
+  `printf "protocol=https\\nhost=${host}\\n\\n" | GIT_TERMINAL_PROMPT=0 git credential fill | sed s/password=/PW:/; echo DONE-$((40+2))\n`;
+
+test("the token is offered only to its own host, among the project's repositories", async () => {
+  const token = 'other_host_token_456';
+  let tokenHost = 'git.example.test';
+  const s = await openShell(
+    token,
+    ['https://git.example.test', 'https://github.com'],
+    () => tokenHost,
+  );
+
+  try {
+    await s.started();
+    s.terminals.write(s.id, fill('git.example.test'));
+    await s.until(() => s.output().includes('DONE-42'), 'the command finished');
+    assert.match(s.output(), new RegExp(`PW:${token}`));
+
+    const getsNothing = async (other: string) => {
+      const from = s.output().length;
+      s.terminals.write(s.id, fill(other));
+      await s.until(
+        () => s.output().slice(from).includes('DONE-42'),
+        `${other} was asked`,
+      );
+      assert.doesNotMatch(s.output().slice(from), new RegExp(token));
+    };
+
+    // Not GitHub, where the project also has a repository, nor a name that only starts like the token's host.
+    await getsNothing('github.com');
+    await getsNothing('git.example.test.evil.test');
+
+    // The token is moved to another host while the shell runs: the hosts it was set up for get nothing.
+    tokenHost = 'github.com';
+    await getsNothing('git.example.test');
+  } finally {
+    s.terminals.shutdown();
+  }
+});
+
+test('a project with no repository to clone gets no credential helper', () => {
+  assert.deepEqual(gitCredentialEnv(newNonce(), []), {});
+});
+
 test('git in a host terminal gets the GitHub token from the host, which the shell never shows or keeps', async () => {
   const token = 'ghp_test_token_123';
   const s = await openShell(token);
 
   try {
+    await s.started();
     // `git credential fill` asks the helpers exactly as `git push` does, and prints what they answered.
     s.terminals.write(
       s.id,
@@ -147,6 +208,7 @@ test('without a token, git is told nothing and the terminal says where to add on
   const s = await openShell(undefined);
 
   try {
+    await s.started();
     s.terminals.write(
       s.id,
       'printf "protocol=https\\nhost=github.com\\n\\n" | GIT_TERMINAL_PROMPT=0 git credential fill; echo DONE-$((40+2))\n',
@@ -154,7 +216,10 @@ test('without a token, git is told nothing and the terminal says where to add on
 
     await s.until(() => s.output().includes('DONE-42'), 'the command finished');
 
-    assert.match(s.output(), /No GitHub token: add one in Settings/);
+    assert.match(
+      s.output(),
+      /No git token for github\.com: add one in Settings/,
+    );
     assert.doesNotMatch(s.output(), /password=/);
 
     // A snapshot lines up with what was pushed: the same text, ending at the same place.

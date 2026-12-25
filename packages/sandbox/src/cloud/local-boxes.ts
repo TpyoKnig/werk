@@ -179,6 +179,12 @@ export function localBoxes(root: string): CloudProvider & {
   };
 }
 
+/** A project's id names a folder that is later deleted whole, so it can't reach outside its parent. */
+export function assertProjectId(projectId: string): void {
+  if (!/^[\w-]+$/.test(projectId))
+    throw new Error(`Can't make a folder for project ${projectId}.`);
+}
+
 /**
  * `localBoxes` for a server with several projects: each gets a folder of its own under `root`, so deleting one leaves
  * the others' checkouts alone, and repositories of the same name don't share one.
@@ -198,9 +204,7 @@ export function localMachines(root: string): CloudProvider {
     forProject(projectId) {
       const known = projects.get(projectId);
       if (known) return known;
-      // It names a folder that is later deleted whole.
-      if (!/^[\w-]+$/.test(projectId))
-        throw new Error(`Can't make a folder for project ${projectId}.`);
+      assertProjectId(projectId);
       const dir = path.join(root, projectId);
       const boxes = localBoxes(dir);
       const provider: CloudProvider = {

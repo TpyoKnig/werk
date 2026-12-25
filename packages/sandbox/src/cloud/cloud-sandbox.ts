@@ -102,7 +102,7 @@ export interface CloudSandboxOptions {
   /** Called with a new box's id so the host can save it with the thread. */
   onBox?: (id: string) => void;
   /** For cloning and pushing private repositories. Sent with each git call; never written into the repository. */
-  gitToken?: string | (() => string | undefined);
+  gitToken?: (host: string) => string | undefined;
   labels?: Record<string, string>;
   /** Machine size tier (`small` | `medium` | `large`) used when creating a new box. */
   size?: 'small' | 'medium' | 'large';
@@ -420,6 +420,33 @@ export class CloudSandbox implements Sandbox {
 
       return fn(nextId);
     }
+  }
+
+  /**
+   * The web origins the repositories are cloned from, e.g. `https://git.example.com`. Wakes the machine first, which is
+   * when they're looked up.
+   */
+  async gitOrigins(): Promise<string[]> {
+    const root = this.parent ?? this;
+    await root.ready();
+
+    return root.webOrigins();
+  }
+
+  private webOrigins(): string[] {
+    return [
+      ...new Set(
+        this.origins.flatMap(url => {
+          try {
+            const {protocol, origin} = new URL(httpsRemote(url));
+
+            return /^https?:$/.test(protocol) ? [origin] : [];
+          } catch {
+            return [];
+          }
+        }),
+      ),
+    ];
   }
 
   /** An interactive shell on the machine, for a terminal tab; wakes the machine first. */
@@ -830,35 +857,26 @@ export class CloudSandbox implements Sandbox {
     await run(['config', 'user.email', 'agent@n8n-werk.local'], dir);
   }
 
-  /** Auth for the clone's host, given as git config through the environment so it's never saved in the repo. */
+  /**
+   * Auth for the origins the git token is for, and no others, given as git config through the environment so it's
+   * never saved in the repo.
+   */
   private gitEnv(): Record<string, string> {
-    const token =
-      typeof this.opts.gitToken === 'function'
-        ? this.opts.gitToken()
-        : this.opts.gitToken;
+    const signedIn = this.webOrigins().flatMap(origin => {
+      const token = this.opts.gitToken?.(new URL(origin).host);
 
-    if (!token) return {GIT_TERMINAL_PROMPT: '0'};
-    const origins = [
-      ...new Set(
-        this.origins.flatMap(url => {
-          try {
-            return [new URL(httpsRemote(url)).origin];
-          } catch {
-            return [];
-          }
-        }),
-      ),
-    ];
+      return token ? [{origin, token}] : [];
+    });
 
-    if (origins.length === 0) return {GIT_TERMINAL_PROMPT: '0'};
+    if (signedIn.length === 0) return {GIT_TERMINAL_PROMPT: '0'};
 
-    const basic = Buffer.from(`x-access-token:${token}`).toString('base64');
     const env: Record<string, string> = {
       GIT_TERMINAL_PROMPT: '0',
-      GIT_CONFIG_COUNT: String(origins.length),
+      GIT_CONFIG_COUNT: String(signedIn.length),
     };
 
-    origins.forEach((origin, i) => {
+    signedIn.forEach(({origin, token}, i) => {
+      const basic = Buffer.from(`x-access-token:${token}`).toString('base64');
       env[`GIT_CONFIG_KEY_${i}`] = `http.${origin}/.extraheader`;
       env[`GIT_CONFIG_VALUE_${i}`] = `Authorization: Basic ${basic}`;
     });

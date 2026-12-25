@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync, realpathSync, writeFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, realpathSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
@@ -535,6 +535,31 @@ test('dynamic gitToken getter picks up updated tokens', async () => {
     headers[1],
     `Authorization: Basic ${Buffer.from('x-access-token:second-secret').toString('base64')}`,
   );
+});
+
+test("the git token is for the web origins of the project's repositories, and no others", async () => {
+  const sandbox = new CloudSandbox({
+    provider: localBoxes(mkdtempSync(path.join(tmpdir(), 'loop-origins-'))),
+    repos: [
+      'git@git.example.test:team/app.git',
+      'https://git.example.test/team/other.git',
+      'https://user@code.example.test:8443/team/lib.git',
+      `file://${originRepo()}`,
+      null,
+    ].map((url, i) => ({
+      name: `repo${i}`,
+      origin: async () => (url ? {url} : null),
+    })),
+  });
+
+  // Nothing is cloned from made-up hosts: their folders are already there.
+  for (const {path: dir} of sandbox.checkouts.slice(0, 3))
+    mkdirSync(path.join(dir, '.git'), {recursive: true});
+
+  assert.deepEqual(await sandbox.view(sandbox.checkouts).gitOrigins(), [
+    'https://git.example.test',
+    'https://code.example.test:8443',
+  ]);
 });
 
 test('daytona execStreaming handles env+shell syntax, flushes tail logs on exit, and aborts on repeated poll errors', async () => {

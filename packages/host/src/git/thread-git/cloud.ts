@@ -24,9 +24,9 @@ export class CloudThreadGit implements ThreadGit {
   constructor(
     box: CloudSandbox,
     lock?: CloudLock,
-    gitToken?: () => string | undefined,
+    githubToken?: () => string | undefined,
   ) {
-    this.git = new CloudGit(box, lock, gitToken);
+    this.git = new CloudGit(box, lock, githubToken);
   }
 
   state(paths: string[]): Promise<GitState> {

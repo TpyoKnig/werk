@@ -108,6 +108,8 @@ export const SettingsUpdate = z.strictObject({
   daytonaApiKey: text(4096).nullable().optional(),
   daytonaApiUrl: text(2048).nullable().optional(),
   gitToken: text(4096).nullable().optional(),
+  /** The only host the git token is for. Empty, null or left out when a token is saved: github.com. */
+  gitTokenHost: text(255).nullable().optional(),
   /** Account-wide default for where new threads run when signed in. */
   defaultPlacement: ThreadPlacementDefault.optional(),
   /** Account-wide default cloud sandbox machine size. */

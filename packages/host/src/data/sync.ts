@@ -241,6 +241,13 @@ export function mergeAuthJson(
       if (typeof prev !== 'string' || prev.length === 0) {
         existingDaytona[field] = incomingVal;
         daytonaChanged = true;
+
+        // The host goes where its token goes.
+        if (field === 'gitToken') {
+          if (incoming.daytona.gitTokenHost)
+            existingDaytona.gitTokenHost = incoming.daytona.gitTokenHost;
+          else delete existingDaytona.gitTokenHost;
+        }
       }
     }
 

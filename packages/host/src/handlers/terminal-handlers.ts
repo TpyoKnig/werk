@@ -37,7 +37,9 @@ export function terminalHandlers(ctx: AppContext): TerminalHandlers {
     return {
       folder: {name: folder.name, path: folder.path},
       open: spec => box.openPty(spec),
-      gitToken: () => ctx.cloud.gitToken,
+      gitToken: host => ctx.cloud.gitToken(host),
+      gitTokenHost: () => ctx.cloud.gitTokenHost,
+      gitOrigins: () => box.gitOrigins(),
     };
   };
 
