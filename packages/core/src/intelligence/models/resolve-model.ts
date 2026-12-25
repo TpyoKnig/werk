@@ -14,6 +14,7 @@ import {providerHeadersFor} from './headers.ts';
 import {
   effectiveContextWindow,
   findApiKey,
+  markCustomEndpointModel,
   markSubscriptionModel,
   type ModelConfig,
   type ModelKeys,
@@ -129,6 +130,8 @@ export function resolveModel(
   if (subscription) {
     markSubscriptionModel(model, subscription.kind);
   }
+
+  if (keys.customEndpoint) markCustomEndpointModel(model);
 
   const fastAllowed =
     !subscription ||

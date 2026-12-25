@@ -7,7 +7,7 @@ import {
   writeFileAtomic,
   writeFileAtomicAsync,
 } from '../durable-file';
-import {fileVersion} from '../file-version';
+import {fileStamp} from '../file-version';
 import {
   mapWorktreePaths,
   resolveStoredDataPath,
@@ -41,7 +41,7 @@ export class WorkspaceFile implements DataBackend {
   };
 
   /** The version of the file this copy last read or wrote. */
-  private version = 0;
+  private version = '';
 
   constructor(
     /** The host's data folder. */
@@ -57,7 +57,7 @@ export class WorkspaceFile implements DataBackend {
 
   /** Whether another running copy of the app saved since this one last read or wrote; reads it in when it did. */
   changedOnDisk(): boolean {
-    if (fileVersion(this.path) === this.version) return false;
+    if (fileStamp(this.path) === this.version) return false;
 
     return this.read();
   }
@@ -127,7 +127,8 @@ export class WorkspaceFile implements DataBackend {
     // Not indented: it's rewritten whenever a turn starts or ends, and with hundreds of threads indenting doubles the
     // time and size. It still reads as JSON.
     writeFileAtomic(this.path, JSON.stringify(portable));
-    this.version = fileVersion(this.path);
+    // Another copy may have saved since, so there's no saying whose file is there now: read it again next time.
+    this.version = '';
   }
 
   private async saveAsync(): Promise<void> {
@@ -135,13 +136,20 @@ export class WorkspaceFile implements DataBackend {
       toPortable(p, this.dataDir),
     );
 
-    await writeFileAtomicAsync(this.path, JSON.stringify(portable));
-    this.version = fileVersion(this.path);
+    // Stamped before it takes the file's place: after, it could be another copy's save, which would then never be read.
+    let version = '';
+    await writeFileAtomicAsync(
+      this.path,
+      JSON.stringify(portable),
+      0o600,
+      tmp => (version = fileStamp(tmp)),
+    );
+    this.version = version;
   }
 
   /** Reads the file, migrating what an older copy wrote; false when it can't be read. */
   private read(): boolean {
-    this.version = fileVersion(this.path);
+    this.version = fileStamp(this.path);
     let parsed: Partial<StoredWorkspace>;
 
     try {

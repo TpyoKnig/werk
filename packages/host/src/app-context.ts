@@ -610,8 +610,12 @@ export class AppContext {
       },
     });
 
-    this.cloud = new CloudThreads(settings, store, env, event =>
-      push('cloudProgress', event),
+    this.cloud = new CloudThreads(
+      settings,
+      store,
+      env,
+      storage.documents,
+      event => push('cloudProgress', event),
     );
 
     this.terminals = new HostTerminals({

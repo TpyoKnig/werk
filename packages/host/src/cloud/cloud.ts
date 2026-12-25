@@ -15,6 +15,7 @@ import {
   type MachineFile,
 } from '@n8n-werk/sandbox';
 
+import type {DocumentStore} from '../data/storage';
 import {ProjectNotFoundError} from '../dispatcher';
 import type {HostEnv} from '../env';
 import {Git, git} from '../git/git';
@@ -23,6 +24,7 @@ import type {StoredWorktree} from '../sources';
 import type {SettingsStore} from '../stores/settings-store';
 import type {StoredProject, WorkspaceStore} from '../stores/workspace-store';
 import type {LiveRepo} from '../threads/turn-history';
+import {type PendingDelete, PendingDeletes} from './pending-deletes';
 
 /** Cloud is behind its feature flag and the flag is off. */
 export class CloudOffError extends Error {
@@ -56,14 +58,19 @@ export class CloudThreads {
   private readonly registry: CloudProviderRegistry;
   private providerKey: string | undefined;
   private cached: CloudProvider | undefined;
+  private readonly pendingDeletes: PendingDeletes;
+  /** Boxes this host is deleting right now, which may mean waiting for a set-up of the box to finish. */
+  private readonly underWay = new Set<string>();
 
   constructor(
     private readonly settings: SettingsStore,
     private readonly store: WorkspaceStore,
     private readonly env: HostEnv,
+    documents: DocumentStore,
     private readonly onProgress?: (event: CloudProgressEvent) => void,
     registry?: CloudProviderRegistry,
   ) {
+    this.pendingDeletes = new PendingDeletes(documents);
     this.registry =
       registry ?? new CloudProviderRegistry().register(daytonaProvider);
   }
@@ -115,8 +122,13 @@ export class CloudThreads {
     if (problem) throw new CloudSetupError(problem);
   }
 
-  /** The provider, made again when the settings behind it change; open machines are dropped with the old one. */
+  /** The provider, with its deletes recorded until done (`retryDeletes`). */
   provider(): CloudProvider {
+    return this.tracked(this.baseProvider());
+  }
+
+  /** Made again when the settings behind it change; open machines are dropped with the old one. */
+  private baseProvider(): CloudProvider {
     if (!this.enabled) throw new CloudOffError();
     if (this.env.cloudProvider) return this.env.cloudProvider;
     const conn = this.settings.daytona;
@@ -142,10 +154,82 @@ export class CloudThreads {
     return this.cached;
   }
 
+  private projectProvider(projectId: string): CloudProvider {
+    const provider = this.baseProvider();
+
+    return this.tracked(
+      provider.forProject?.(projectId) ?? provider,
+      projectId,
+    );
+  }
+
+  /** `provider`, recording each box it's asked to delete until the delete has happened. */
+  private tracked(provider: CloudProvider, projectId?: string): CloudProvider {
+    return {
+      ...provider,
+      delete: async boxId => {
+        await this.pendingDeletes.add({boxId, projectId});
+        await provider.delete(boxId);
+        await this.pendingDeletes.remove({boxId, projectId});
+      },
+    };
+  }
+
+  /**
+   * Runs `remove` with the box recorded before anything is waited for: its owner has let go of the id, so a quit would
+   * lose it. Retries leave it alone until `remove` settles.
+   */
+  private async recorded(
+    entry: PendingDelete | undefined,
+    remove: () => Promise<void>,
+  ): Promise<void> {
+    if (!entry) return remove();
+    void this.pendingDeletes.add(entry);
+    this.underWay.add(entry.boxId);
+
+    try {
+      await remove();
+    } finally {
+      this.underWay.delete(entry.boxId);
+    }
+  }
+
+  /** Tries again the deletes that failed, or that a quit cut off. Each stays recorded until it has happened. */
+  async retryDeletes(): Promise<void> {
+    if (!this.enabled || !(this.env.cloudProvider || this.settings.daytona))
+      return;
+
+    for (const {boxId, projectId} of await this.pendingDeletes.list()) {
+      if (this.underWay.has(boxId)) continue;
+
+      try {
+        // Where a project's boxes share a disk, deleting an old one once it has a new one would take the new one's files.
+        if (
+          projectId &&
+          this.baseProvider().forProject &&
+          (this.machines.has(projectId) ||
+            this.store.project(projectId)?.cloud?.boxId)
+        )
+          continue;
+
+        const provider = projectId
+          ? this.projectProvider(projectId)
+          : this.provider();
+
+        await provider.delete(boxId);
+      } catch (err) {
+        console.warn(
+          `Couldn't delete cloud box ${boxId}; will try again:`,
+          err,
+        );
+      }
+    }
+  }
+
   /** The project's machine, made or woken on first use. */
   machine(projectId: string): CloudSandbox {
     this.requireSetup();
-    const provider = this.provider();
+    const provider = this.projectProvider(projectId);
     const known = this.machines.get(projectId);
     if (known) return known;
     const project = this.requireProject(projectId);
@@ -285,7 +369,7 @@ export class CloudThreads {
 
   /** A URL reaching a port on the project's machine. */
   async previewUrl(projectId: string, port: number): Promise<string> {
-    const provider = this.provider();
+    const provider = this.projectProvider(projectId);
     if (!provider.previewUrl)
       throw new Error("This cloud provider can't forward ports.");
     const id = await this.machine(projectId).ready();
@@ -306,8 +390,12 @@ export class CloudThreads {
     if (meta?.worktreeId) return;
     const box = this.boxes.get(threadId);
     this.boxes.delete(threadId);
-    if (box) return box.destroy();
-    if (boxId) await this.provider().delete(boxId);
+    const id = box?.box ?? boxId;
+
+    await this.recorded(id ? {boxId: id} : undefined, async () => {
+      if (box) return box.destroy();
+      if (boxId) await this.provider().delete(boxId);
+    });
   }
 
   /** Deletes the project's machine and everything on it. */
@@ -316,8 +404,12 @@ export class CloudThreads {
     this.machines.delete(projectId);
     this.listeners.delete(projectId);
     this.activeProgress.delete(projectId);
-    if (machine) return machine.destroy();
-    if (boxId) await this.provider().delete(boxId);
+    const id = machine?.box ?? boxId;
+
+    await this.recorded(id ? {boxId: id, projectId} : undefined, async () => {
+      if (machine) return machine.destroy();
+      if (boxId) await this.projectProvider(projectId).delete(boxId);
+    });
   }
 
   /**
@@ -409,7 +501,7 @@ export class CloudThreads {
         ),
     ];
 
-    const home = posix.dirname(this.provider().workdir);
+    const home = posix.dirname(this.projectProvider(projectId).workdir);
     const out: MachineFile[] = [];
 
     for (const rel of chosen) {

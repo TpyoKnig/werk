@@ -18,6 +18,7 @@ import {useFeatureFlags} from '@/features/feature-flags';
 import type {TodosState} from '@/features/todos';
 import {host} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
+import {notify} from '@/lib/notify';
 
 import type {LinearData} from './linear-data';
 import {currentIssueId, linearTaskKey} from './linear-links';
@@ -78,7 +79,14 @@ export function TaskActions({
         <Button size="sm" variant="outline" onClick={browse}>
           Link from Linear
         </Button>
-        <Button size="sm" onClick={() => flags.set('todos', true)}>
+        <Button
+          size="sm"
+          onClick={() =>
+            void flags
+              .set('todos', true)
+              .catch((err: unknown) => notify(ipcErrorMessage(err), 'error'))
+          }
+        >
           Enable Tasks
         </Button>
       </>

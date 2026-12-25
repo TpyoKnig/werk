@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {mkdtempSync, rmSync} from 'node:fs';
-import {createServer} from 'node:http';
+import {createServer, type ServerResponse} from 'node:http';
 import type {AddressInfo} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -15,6 +15,7 @@ import {
   CLOUD_PROVIDER_PTY_WRITE_PATH,
   CLOUD_PROVIDER_RPC_PATH,
   type CloudProvider,
+  CloudSandbox,
   dispatchCloudProviderRpc,
   localBoxes,
   remoteCloudProvider,
@@ -35,6 +36,18 @@ export function runCloudProviderContract(
   }>,
 ): void {
   describe(`CloudProvider contract (${label})`, () => {
+    it('runs a command given no options', async () => {
+      const {provider, cleanup} = await factory();
+
+      try {
+        const id = await provider.create({labels: {suite: 'contract'}});
+        const result = await provider.exec(id, 'echo bare');
+        assert.equal(result.stdout.trim(), 'bare');
+      } finally {
+        await cleanup();
+      }
+    });
+
     it('supports lifecycle create, file I/O, stat, list, stop, start, and delete', async () => {
       const {provider, cleanup} = await factory();
 
@@ -338,6 +351,70 @@ runCloudProviderContract('remoteCloudProvider -> local-boxes', async () => {
 });
 
 describe('remoteCloudProvider hardening: keepalive pings, unexpected EOF, and PTY caps', () => {
+  const part = `${JSON.stringify({type: 'chunk', data: 'part'})}\n`;
+
+  const lost = /connection to the sandbox was lost/;
+
+  for (const [how, cut, said, onChunk = () => {}] of [
+    ['its stream ends without a result', res => res.end(part), lost],
+    ['its last line is cut off', res => res.end(`${part}{"type":"res`), lost],
+    [
+      'the connection is reset mid-stream',
+      res => res.write(part, () => res.socket?.resetAndDestroy()),
+      lost,
+    ],
+    [
+      'reading its output fails, which is not a lost connection',
+      res => res.end(part),
+      /no room for output/,
+      () => {
+        throw new Error('no room for output');
+      },
+    ],
+  ] as [string, (res: ServerResponse) => void, RegExp, (() => void)?][]) {
+    it(`does not run a command again when ${how}`, async () => {
+      let runs = 0;
+      // Enough of a server to get to the command, then a reply cut short, as a proxy's could be.
+      const server = createServer(async (req, res) => {
+        let body = '';
+        for await (const chunk of req) body += chunk;
+
+        if (req.url === CLOUD_PROVIDER_EXEC_STREAM_PATH) {
+          runs++;
+
+          return cut(res);
+        }
+
+        const {op} = JSON.parse(body) as {op: string};
+        const value = op === 'stat' ? {size: 0, mtimeMs: 0} : null;
+        res.end(JSON.stringify({ok: true, value}));
+      });
+
+      await new Promise<void>(resolve =>
+        server.listen(0, '127.0.0.1', resolve),
+      );
+      const {port} = server.address() as AddressInfo;
+
+      try {
+        const sandbox = new CloudSandbox({
+          provider: remoteCloudProvider({
+            serverUrl: `http://127.0.0.1:${port}`,
+            token: 'test-token',
+          }),
+          repos: [{name: 'app', origin: async () => null}],
+          boxId: 'known',
+          wakeRetryDelayMs: 10,
+        });
+
+        await assert.rejects(sandbox.exec('touch x', {onChunk}), said);
+        assert.equal(runs, 1);
+      } finally {
+        server.close();
+        server.closeAllConnections();
+      }
+    });
+  }
+
   it('ignores ping frames and reports exit code 1 (not 0) on unexpected PTY stream EOF', async () => {
     const server = createServer((req, res) => {
       if (req.url === CLOUD_PROVIDER_PTY_OPEN_PATH) {

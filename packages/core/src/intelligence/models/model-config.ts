@@ -110,9 +110,30 @@ export function subscriptionKindOf(
     : undefined;
 }
 
+/** How long a call to a custom endpoint waits for an answer: a self-hosted server may load the model on the first one. */
+export const CUSTOM_ENDPOINT_TIMEOUT_MS = 180_000;
+
+const customEndpointModels = new WeakSet<object>();
+
+/** Whether a model created by `resolveModel` is served by the user's own custom endpoint. */
+export function isCustomEndpointModel(
+  model: LanguageModel | undefined,
+): boolean {
+  return Boolean(
+    model && typeof model === 'object' && customEndpointModels.has(model),
+  );
+}
+
+/** Tags a resolved LanguageModel as served by a custom endpoint. */
+export function markCustomEndpointModel(model: LanguageModel): void {
+  if (model && typeof model === 'object') customEndpointModels.add(model);
+}
+
 /** What a model connects with: the key and endpoint of its credential, or keys by provider id. */
 export interface ModelKeys {
   providers?: Record<string, string | undefined>;
+  /** The key and endpoint are a custom endpoint's: calls wait longer for it to answer. */
+  customEndpoint?: boolean;
   /** The model's own key, e.g. from its credential. Wins over `providers` and the environment. */
   model?: string;
   /** Endpoint from the model's credential; overrides the model's own base URL. */

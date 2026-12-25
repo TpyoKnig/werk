@@ -4,10 +4,11 @@ import {execFileSync, spawn} from 'node:child_process';
 import {existsSync, mkdirSync, readFileSync, unlinkSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {createServer} from 'node:net';
-import {homedir} from 'node:os';
 import {dirname, join} from 'node:path';
 
 import EmbeddedPostgres from 'embedded-postgres';
+
+import {devPgDir} from './dev-pg-dir.mjs';
 
 // macOS labels the Dock icon with the bundle name of the running binary, which in dev is
 // node_modules' Electron.app ("Electron"). Rename that bundle so dev shows "n8n Werk" too.
@@ -42,39 +43,6 @@ function findFreePort() {
       server.close(err => (err ? reject(err) : resolve(port)));
     });
   });
-}
-
-function devPgDirFor(product) {
-  if (process.platform === 'darwin') {
-    return join(
-      homedir(),
-      'Library',
-      'Application Support',
-      product,
-      'embedded-pg',
-    );
-  }
-
-  if (process.platform === 'win32') {
-    return join(
-      process.env.APPDATA || join(homedir(), 'AppData', 'Roaming'),
-      product,
-      'embedded-pg',
-    );
-  }
-
-  return join(
-    process.env.XDG_CONFIG_HOME || join(homedir(), '.config'),
-    product,
-    'embedded-pg',
-  );
-}
-
-function defaultDevPgDir() {
-  const werkDir = devPgDirFor('n8n Werk Dev');
-  const legacyDir = devPgDirFor('n8n Loop Dev');
-
-  return !existsSync(werkDir) && existsSync(legacyDir) ? legacyDir : werkDir;
 }
 
 function clearStalePid(pgDir) {
@@ -113,7 +81,7 @@ async function startDevPostgres() {
     };
   }
 
-  const databaseDir = defaultDevPgDir();
+  const databaseDir = devPgDir(process.argv);
   mkdirSync(databaseDir, {recursive: true, mode: 0o700});
   clearStalePid(databaseDir);
 

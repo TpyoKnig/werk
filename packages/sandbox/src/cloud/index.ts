@@ -15,7 +15,7 @@ export {
   isDaytonaBoxStoppedError,
 } from './daytona.ts';
 export {type PtySocket, type PtySocketFactory} from './daytona-pty.ts';
-export {localBoxes} from './local-boxes.ts';
+export {localBoxes, localMachines} from './local-boxes.ts';
 export {
   type BoxExecOptions,
   type BoxExecResult,

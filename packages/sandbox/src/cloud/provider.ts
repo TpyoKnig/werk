@@ -25,6 +25,13 @@ export interface BoxExecOptions {
   maxOutputBytes?: number;
 }
 
+/** The connection broke with a command under way. No status, so `CloudSandbox` doesn't run it again. */
+export function connectionLost(): SandboxError {
+  return new SandboxError(
+    'The connection to the sandbox was lost; the command may not have finished.',
+  );
+}
+
 /** An interactive shell to open on a box, at its terminal's size. */
 export interface BoxPtyOptions {
   /** Absolute directory inside the box the shell starts in. */
@@ -100,6 +107,11 @@ export interface CloudProvider {
   delete(id: string): Promise<void>;
   /** The folder in every box that workspaces go under. */
   readonly workdir: string;
+  /**
+   * The provider to use for one project, where boxes share a disk and so need a `workdir` each. Absent, every box has a
+   * disk of its own.
+   */
+  forProject?(projectId: string): CloudProvider;
   /**
    * Whether an error from a provider call means the box is stopped, asleep, unreachable or mid-start
    * and should be woken/restarted and retried by `CloudSandbox`.

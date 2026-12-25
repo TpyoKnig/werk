@@ -10,6 +10,7 @@ import {
   type BoxPty,
   type BoxPtyOptions,
   type CloudProvider,
+  connectionLost,
   notFound,
   SandboxError,
 } from './provider.ts';
@@ -254,7 +255,8 @@ export async function dispatchCloudProviderRpc(
         >?,
       ];
 
-      return provider.exec(id, command, opts);
+      // No options arrive as JSON's `null`, which providers' own default doesn't cover.
+      return provider.exec(id, command, opts ?? {});
     }
 
     case 'readFile':
@@ -310,7 +312,10 @@ async function readNdjsonStream<T>(
 
   try {
     while (true) {
-      const {done, value} = await reader.read();
+      // A reset connection reads as a stopped box, which would run the command again.
+      const {done, value} = await reader.read().catch(() => {
+        throw connectionLost();
+      });
 
       if (value) {
         buf += decoder.decode(value, {stream: !done});
@@ -330,7 +335,20 @@ async function readNdjsonStream<T>(
 
       if (done) {
         const tail = (buf + decoder.decode()).trim();
-        if (tail) onFrame(JSON.parse(tail) as T);
+
+        if (tail) {
+          let frame: T;
+
+          // A last line with no newline may have been cut off with the connection.
+          try {
+            frame = JSON.parse(tail) as T;
+          } catch {
+            throw connectionLost();
+          }
+
+          onFrame(frame);
+        }
+
         break;
       }
     }
@@ -498,16 +516,15 @@ export function remoteCloudProvider(
               } else if (frame.type === 'error') {
                 streamErr = deserializeCloudProviderError(frame);
               }
+            }).catch(err => {
+              // Once the result is in, nothing after it matters.
+              if (!finalResult) throw err;
             });
 
             if (streamErr) throw streamErr;
 
-            if (!finalResult) {
-              throw new SandboxError(
-                'Cloud sandbox exec stream ended before returning a result.',
-                502,
-              );
-            }
+            // The command may have run, so this isn't an error to try again.
+            if (!finalResult) throw connectionLost();
 
             return finalResult;
           }

@@ -113,6 +113,141 @@ describe('callRemoteHost', () => {
   });
 });
 
+/** A transport whose first call is held until `release`, then answered with `status`; later ones succeed. */
+function typingTransport(status: number) {
+  const sent: string[] = [];
+  let release = () => {};
+  const held = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  let left = () => {};
+  const firstLeft = new Promise<void>(resolve => {
+    left = resolve;
+  });
+  let unauthorized = 0;
+
+  const transport = new HttpHostTransport({
+    base: 'https://cloud.test',
+    token: 'tok-1',
+    hangOnUnauthorized: true,
+    onUnauthorized: () => unauthorized++,
+    fetch: async (_url, init) => {
+      const {args} = JSON.parse(String(init?.body)) as {
+        args: [string, string];
+      };
+      sent.push(args[1]);
+
+      // The first call is the slowest, as when a later one takes another connection.
+      if (sent.length === 1) {
+        left();
+        await held;
+
+        return new Response(JSON.stringify({ok: true}), {status});
+      }
+
+      return new Response(JSON.stringify({ok: true}));
+    },
+  });
+
+  return {
+    transport,
+    sent,
+    firstLeft,
+    release,
+    unauthorized: () => unauthorized,
+    type: (data: string) => transport.call('terminalWrite', ['t1', data]),
+  };
+}
+
+describe('HttpHostTransport terminal input', () => {
+  it('sends a terminal’s keystrokes in order, one call at a time', async () => {
+    const {sent, firstLeft, release, type} = typingTransport(200);
+    const typed = [type('a')];
+    await firstLeft;
+    typed.push(...[...'bcdef'].map(type));
+    release();
+
+    await Promise.all(typed);
+    assert.deepEqual(sent, ['a', 'bcdef']);
+  });
+
+  it('forgets a terminal once its input is sent', async () => {
+    const {transport, release, type} = typingTransport(200);
+    release();
+
+    await type('a');
+    assert.equal(transport['input'].size, 0);
+  });
+
+  it('drops what waited behind a failed call, except Ctrl-C', async () => {
+    const {sent, firstLeft, release, type} = typingTransport(502);
+    const first = type('rm -rf /tmp/x/');
+    await firstLeft;
+    const rest = [type('cache'), type('\r')];
+    const interrupt = type('\x03');
+    release();
+
+    await Promise.all(
+      [first, ...rest].map(call => assert.rejects(call, /502/)),
+    );
+    await interrupt;
+    await type('ls\r');
+    assert.deepEqual(sent, ['rm -rf /tmp/x/', '\x03', 'ls\r']);
+  });
+
+  // A call that hangs never settles, so only the timeout ends the test.
+  it(
+    'keeps sending after a 401, though other calls hang on one',
+    {timeout: 5_000},
+    async () => {
+      const {sent, release, unauthorized, type} = typingTransport(401);
+      const first = type('a');
+      release();
+
+      await assert.rejects(first, /session expired/i);
+      await type('b');
+      assert.equal(unauthorized(), 1);
+      assert.deepEqual(sent, ['a', 'b']);
+    },
+  );
+
+  it('gives up on a call with no answer after 10 s, so typing goes on', async t => {
+    const deadlines: {ms: number; abort: AbortController}[] = [];
+    t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+      const abort = new AbortController();
+      deadlines.push({ms, abort});
+
+      return abort.signal;
+    });
+    let left = () => {};
+    const firstLeft = new Promise<void>(resolve => (left = resolve));
+    let calls = 0;
+    const transport = new HttpHostTransport({
+      base: 'https://cloud.test',
+      token: 'tok-1',
+      fetch: async (_url, init) => {
+        if (++calls > 1) return new Response(JSON.stringify({ok: true}));
+        left();
+
+        return new Promise<Response>((_, reject) =>
+          init?.signal?.addEventListener('abort', () =>
+            reject(new Error('gave up')),
+          ),
+        );
+      },
+    });
+
+    const first = transport.call('terminalWrite', ['t1', 'a']);
+    await firstLeft;
+    deadlines[0]!.abort.abort();
+
+    await assert.rejects(first, /gave up/);
+    await transport.call('terminalWrite', ['t1', 'b']);
+    assert.equal(deadlines[0]!.ms, 10_000);
+    assert.equal(calls, 2);
+  });
+});
+
 describe('HttpHostTransport SSE', () => {
   it('streams pushes, unwraps event batches, and fires onReconnect after drop', async () => {
     const pushes: Array<{name: string; payload: unknown}> = [];

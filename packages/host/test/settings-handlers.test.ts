@@ -158,6 +158,21 @@ test('Retry tests the candidate on the saved endpoint, then saves without reload
   assert.equal(state.broadcastSession.mock.callCount(), 0);
 });
 
+test('Retry gives a custom endpoint as long to load a model as the other checks do', async t => {
+  const state = await setup(true, true);
+  const deadlines: number[] = [];
+  const real = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+    deadlines.push(ms);
+
+    return real(ms);
+  });
+  t.mock.method(globalThis, 'fetch', async () => accepted());
+
+  await state.handler.testModelKey(state.modelId, 'replacement-key');
+  assert.equal(deadlines[0], 180_000);
+});
+
 test('a failed Retry leaves the saved credential and transcript untouched', async t => {
   const state = await setup();
   const before = readFileSync(join(state.dir, 'settings.json'), 'utf8');

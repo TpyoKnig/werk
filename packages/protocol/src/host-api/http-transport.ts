@@ -14,6 +14,15 @@ export const SSE_MAX_RETRY_MS = 15_000;
 /** If the event stream sends zero bytes for this long (server pings every 25s), assume a half-open socket and reconnect. */
 export const SSE_STALL_MS = 60_000;
 
+/** A keystroke call with no answer by now is given up on. It bounds how long a Ctrl-C can wait behind it. */
+const INPUT_TIMEOUT_MS = 10_000;
+
+/** Ctrl-C, as a terminal sends it. */
+const INTERRUPT = '\x03';
+
+/** The most `terminalWrite` accepts in one call. */
+const MAX_INPUT = 1_000_000;
+
 export interface HttpHostEndpoint {
   /** Base URL (e.g. `https://host.example.com`), or empty string for same-origin browser requests. */
   base: string;
@@ -138,6 +147,11 @@ export class HttpHostTransport {
   private sseAbort: AbortController | undefined;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private stopped = false;
+  /** Per terminal: the latest input call, and what's waiting to go in it if it hasn't left yet. */
+  private readonly input = new Map<
+    string,
+    {sent: Promise<unknown>; waiting?: [id: string, data: string]}
+  >();
 
   constructor(private readonly opts: HttpHostTransportOptions) {}
 
@@ -146,11 +160,73 @@ export class HttpHostTransport {
     args: unknown[] = [],
     signal?: AbortSignal,
   ): Promise<T> {
+    if (name === 'terminalWrite') {
+      const [id, data] = args as [string, string];
+
+      return this.type(id, data) as Promise<T>;
+    }
+
+    return this.send<T>(name, args, signal);
+  }
+
+  /**
+   * Calls can overtake each other on the way, which scrambles typing, so a terminal's input goes one call at a time.
+   * What's typed while one is out goes together in the next.
+   *
+   * A call that fails takes what was waiting behind it with it: sending the rest, Enter included, could run a command
+   * with a piece missing. Ctrl-C can't run anything, so it is sent either way.
+   */
+  private type(id: string, data: string): Promise<unknown> {
+    const last = this.input.get(id);
+    const waiting = last?.waiting;
+    const interrupt = data === INTERRUPT;
+
+    if (!interrupt && waiting && waiting[1].length + data.length <= MAX_INPUT) {
+      waiting[1] += data;
+
+      return last.sent;
+    }
+
+    const next: [string, string] = [id, data];
+    const before = last?.sent ?? Promise.resolve();
+    const entry = {
+      waiting: next as [string, string] | undefined,
+      sent: (interrupt ? before.catch(() => undefined) : before).then(() => {
+        entry.waiting = undefined;
+
+        return this.send(
+          'terminalWrite',
+          next,
+          AbortSignal.timeout(INPUT_TIMEOUT_MS),
+        );
+      }),
+    };
+
+    this.input.set(id, entry);
+
+    // Forgotten once nothing waits on it: every terminal has a new id, so they'd pile up. After a failure, everything
+    // behind it is dropped first, and what's typed next starts afresh.
+    const forget = () => {
+      if (this.input.get(id) === entry) this.input.delete(id);
+    };
+
+    void entry.sent.then(forget, forget);
+
+    return entry.sent;
+  }
+
+  private send<T>(
+    name: string,
+    args: unknown[],
+    signal?: AbortSignal,
+  ): Promise<T> {
     return callRemoteHost<T>(this.opts, name, args, {
       signal,
       onUnauthorized: this.opts.onUnauthorized,
       onOutdated: this.opts.onOutdated,
-      hangOnUnauthorized: this.opts.hangOnUnauthorized,
+      // A call that never settles would hold back everything typed after it.
+      hangOnUnauthorized:
+        name !== 'terminalWrite' && this.opts.hangOnUnauthorized,
     });
   }
 

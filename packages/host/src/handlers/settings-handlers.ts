@@ -623,8 +623,14 @@ export function settingsHandlers(
         );
       }
 
+      const {customEndpoint} = connection.keys;
+
       await testModelConnection(
-        resolveModel(minimalReasoning(config), {model: apiKey}, {}),
+        resolveModel(
+          minimalReasoning(config),
+          {model: apiKey, customEndpoint},
+          {},
+        ),
       );
 
       // Don't overwrite a connection changed in Settings (or another window) while the test was running.

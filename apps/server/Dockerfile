@@ -28,7 +28,8 @@ RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
 COPY THIRD_PARTY_NOTICES.txt ./
 COPY packages ./packages
 COPY apps/desktop ./apps/desktop
-RUN pnpm --filter @n8n-werk/desktop build:web
+# Bundling with source maps needs more than Node's default heap of about 2 GB.
+RUN NODE_OPTIONS=--max-old-space-size=4096 pnpm --filter @n8n-werk/desktop build:web
 
 # Stage 2: target-arch runtime image with only server + shared workspace dependencies.
 FROM node:24-slim
@@ -58,7 +59,8 @@ COPY THIRD_PARTY_NOTICES.txt ./
 COPY packages ./packages
 COPY apps/server ./apps/server
 COPY --from=web-builder /app/apps/desktop/out/web /app/apps/desktop/out/web
-RUN mkdir -p /data && chown node:node /data
+# The empty .zshrc keeps a terminal of the `node` user from opening on zsh's new-user menu.
+RUN mkdir -p /data && chown node:node /data && install -o node -g node /dev/null /home/node/.zshrc
 
 # Keep image defaults under legacy N8N_LOOP_* names so runtime overrides work with either N8N_WERK_* or N8N_LOOP_*.
 # Omit N8N_LOOP_PORT so Cloud Run / PaaS injected PORT is respected (apps/server/src/env.ts defaults to 4317).

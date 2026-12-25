@@ -995,6 +995,7 @@ export class SettingsStore {
       config: {...model, adapter, baseURL},
       keys: {
         model: apiKey,
+        ...(credential.providerId === 'custom' && {customEndpoint: true}),
         ...(credential.adapter === 'google-vertex' && !apiKey
           ? {project: credential.project, location: credential.location}
           : {}),
@@ -2265,9 +2266,12 @@ export class SettingsStore {
       config: {...model, baseURL: credential.baseURL},
       keys: subscription
         ? {subscription}
-        : apiKey
-          ? {model: apiKey}
-          : {project: credential.project, location: credential.location},
+        : {
+            ...(apiKey
+              ? {model: apiKey}
+              : {project: credential.project, location: credential.location}),
+            ...(credential.providerId === 'custom' && {customEndpoint: true}),
+          },
       fingerprint: this.credentialFingerprint(credential),
     };
   }

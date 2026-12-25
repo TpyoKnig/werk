@@ -524,8 +524,9 @@ export function projectHandlers(ctx: AppContext): ProjectHandlers {
         }
       }
 
-      if (project?.cloud?.boxId) {
-        void ctx.cloud.destroyMachine(id, project.cloud.boxId).catch(err => {
+      // With no saved box too: one may be in the middle of being made.
+      if (project) {
+        void ctx.cloud.destroyMachine(id, project.cloud?.boxId).catch(err => {
           console.warn(
             `Couldn't destroy cloud machine for project ${id}:`,
             err,

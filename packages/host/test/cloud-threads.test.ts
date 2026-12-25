@@ -1,14 +1,27 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {existsSync, mkdirSync, mkdtempSync, readFileSync} from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
+import {setTimeout as sleep} from 'node:timers/promises';
 
-import {CloudSandbox, localBoxes} from '@n8n-werk/sandbox';
+import {listProviders} from '@n8n-werk/core';
+import {
+  type CloudProvider,
+  CloudSandbox,
+  localBoxes,
+  localMachines,
+} from '@n8n-werk/sandbox';
 
 import {memoryStorage} from '../src/data/memory-storage.ts';
-import {createHost} from '../src/index.ts';
+import {ArchivePurger, createHost, type Host} from '../src/index.ts';
 import {testEnv} from './host-env.ts';
 
 const git = (cwd: string, ...args: string[]) =>
@@ -122,6 +135,426 @@ test('a cloud thread works, commits and pushes in its box, never in the laptop c
   );
 
   host.dispose();
+});
+
+test('projects on one disk keep their own checkouts, and deleting one leaves the others', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'loop-cloud-'));
+  const {work} = checkout(dir);
+
+  const start = async () => {
+    const host = await createHost({
+      env: {
+        ...testEnv(join(dir, 'data')),
+        cloudProvider: localMachines(join(dir, 'machines')),
+        featureFlags: {cloud: true},
+      },
+      loadCatalog: false,
+    });
+
+    host.context.settings.update({gitToken: 'ghp_test'});
+
+    return host;
+  };
+
+  const first = await start();
+  const {store, cloud} = first.context;
+
+  // The same repository in each, so its folder has the same name.
+  const [kept, deleted, later] = ['Kept', 'Deleted', 'Later'].map(
+    name =>
+      store.createProject({name, sources: [{kind: 'folder', path: work}]}).id,
+  );
+
+  assert.ok(kept && deleted && later);
+
+  for (const id of [kept, deleted, later])
+    await cloud.place(id, null).writeFile('note.txt', id);
+
+  const note = (id: string) =>
+    join(dir, 'machines', id, 'workspace', 'app', 'note.txt');
+
+  for (const id of [kept, deleted, later])
+    assert.equal(readFileSync(note(id), 'utf8'), id);
+
+  const boxId = store.project(later)?.cloud?.boxId;
+  await cloud.destroyMachine(deleted);
+  assert.equal(existsSync(join(dir, 'machines', deleted)), false);
+  assert.equal(readFileSync(note(kept), 'utf8'), kept);
+  await first.dispose();
+
+  // After a restart: work is found again, and a project not opened since can still be deleted.
+  const second = await start();
+  await second.context.cloud.destroyMachine(later, boxId);
+  assert.equal(existsSync(join(dir, 'machines', later)), false);
+  assert.equal(
+    await second.context.cloud.place(kept, null).readFile('note.txt'),
+    kept,
+  );
+
+  await second.dispose();
+});
+
+test('deleting a project while its machine is being made leaves none behind', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'loop-cloud-'));
+  const {work} = checkout(dir);
+  const machines = localMachines(join(dir, 'machines'));
+  let release = () => {};
+  const held = new Promise<void>(r => (release = r));
+  let asked = () => {};
+  const creating = new Promise<void>(r => (asked = r));
+  const host = await createHost({
+    env: {
+      ...testEnv(join(dir, 'data')),
+      cloudProvider: {
+        ...machines,
+        forProject(projectId) {
+          const own = machines.forProject!(projectId);
+
+          return {
+            ...own,
+            async create(opts) {
+              asked();
+              await held;
+
+              return own.create(opts);
+            },
+          };
+        },
+      },
+      featureFlags: {cloud: true},
+    },
+    loadCatalog: false,
+  });
+
+  host.context.settings.update({gitToken: 'ghp_test'});
+  const {store, cloud} = host.context;
+  const projectId = store.createProject({
+    name: 'App',
+    sources: [{kind: 'folder', path: work}],
+  }).id;
+
+  const ready = cloud
+    .place(projectId, null)
+    .ready()
+    .catch(() => {});
+
+  await creating;
+  host.handlers.deleteProject(projectId);
+  release();
+  await ready;
+
+  const folder = join(dir, 'machines', projectId);
+  for (let tries = 0; tries < 200 && existsSync(folder); tries++)
+    await sleep(10);
+  assert.equal(existsSync(folder), false);
+
+  await host.dispose();
+});
+
+/** A host on `dir`'s data, using `cloudProvider`: started again on the same `dir`, it is the app restarted. */
+async function cloudHost(dir: string, cloudProvider: CloudProvider) {
+  const host = await createHost({
+    env: {
+      ...testEnv(join(dir, 'data')),
+      cloudProvider,
+      featureFlags: {cloud: true},
+    },
+    loadCatalog: false,
+  });
+
+  host.context.settings.update({gitToken: 'ghp_test'});
+
+  return host;
+}
+
+async function until(done: () => boolean) {
+  for (let tries = 0; tries < 200 && !done(); tries++) await sleep(10);
+  assert.ok(done());
+}
+
+/** A project with a box saved for it, and a thread from before project machines with one of its own. */
+async function projectWithBoxes(
+  host: Host,
+  work: string,
+  boxes: CloudProvider,
+) {
+  const {store} = host.context;
+  const projectId = store.createProject({
+    name: 'App',
+    sources: [{kind: 'folder', path: work}],
+  }).id;
+
+  const threadId = store.createThread(
+    projectId,
+    'Old thread',
+    undefined,
+    undefined,
+    'cloud',
+  ).id;
+
+  const machine = await boxes.create({labels: {}});
+  const own = await boxes.create({labels: {}});
+  store.updateCloud(projectId, {boxId: machine, state: 'ready'});
+  store.updateThread(threadId, {cloudBoxId: own});
+
+  return {projectId, threadId, machine, own};
+}
+
+for (const [how, remove] of [
+  [
+    'resetting Cloud',
+    async (host, {projectId, machine}) => {
+      await assert.rejects(
+        async () => host.handlers.resetCloud(projectId),
+        /offline/,
+      );
+
+      return [machine];
+    },
+  ],
+  [
+    'deleting the project',
+    async (host, {projectId, machine, own}) => {
+      host.handlers.deleteProject(projectId);
+
+      return [machine, own];
+    },
+  ],
+  [
+    'deleting a thread with a box of its own',
+    async (host, {threadId, own}) => {
+      host.handlers.deleteThread(threadId);
+
+      return [own];
+    },
+  ],
+] as [
+  string,
+  (
+    host: Host,
+    made: Awaited<ReturnType<typeof projectWithBoxes>>,
+  ) => Promise<string[]>,
+][]) {
+  test(`a box whose delete fails while ${how} is deleted later, after a restart`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'loop-cloud-'));
+    const {work} = checkout(dir);
+    const boxes = localBoxes(join(dir, 'boxes'));
+    let offline = true;
+    const asked: string[] = [];
+    const provider: CloudProvider = {
+      ...boxes,
+      async delete(id) {
+        asked.push(id);
+        if (offline) throw new Error('The provider is offline.');
+
+        return boxes.delete(id);
+      },
+    };
+
+    const first = await cloudHost(dir, provider);
+    const gone = await remove(
+      first,
+      await projectWithBoxes(first, work, boxes),
+    );
+    await until(() => gone.every(id => asked.includes(id)));
+    await first.dispose();
+
+    // Still offline: the boxes stay recorded.
+    const second = await cloudHost(dir, provider);
+    await new ArchivePurger(second.context).runOnce();
+    for (const id of gone) assert.ok(boxes.boxes.has(id));
+
+    offline = false;
+    await new ArchivePurger(second.context).runOnce();
+    for (const id of gone) assert.equal(boxes.boxes.has(id), false);
+
+    // Done with: they aren't asked for again.
+    const count = asked.length;
+    await second.context.cloud.retryDeletes();
+    assert.equal(asked.length, count);
+    await second.dispose();
+  });
+}
+
+for (const unavailable of ['disabled', 'unconfigured'] as const) {
+  test(`pending deletes wait quietly while Cloud is ${unavailable}`, async t => {
+    const dir = mkdtempSync(join(tmpdir(), 'loop-cloud-'));
+    const boxes = localBoxes(join(dir, 'boxes'));
+    let offline = true;
+    const provider: CloudProvider = {
+      ...boxes,
+      async delete(id) {
+        if (offline) throw new Error('The provider is offline.');
+
+        return boxes.delete(id);
+      },
+    };
+    const host = await cloudHost(dir, provider);
+    const {cloud, settings, env} = host.context;
+
+    try {
+      const id = await boxes.create({labels: {}});
+      await assert.rejects(cloud.provider().delete(id), /offline/);
+      offline = false;
+
+      if (unavailable === 'disabled')
+        settings.update({featureFlags: {cloud: false}});
+      else env.cloudProvider = undefined;
+
+      const warnings = t.mock.method(console, 'warn', () => {});
+      await cloud.retryDeletes();
+      assert.equal(warnings.mock.callCount(), 0);
+      assert.ok(boxes.boxes.has(id));
+
+      settings.update({featureFlags: {cloud: true}, gitToken: null});
+      env.cloudProvider = provider;
+      // Deleting an existing box needs the provider, not a token for cloning.
+      await cloud.retryDeletes();
+      assert.equal(boxes.boxes.has(id), false);
+      assert.equal(warnings.mock.callCount(), 0);
+    } finally {
+      await host.dispose();
+    }
+  });
+}
+
+test('a box still being set up when the app quits after a reset is deleted on the next start', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'loop-cloud-'));
+  const {work} = checkout(dir);
+  const boxes = localBoxes(join(dir, 'boxes'));
+  let asked = () => {};
+  const waking = new Promise<void>(r => (asked = r));
+  const first = await cloudHost(dir, {
+    ...boxes,
+    // Waking never ends, so the reset's delete, which waits for it, never starts.
+    start: () => {
+      asked();
+
+      return new Promise<void>(() => {});
+    },
+  });
+
+  const {projectId, machine} = await projectWithBoxes(first, work, boxes);
+  void first.context.cloud.place(projectId, null).ready();
+  await waking;
+  // Never returns: it waits for the delete.
+  void first.handlers.resetCloud(projectId);
+  // A retry meanwhile leaves the box to that delete, which is waiting for the set-up.
+  await first.context.cloud.retryDeletes();
+  assert.ok(boxes.boxes.has(machine));
+  await first.context.store.flush();
+  await sleep(50);
+  await first.dispose(0);
+
+  const second = await cloudHost(dir, boxes);
+  await second.context.cloud.retryDeletes();
+  assert.equal(boxes.boxes.has(machine), false);
+  await second.dispose();
+});
+
+test('a failed delete on a shared disk is left until the project has no newer box there', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'loop-cloud-'));
+  const {work} = checkout(dir);
+  const machines = localMachines(join(dir, 'machines'));
+  let offline = true;
+  const host = await cloudHost(dir, {
+    ...machines,
+    forProject(projectId) {
+      const own = machines.forProject!(projectId);
+
+      return {
+        ...own,
+        async delete(id) {
+          if (offline) throw new Error('The provider is offline.');
+
+          return own.delete(id);
+        },
+      };
+    },
+  });
+
+  const {handlers, context: ctx} = host;
+  const projectId = ctx.store.createProject({
+    name: 'App',
+    sources: [{kind: 'folder', path: work}],
+  }).id;
+
+  await ctx.cloud.place(projectId, null).ready();
+  await assert.rejects(async () => handlers.resetCloud(projectId), /offline/);
+  offline = false;
+
+  await ctx.cloud.place(projectId, null).ready();
+  const file = join(dir, 'machines', projectId, 'workspace', 'new-work');
+  writeFileSync(file, '');
+  await ctx.cloud.retryDeletes();
+  assert.ok(existsSync(file));
+
+  // Reset again: nothing newer to lose, and the old one goes too.
+  await handlers.resetCloud(projectId);
+  await ctx.cloud.retryDeletes();
+  assert.equal(existsSync(join(dir, 'machines', projectId)), false);
+  await host.dispose();
+});
+
+test('resetting Cloud gives an open thread a new session', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'loop-cloud-'));
+  const {work} = checkout(dir);
+  const host = await createHost({
+    env: {
+      ...testEnv(join(dir, 'data')),
+      cloudProvider: localBoxes(join(dir, 'boxes')),
+      featureFlags: {cloud: true},
+    },
+    loadCatalog: false,
+  });
+
+  const {handlers, context: ctx} = host;
+  ctx.settings.update({gitToken: 'ghp_test'});
+  // A session only needs a model to be configured; nothing is sent to it.
+  const credentialId = ctx.settings.addCredential(
+    {
+      name: 'Local',
+      providerId: 'custom',
+      adapter: 'openai-compatible',
+      apiKey: 'key',
+      baseURL: 'http://127.0.0.1:9/v1',
+    },
+    listProviders(ctx.catalog),
+  );
+  ctx.settings.addModels(
+    [
+      {
+        kind: 'custom',
+        name: 'Model',
+        modelId: 'model',
+        credentialId,
+        contextWindow: 8000,
+        reasoning: [],
+      },
+    ],
+    ctx.catalog,
+  );
+
+  const projectId = ctx.store.createProject({
+    name: 'App',
+    sources: [{kind: 'folder', path: work}],
+  }).id;
+
+  const threadId = ctx.store.createThread(
+    projectId,
+    'Thread',
+    undefined,
+    undefined,
+    'cloud',
+  ).id;
+
+  const before = await ctx.threads.session(threadId);
+  await ctx.cloud.sandbox(projectId, threadId).ready();
+  await handlers.resetCloud(projectId);
+  // The old session holds the deleted machine.
+  assert.notEqual(await ctx.threads.session(threadId), before);
+
+  await host.dispose();
 });
 
 test('without a cloud sandbox set up, new threads stay on this computer', async () => {
