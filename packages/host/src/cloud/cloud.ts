@@ -196,6 +196,9 @@ export class CloudThreads {
 
   /** Tries again the deletes that failed, or that a quit cut off. Each stays recorded until it has happened. */
   async retryDeletes(): Promise<void> {
+    if (!this.enabled || !(this.env.cloudProvider || this.settings.daytona))
+      return;
+
     for (const {boxId, projectId} of await this.pendingDeletes.list()) {
       if (this.underWay.has(boxId)) continue;
 

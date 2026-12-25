@@ -376,6 +376,48 @@ for (const [how, remove] of [
   });
 }
 
+for (const unavailable of ['disabled', 'unconfigured'] as const) {
+  test(`pending deletes wait quietly while Cloud is ${unavailable}`, async t => {
+    const dir = mkdtempSync(join(tmpdir(), 'loop-cloud-'));
+    const boxes = localBoxes(join(dir, 'boxes'));
+    let offline = true;
+    const provider: CloudProvider = {
+      ...boxes,
+      async delete(id) {
+        if (offline) throw new Error('The provider is offline.');
+
+        return boxes.delete(id);
+      },
+    };
+    const host = await cloudHost(dir, provider);
+    const {cloud, settings, env} = host.context;
+
+    try {
+      const id = await boxes.create({labels: {}});
+      await assert.rejects(cloud.provider().delete(id), /offline/);
+      offline = false;
+
+      if (unavailable === 'disabled')
+        settings.update({featureFlags: {cloud: false}});
+      else env.cloudProvider = undefined;
+
+      const warnings = t.mock.method(console, 'warn', () => {});
+      await cloud.retryDeletes();
+      assert.equal(warnings.mock.callCount(), 0);
+      assert.ok(boxes.boxes.has(id));
+
+      settings.update({featureFlags: {cloud: true}, gitToken: null});
+      env.cloudProvider = provider;
+      // Deleting an existing box needs the provider, not a token for cloning.
+      await cloud.retryDeletes();
+      assert.equal(boxes.boxes.has(id), false);
+      assert.equal(warnings.mock.callCount(), 0);
+    } finally {
+      await host.dispose();
+    }
+  });
+}
+
 test('a box still being set up when the app quits after a reset is deleted on the next start', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'loop-cloud-'));
   const {work} = checkout(dir);
