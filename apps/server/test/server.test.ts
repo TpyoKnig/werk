@@ -112,6 +112,24 @@ test('guessing cancels the pairing code, however the path is spelled', async t =
   assert.equal((await post('/api/pair', {code, name: 'Late'})).status, 403);
 });
 
+test('another site cannot spend pairing guesses', async () => {
+  const {code} = server.devices!.newPairingCode();
+
+  // What a page elsewhere can send without a preflight.
+  for (let i = 0; i < 10; i++)
+    assert.equal(
+      (
+        await post('/api/pair', {code: 'wrong', name: 'Guess'}, undefined, {
+          'content-type': 'text/plain',
+          'sec-fetch-site': 'cross-site',
+        })
+      ).status,
+      403,
+    );
+
+  assert.equal((await post('/api/pair', {code, name: 'Mine'})).status, 200);
+});
+
 test('serves portable calls and refuses desktop-only ones', async () => {
   const {token} = await pair();
 
