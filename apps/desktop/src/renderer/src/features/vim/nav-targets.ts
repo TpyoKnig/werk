@@ -8,8 +8,8 @@ import {COMPOSER_INPUT, PANE_CONTENT} from '../../lib/focus';
 /** The chat's transcript: where normal mode puts the keyboard, and what `j` and `k` scroll. */
 export const TRANSCRIPT_TARGET = {'data-nav-region': 'transcript'} as const;
 
-/** The right or bottom panel, and the side it's on, for moving between panes by direction. */
-export const panelTarget = (dock: 'bottom' | 'right') =>
+/** The side or bottom panel, and the side it's on, for moving between panes by direction. */
+export const panelTarget = (dock: 'bottom' | 'left' | 'right') =>
   ({'data-nav-region': 'panel', 'data-dock': dock}) as const;
 
 /** A row of the sidebar that `j` and `k` move between. */

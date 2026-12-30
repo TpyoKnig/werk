@@ -1454,6 +1454,7 @@ export async function executeVoiceTool(
         close_panel: 'Closed side panel',
         set_panel_tab: panelTab ? `Opened ${panelTab} panel` : 'Switched panel',
         dock_panel_right: 'Docked panel to right',
+        dock_panel_left: 'Docked panel to left',
         dock_panel_bottom: 'Docked panel to bottom',
         open_file: path ? `Opened ${path}` : 'Opened file',
         create_file: 'Opened new file prompt',

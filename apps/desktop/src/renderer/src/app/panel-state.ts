@@ -173,8 +173,11 @@ export const whyNoPanelTab = (
 export const BAR_POSITIONS = ['top', 'side'] as const;
 export type BarPosition = (typeof BAR_POSITIONS)[number];
 
-/** Where the panel sits: on the page's right, or across its bottom (for tall, narrow windows such as a vertical monitor). */
-export const PANEL_DOCKS = ['right', 'bottom'] as const;
+/**
+ * Where the panel sits: on the page's right, on its left (between the sidebar and the page), or across its bottom (for
+ * tall, narrow windows such as a vertical monitor).
+ */
+export const PANEL_DOCKS = ['right', 'left', 'bottom'] as const;
 export type PanelDock = (typeof PANEL_DOCKS)[number];
 
 /**
@@ -190,7 +193,7 @@ export const fitPanelDock = (
     ? 'bottom'
     : dock;
 
-/** The right panel's width to draw: the stored width, narrowed so the page beside it keeps room. */
+/** A side-docked panel's width to draw: the stored width, narrowed so the page beside it keeps room. */
 export const fitPanelWidth = (
   width: number,
   windowWidth: number,
@@ -202,7 +205,7 @@ export const fitPanelWidth = (
   );
 
 /**
- * Raises a right-docked panel's drawn width to `minWidth` (for wider inspectors like todos or mods), capped so the
+ * Raises a side-docked panel's drawn width to `minWidth` (for wider inspectors like todos or mods), capped so the
  * page beside it still keeps `PAGE_MIN_WIDTH`.
  */
 export const fitMinPanelWidth = (

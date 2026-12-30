@@ -88,7 +88,10 @@ function subscribe(listener: () => void) {
 export const useVimState = (): VimState =>
   useSyncExternalStore(subscribe, () => state);
 
-/** Where the keyboard lands in the panel: its first control, which is the tab that's open. Not its resize handle. */
+/**
+ * Where the keyboard lands in the panel: its first visible control, which is the tab that's open. Not its resize
+ * handle, nor a control in a view that's hidden behind another tab.
+ */
 const PANEL_START =
   '[role="tab"][aria-selected="true"], [role="treeitem"], button:not([disabled])';
 
@@ -141,7 +144,8 @@ function layout(): NavLayout {
   return {
     sidebar: Boolean(sidebarEl()),
     composer: Boolean(composerEl()),
-    panel: dock === 'bottom' || dock === 'right' ? dock : null,
+    panel:
+      dock === 'bottom' || dock === 'left' || dock === 'right' ? dock : null,
   };
 }
 
@@ -149,7 +153,9 @@ function layout(): NavLayout {
 function landingIn(region: NavRegion): HTMLElement | null | undefined {
   if (region === 'transcript') return transcriptEl();
   if (region === 'panel')
-    return panelEl()?.querySelector<HTMLElement>(PANEL_START);
+    return [
+      ...(panelEl()?.querySelectorAll<HTMLElement>(PANEL_START) ?? []),
+    ].find(shown);
 
   const side = sidebarEl();
 
@@ -160,15 +166,16 @@ function landingIn(region: NavRegion): HTMLElement | null | undefined {
   );
 }
 
-/** Puts the keyboard in a region; false when it isn't on screen. */
+/** Puts the keyboard in a region; false when it isn't on screen or nothing there took the keyboard. */
 function focusRegion(region: NavRegion): boolean {
   if (region === 'composer')
     return Boolean(composerEl()) && focusComposerIn(chatEl());
 
   const el = landingIn(region);
-  el?.focus({preventScroll: region === 'transcript'});
+  if (!el) return false;
+  el.focus({preventScroll: region === 'transcript'});
 
-  return Boolean(el);
+  return el.contains(document.activeElement);
 }
 
 /** Leaves whatever is being typed in for normal mode: the keyboard goes to the transcript, what's typed stays. */

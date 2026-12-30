@@ -6,9 +6,16 @@ import {cn} from '@/lib/utils';
 import {SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH} from './use-sidebar-width';
 
 /**
- * A thin grab strip on the sidebar's right edge, a right-hand panel's left edge, or a bottom panel's top edge. Drag to
- * resize; double-click to reset. On the top edge `width` is the panel's height.
+ * A thin grab strip on the sidebar's or a left-hand panel's right edge, a right-hand panel's left edge, or a bottom
+ * panel's top edge. Drag to resize; double-click to reset. On the top edge `width` is the panel's height. With
+ * `outside` it sits just past the edge rather than over the content, so it doesn't cover a scrollbar there.
  */
+/** Where a side handle sits, inside then outside the edge, with its hairline always on the edge itself. */
+const SIDE_PLACEMENT = {
+  right: ['right-0 after:right-0', 'left-full after:left-0'],
+  left: ['left-0 after:left-0', 'right-full after:right-0'],
+} as const;
+
 export function SidebarResizeHandle({
   width,
   onWidth,
@@ -17,6 +24,7 @@ export function SidebarResizeHandle({
   min = SIDEBAR_MIN_WIDTH,
   max = SIDEBAR_MAX_WIDTH,
   label = 'Resize sidebar',
+  outside = false,
 }: {
   width: number;
   onWidth: (w: number) => void;
@@ -26,6 +34,8 @@ export function SidebarResizeHandle({
   min?: number;
   max?: number;
   label?: string;
+  /** Past the edge, over what's next to it, instead of inside it over its content. */
+  outside?: boolean;
 }) {
   // Moving right widens a panel grabbed by its right edge, and narrows one grabbed by its left; moving up makes one
   // grabbed by its top taller.
@@ -85,7 +95,7 @@ export function SidebarResizeHandle({
           ? 'inset-x-0 top-0 h-1.5 cursor-row-resize after:inset-x-0 after:top-0 after:h-px'
           : 'inset-y-0 w-1.5 cursor-col-resize after:inset-y-0 after:w-px',
         !vertical &&
-          (edge === 'right' ? 'right-0 after:right-0' : 'left-0 after:left-0'),
+          SIDE_PLACEMENT[edge === 'right' ? 'right' : 'left'][outside ? 1 : 0],
       )}
     />
   );

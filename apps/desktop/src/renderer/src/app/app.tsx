@@ -630,7 +630,7 @@ export function App() {
     oneOf(BAR_POSITIONS),
   );
 
-  // The panel on the page's right, or across its bottom for tall windows; each keeps its own size.
+  // The panel on the page's right or left, or across its bottom for tall windows; the sides share a width, the bottom keeps its own height.
   const [panelDock, setPanelDock] = useStoredState<PanelDock>(
     'rokura.panel.dock',
     'right',
@@ -7120,6 +7120,7 @@ export function App() {
         }
 
         case 'dock_panel_right':
+        case 'dock_panel_left':
         case 'dock_panel_bottom':
           if (!frontPanel)
             return runForVoice('toggle-panel', 'No side panel here');
@@ -7131,7 +7132,16 @@ export function App() {
               detail: 'Moving the side panel needs a wider window.',
             };
 
-          setPanelDock(action === 'dock_panel_right' ? 'right' : 'bottom');
+          setPanelDock(
+            (
+              {
+                dock_panel_right: 'right',
+                dock_panel_left: 'left',
+                dock_panel_bottom: 'bottom',
+              } as const
+            )[action],
+          );
+
           frontPanel.setOpen(true);
           break;
 

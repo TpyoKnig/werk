@@ -686,6 +686,20 @@ test('panes are found by direction, the panel along the bottom', () => {
   assert.equal(neighbour('panel', 'up', readOnly), 'transcript');
 });
 
+test('panes are found by direction, the panel on the left', () => {
+  const layout = {sidebar: true, composer: true, panel: 'left'} as const;
+  assert.equal(neighbour('sidebar', 'right', layout), 'panel');
+  assert.equal(neighbour('panel', 'left', layout), 'sidebar');
+  assert.equal(neighbour('panel', 'right', layout), 'transcript');
+  assert.equal(neighbour('transcript', 'left', layout), 'panel');
+  assert.equal(neighbour('composer', 'left', layout), 'panel');
+  assert.equal(neighbour('transcript', 'right', layout), null);
+
+  // With the sidebar hidden the panel is at the window's edge.
+  const noSidebar = {...layout, sidebar: false};
+  assert.equal(neighbour('panel', 'left', noSidebar), null);
+});
+
 test('what is not on screen is not a neighbour', () => {
   const bare = {sidebar: false, composer: false, panel: null};
   assert.equal(neighbour('transcript', 'left', bare), null);

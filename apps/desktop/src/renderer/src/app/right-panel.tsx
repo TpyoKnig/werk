@@ -86,6 +86,7 @@ function PanelTabIcon({
   shortcut,
   badge,
   side = false,
+  tooltipSide = 'left',
 }: {
   id: string;
   title: string;
@@ -93,6 +94,8 @@ function PanelTabIcon({
   shortcut?: string;
   badge?: string | number;
   side?: boolean;
+  /** Where a side strip's tooltips open: toward the page, away from the window's edge. */
+  tooltipSide?: 'left' | 'right';
 }) {
   return (
     <Tooltip>
@@ -115,7 +118,7 @@ function PanelTabIcon({
           </span>
         )}
       </TooltipTrigger>
-      <TooltipContent side={side ? 'left' : 'bottom'}>
+      <TooltipContent side={side ? tooltipSide : 'bottom'}>
         <span>{title}</span>
         {shortcut && <TooltipShortcut>{shortcut}</TooltipShortcut>}
       </TooltipContent>
@@ -134,8 +137,8 @@ const tabShortcut = (tab: PanelTab) => {
 };
 
 /**
- * The panel's tabs as icons: across the top of the panel (`top`), or down its right edge (`side`). Right-click them to
- * move them, or to move the whole panel to the page's right or bottom.
+ * The panel's tabs as icons: across the top of the panel (`top`), or down its outer edge (`side`). Right-click them to
+ * move them, or to move the whole panel to the page's right, left or bottom.
  */
 export function PanelTabs({
   tab,
@@ -228,6 +231,7 @@ export function PanelTabs({
                 shortcut={tabShortcut(id)}
                 badge={id === tab ? undefined : (modPanel?.badge ?? badges[id])}
                 side={side}
+                tooltipSide={dock === 'left' ? 'right' : 'left'}
               />
             );
           })}
@@ -259,6 +263,9 @@ export function PanelTabs({
               >
                 <DropdownMenuRadioItem value="right">
                   On the right
+                </DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="left">
+                  On the left
                 </DropdownMenuRadioItem>
                 <DropdownMenuRadioItem value="bottom">
                   At the bottom
@@ -316,8 +323,8 @@ export function BotPanelTabs({
 }
 
 /**
- * The panel on the page's right (or bottom), as in an editor: the project's files, past agent sessions, source control
- * and the ports its servers listen on. Its tabs sit across its top (`header`) or down its right edge (`tabs`). A tab is
+ * The panel on the page's right (or left, or bottom), as in an editor: the project's files, past agent sessions, source control
+ * and the ports its servers listen on. Its tabs sit across its top (`header`) or down its outer edge (`tabs`). A tab is
  * drawn once first opened and then kept, so switching back keeps its state (a tree's open folders). Its inner edge
  * drags to resize it.
  */
@@ -367,13 +374,24 @@ export const RightPanel = memo(function RightPanel({
   );
 });
 
-/** The panel's size along the axis it resizes on: its width on the right, its height at the bottom. */
+/** How the panel's frame sits at each dock: its name, the border toward the page, and the edge that resizes it. */
+const DOCK_FRAME: Record<
+  PanelDock,
+  {label: string; border: string; edge: 'left' | 'right' | 'top'}
+> = {
+  right: {label: 'Right panel', border: 'border-l', edge: 'left'},
+  left: {label: 'Left panel', border: 'order-first border-r', edge: 'right'},
+  bottom: {label: 'Bottom panel', border: 'border-t', edge: 'top'},
+};
+
+/** The panel's size along the axis it resizes on: its width on a side, its height at the bottom. */
 type PanelSize = ReturnType<typeof usePanelWidth>;
 
 /**
  * The right panel's frame, its inner edge dragging to resize it: the files and changes, or a bot's requests; with
- * `header`, a top strip inside the panel, and with `tabs`, the tab strip down its right edge. Docked at the bottom it
- * spans the page's width and its top edge drags to resize it.
+ * `header`, a top strip inside the panel, and with `tabs`, the tab strip down its outer edge. Docked on the left it
+ * sits before the page and its right edge drags to resize it; docked at the bottom it spans the page's width and its
+ * top edge drags to resize it.
  */
 export function PanelAside({
   dock = 'right',
@@ -389,24 +407,29 @@ export function PanelAside({
   children: ReactNode;
 }) {
   const bottom = dock === 'bottom';
+  const left = dock === 'left';
+  const frame = DOCK_FRAME[dock];
 
   return (
     <aside
-      aria-label={bottom ? 'Bottom panel' : 'Right panel'}
+      aria-label={frame.label}
       // A place the keyboard moves to in Vim-style navigation, and the side it's on.
       {...panelTarget(dock)}
       style={bottom ? {height: size.width} : {width: size.width}}
       className={cn(
         'relative flex shrink-0 border-hairline-soft [background:var(--color-canvas)]',
-        bottom ? 'border-t' : 'border-l',
+        // On the left it comes before the page, whatever order it's rendered in.
+        frame.border,
       )}
     >
       <SidebarResizeHandle
-        edge={bottom ? 'top' : 'left'}
-        label={bottom ? 'Resize bottom panel' : 'Resize right panel'}
+        edge={frame.edge}
+        label={`Resize ${frame.label.toLowerCase()}`}
         width={size.width}
         onWidth={size.setWidth}
         onResizing={size.setResizing}
+        // On the left the handle's edge is where the content's scrollbar is, so it sits just outside it.
+        outside={left}
         {...(bottom ? {min: PANEL_MIN_HEIGHT, max: PANEL_MAX_HEIGHT} : {})}
       />
       <div className="flex min-w-0 flex-1 flex-col">
@@ -418,7 +441,12 @@ export function PanelAside({
         <div className="flex min-h-0 flex-1 flex-col">{children}</div>
       </div>
       {tabs && (
-        <div className="flex shrink-0 border-l border-hairline-soft">
+        <div
+          className={cn(
+            'flex shrink-0 border-hairline-soft',
+            left ? 'order-first border-r' : 'border-l',
+          )}
+        >
           {tabs}
         </div>
       )}

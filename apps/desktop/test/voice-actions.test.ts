@@ -2290,6 +2290,7 @@ test('worktree and side panel tools pass on why the app says no, not a guess of 
     'close_panel',
     'set_panel_tab',
     'dock_panel_right',
+    'dock_panel_left',
     'dock_panel_bottom',
   ])
     assert.deepEqual(

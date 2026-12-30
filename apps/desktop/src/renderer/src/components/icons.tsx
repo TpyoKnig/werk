@@ -200,6 +200,14 @@ export const SidebarIcon = (p: IconProps) => (
   </Svg>
 );
 
+/** A left-hand panel beside the sidebar: two columns on the left, so it doesn't look like the sidebar's toggle. */
+export const LeftPanelIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="3" y="4" width="18" height="16" rx="2.5" />
+    <path d="M7.5 4v16M12 4v16" />
+  </Svg>
+);
+
 export const MoreIcon = (p: IconProps) => (
   <Svg {...p}>
     <circle cx="5" cy="12" r="1" fill="currentColor" />

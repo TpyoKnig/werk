@@ -62,6 +62,7 @@ export type VoiceUiAction =
   | 'close_panel'
   | 'set_panel_tab'
   | 'dock_panel_right'
+  | 'dock_panel_left'
   | 'dock_panel_bottom'
   | 'open_file'
   | 'create_file'
@@ -229,7 +230,7 @@ export interface VoiceAppSnapshot {
   sidebarOpen: boolean;
   panelOpen: boolean;
   panelTab: VoicePanelTab;
-  panelDock?: 'right' | 'bottom';
+  panelDock?: 'right' | 'left' | 'bottom';
   modelId: string | null;
   modelName: string | null;
   effort: string | null;

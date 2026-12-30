@@ -28,6 +28,11 @@ describe('fitPanelDock', () => {
     assert.equal(fitPanelDock('right', 820, 56), 'right');
   });
 
+  it('keeps a left panel on the left when there is room, and moves it down when there is not', () => {
+    assert.equal(fitPanelDock('left', 1180, LEFT), 'left');
+    assert.equal(fitPanelDock('left', 820, LEFT), 'bottom');
+  });
+
   it('leaves a panel the user put at the bottom there', () => {
     assert.equal(fitPanelDock('bottom', 1600, LEFT), 'bottom');
   });
