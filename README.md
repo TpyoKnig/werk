@@ -120,7 +120,7 @@ It's very easy to get started with n8n Werk:
 
 > **Third-party mods.** Community mods are built by third parties and have not been reviewed, verified, or checked by n8n. Because mods can run code on your machine, review the source code and permissions before installing and use them at your own risk.
 
-- **[Pocketwerk](https://github.com/stephan1994w/werk-mods).** Use n8n Werk from your phone while your Mac keeps doing the work. Check running threads, open previews, send messages, and handle approvals straight from your phone browser with no separate app needed. It runs as a local macOS mod and connects your phone over a private VPN ([Tailscale](https://tailscale.com/download) or [WireGuard](https://www.wireguard.com/install/)), paired via a QR code with read-only or full access. _(Official mobile support is coming soon.)_
+- **[Pocketwerk](https://github.com/stephan1994w/werk-mods)** by [@stephan1994w](https://github.com/stephan1994w). Use n8n Werk from your phone while your Mac keeps doing the work. Check running threads, open previews, send messages, and handle approvals straight from your phone browser with no separate app needed. It runs as a local macOS mod and connects your phone over a private VPN ([Tailscale](https://tailscale.com/download) or [WireGuard](https://www.wireguard.com/install/)), paired via a QR code with read-only or full access. _(Official mobile support is coming soon.)_
 
 ## Feedback and contributing
 
