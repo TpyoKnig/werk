@@ -17,6 +17,10 @@ import {
   createScrollMachine,
   didPrepend,
   FOLLOW_SLACK,
+  holdTranscriptScroll,
+  isExpandControl,
+  TRANSCRIPT_HOLD_EVENT,
+  willCenterAwayFromBottom,
   type PrependSnapshot,
   resetScrollMachine,
   syncScrollMachine,
@@ -464,4 +468,135 @@ test('resetScrollMachine prevents the first scroll event after a thread switch f
   assert.equal(m.mode, 'following');
   assert.equal(t.unfollowed, false);
   assert.equal(t.away, false);
+});
+
+test('isExpandControl matches closed inline folds and ignores open folds and popup triggers', () => {
+  const prevElement = globalThis.Element;
+  const prevDetails = globalThis.HTMLDetailsElement;
+
+  class FakeElement {
+    attrs = new Map<string, string>();
+    parentElement: FakeElement | null = null;
+    summary: FakeElement | null = null;
+    expandable: FakeElement | null = null;
+
+    getAttribute(name: string) {
+      return this.attrs.get(name) ?? null;
+    }
+
+    hasAttribute(name: string) {
+      return this.attrs.has(name);
+    }
+
+    closest(selector: string) {
+      if (selector === 'summary') return this.summary;
+      if (selector === '[aria-expanded]') return this.expandable;
+
+      return null;
+    }
+  }
+
+  class FakeDetails extends FakeElement {
+    open = false;
+  }
+
+  globalThis.Element = FakeElement as unknown as typeof Element;
+  globalThis.HTMLDetailsElement =
+    FakeDetails as unknown as typeof HTMLDetailsElement;
+
+  try {
+    const closedDetails = new FakeDetails();
+    closedDetails.open = false;
+    const closedSummary = new FakeElement();
+    closedSummary.parentElement = closedDetails;
+    closedSummary.summary = closedSummary;
+    assert.equal(
+      isExpandControl(closedSummary as unknown as EventTarget),
+      true,
+    );
+
+    const openDetails = new FakeDetails();
+    openDetails.open = true;
+    const openSummary = new FakeElement();
+    openSummary.parentElement = openDetails;
+    openSummary.summary = openSummary;
+    assert.equal(isExpandControl(openSummary as unknown as EventTarget), false);
+
+    const foldBtn = new FakeElement();
+    foldBtn.attrs.set('aria-expanded', 'false');
+    foldBtn.expandable = foldBtn;
+    assert.equal(isExpandControl(foldBtn as unknown as EventTarget), true);
+
+    const menuBtn = new FakeElement();
+    menuBtn.attrs.set('aria-expanded', 'false');
+    menuBtn.attrs.set('aria-haspopup', 'menu');
+    menuBtn.expandable = menuBtn;
+    assert.equal(isExpandControl(menuBtn as unknown as EventTarget), false);
+  } finally {
+    globalThis.Element = prevElement;
+    globalThis.HTMLDetailsElement = prevDetails;
+  }
+});
+
+test('async content growth after a thread switch stays pinned when no fold click occurred', () => {
+  const m = createScrollMachine();
+  resetScrollMachine(m);
+  syncScrollMachine(m, {
+    scrollTop: 3255,
+    scrollHeight: 3835,
+    clientHeight: 580,
+  });
+
+  // Simulates an inline show_page iframe reporting its full height (+988px) after fill().
+  const t = applyResizeEvent(m, 'content', {
+    scrollTop: 3255,
+    scrollHeight: 4823,
+    clientHeight: 580,
+  });
+
+  assert.equal(m.mode, 'following');
+  assert.equal(t.shouldPin, true);
+  assert.equal(t.unfollowed, false);
+  assert.equal(t.away, false);
+});
+
+test('holdTranscriptScroll dispatches a bubbling transcript-hold event', () => {
+  let received: CustomEvent | null = null;
+  const fakeTarget = {
+    dispatchEvent(e: Event) {
+      received = e as CustomEvent;
+
+      return true;
+    },
+  };
+
+  holdTranscriptScroll(fakeTarget as unknown as Element);
+
+  assert.ok(received);
+  assert.equal((received as CustomEvent).type, TRANSCRIPT_HOLD_EVENT);
+  assert.equal((received as CustomEvent).bubbles, true);
+  assert.equal((received as CustomEvent).detail, fakeTarget);
+});
+
+test('willCenterAwayFromBottom distinguishes rows near the bottom from rows further up', () => {
+  const scroller = {
+    scrollTop: 4200,
+    scrollHeight: 5000,
+    clientHeight: 800,
+    getBoundingClientRect: () => ({top: 0, height: 800}),
+  } as unknown as Element;
+
+  // Row in the lower half of the viewport: centering clamps to maxTop (4200), so stays at bottom.
+  const nearBottom = {
+    getBoundingClientRect: () => ({top: 600, height: 40}),
+  } as unknown as Element;
+
+  assert.equal(willCenterAwayFromBottom(scroller, nearBottom), false);
+
+  // Row near the top of the viewport (or above): centering lands well above maxTop - FOLLOW_SLACK.
+  const furtherUp = {
+    getBoundingClientRect: () => ({top: 50, height: 40}),
+  } as unknown as Element;
+
+  assert.equal(willCenterAwayFromBottom(scroller, furtherUp), true);
 });

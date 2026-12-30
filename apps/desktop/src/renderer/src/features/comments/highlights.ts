@@ -8,6 +8,7 @@ import type {SavedQuote} from '@n8n-werk/protocol/host-api/review';
 import {reducedMotion} from '../../lib/accessibility';
 import {showDiagramSource} from '../../lib/mermaid-source';
 import {scrollBehavior} from '../../lib/motion';
+import {holdTranscriptScroll} from '../transcript/use-transcript-scroll';
 import {clippingAncestors, visibleBounds} from './position';
 import {findAnchor, itemElements, stillThere} from './sources';
 
@@ -172,9 +173,17 @@ export function reveal(q: SavedQuote): void {
       : undefined;
 
   if (!el) return;
-  // A tool row's output lives in a <details>: open it again if it was closed since.
-  const details = el.closest('details');
-  if (details && !details.open) details.open = true;
+
+  // A tool row's output lives in a <details>: open it (and any enclosing fold) if closed.
+  for (
+    let d = el.closest('details');
+    d;
+    d = d.parentElement?.closest('details') ?? null
+  ) {
+    if (!d.open) d.open = true;
+  }
+
+  holdTranscriptScroll(el);
   el.scrollIntoView({block: 'center', behavior: scrollBehavior()});
   if (reducedMotion() || !range || !supported()) return;
   CSS.highlights.set('quote-flash', new Highlight(range));

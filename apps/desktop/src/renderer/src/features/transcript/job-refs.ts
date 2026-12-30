@@ -2,6 +2,7 @@ import {createContext} from 'react';
 
 import {flash} from '../../lib/motion';
 import type {Item} from './transcript-reducer';
+import {holdTranscriptScroll} from './use-transcript-scroll';
 
 type ToolItem = Extract<Item, {kind: 'tool'}>;
 
@@ -120,5 +121,6 @@ export function showJobRow(
   )
     d.open = true;
 
+  holdTranscriptScroll(row);
   flash(row);
 }

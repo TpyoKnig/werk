@@ -14,6 +14,42 @@ export const AWAY_THRESHOLD = 280;
 /** Subpixel tolerance (px) so HiDPI fractional scrollTop rounding never registers as an upward scroll. */
 export const SCROLL_EPSILON = 1;
 
+/** How long a user fold-expand click stays armed before expiring if no content growth consumes it. */
+export const FOLD_EXPAND_TIMEOUT_MS = 250;
+
+/** Dispatched on a transcript element (bubbling to its scroller) before programmatic navigation opens folds and scrolls to it. */
+export const TRANSCRIPT_HOLD_EVENT = 'werk:transcript-hold';
+
+/** Whether centering `target` inside `scroller` would land more than `FOLLOW_SLACK` above the bottom. */
+export function willCenterAwayFromBottom(
+  scroller: Element,
+  target: Element,
+): boolean {
+  const box = target.getBoundingClientRect();
+  const sBox = scroller.getBoundingClientRect();
+  const desiredTop =
+    scroller.scrollTop + (box.top - sBox.top) - (sBox.height - box.height) / 2;
+
+  const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+  const clampedTop = Math.max(0, Math.min(maxTop, desiredTop));
+
+  return maxTop - clampedTop > FOLLOW_SLACK;
+}
+
+/**
+ * Pauses auto-following on the enclosing transcript if centering `target` will land away from the bottom.
+ * Call after opening any enclosing `<details>` folds (synchronously, before ResizeObserver runs) and before
+ * calling `scrollIntoView` / `flash`.
+ */
+export function holdTranscriptScroll(target: Element): void {
+  target.dispatchEvent(
+    new CustomEvent<Element>(TRANSCRIPT_HOLD_EVENT, {
+      bubbles: true,
+      detail: target,
+    }),
+  );
+}
+
 /** Where the reader was in a thread they scrolled up in: a turn by its index (and segment key), and how far its top was below the view's. */
 export interface Place {
   turn: number;
@@ -364,10 +400,18 @@ function isUpwardScrollKey(e: KeyboardEvent): boolean {
   );
 }
 
-function isExpandControl(target: EventTarget | null): boolean {
-  if (!(target instanceof Element)) return false;
+export function isExpandControl(target: EventTarget | null): boolean {
+  let el: Element | null = null;
 
-  const summary = target.closest('summary');
+  if (target instanceof Element) {
+    el = target;
+  } else if (target instanceof Node) {
+    el = target.parentElement;
+  }
+
+  if (!el) return false;
+
+  const summary = el.closest('summary');
 
   if (summary) {
     const details = summary.parentElement;
@@ -375,9 +419,12 @@ function isExpandControl(target: EventTarget | null): boolean {
     return details instanceof HTMLDetailsElement && !details.open;
   }
 
-  const expandable = target.closest('[aria-expanded]');
+  const expandable = el.closest('[aria-expanded]');
 
-  return expandable?.getAttribute('aria-expanded') === 'false';
+  return (
+    expandable?.getAttribute('aria-expanded') === 'false' &&
+    !expandable.hasAttribute('aria-haspopup')
+  );
 }
 
 export function turnElByKey(
@@ -708,6 +755,17 @@ export function useFollowEnd(
   onUnfollow?: (scroller: Element) => void,
 ): {follow: FollowEnd; away: boolean} {
   const machine = useRef<ScrollMachine>(createScrollMachine());
+  const foldExpandTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+
+  const clearFoldExpandTimer = useCallback(() => {
+    if (foldExpandTimer.current !== undefined) {
+      clearTimeout(foldExpandTimer.current);
+      foldExpandTimer.current = undefined;
+    }
+  }, []);
+
   const scrollerRef = useRef<Element | null>(null);
   const [away, setAway] = useState(false);
   const awayRef = useRef(false);
@@ -753,6 +811,7 @@ export function useFollowEnd(
     scroller: () => scrollerRef.current,
     lastHeight: () => machine.current.lastHeight,
     hold: () => {
+      clearFoldExpandTimer();
       machine.current.mode = 'reading';
       machine.current.pendingFoldExpand = false;
       machine.current.userScrolledUp = false;
@@ -765,12 +824,14 @@ export function useFollowEnd(
       }
     },
     beginRestore: () => {
+      clearFoldExpandTimer();
       machine.current.mode = 'restoring';
       machine.current.pendingFoldExpand = false;
       machine.current.userScrolledUp = false;
       setAwayIfChanged(false);
     },
     finishRestore: () => {
+      clearFoldExpandTimer();
       const scroller = scrollerRef.current;
 
       if (!scroller) {
@@ -789,6 +850,7 @@ export function useFollowEnd(
       return settled.mode;
     },
     resume: () => {
+      clearFoldExpandTimer();
       machine.current.mode = 'following';
       machine.current.pendingFoldExpand = false;
       machine.current.userScrolledUp = false;
@@ -834,6 +896,7 @@ export function useFollowEnd(
       setAwayIfChanged(nextAway);
     },
     jumpToEnd: () => {
+      clearFoldExpandTimer();
       machine.current.pendingFoldExpand = false;
       machine.current.userScrolledUp = false;
       setAwayIfChanged(false);
@@ -867,9 +930,10 @@ export function useFollowEnd(
 
   // Before paint and before later layout effects, so one that puts the reader back somewhere can hold it after.
   useLayoutEffect(() => {
+    clearFoldExpandTimer();
     resetScrollMachine(machine.current);
     setAwayIfChanged(false);
-  }, [restart, setAwayIfChanged]);
+  }, [restart, setAwayIfChanged, clearFoldExpandTimer]);
 
   // Found once, before the follow effect first scrolls, and before paint, so a reader put back somewhere has it.
   useLayoutEffect(() => {
@@ -881,7 +945,18 @@ export function useFollowEnd(
     if (!scroller) return;
     const target: HTMLElement | Window = el ?? window;
 
+    const armFoldExpand = () => {
+      machine.current.pendingFoldExpand = true;
+      clearFoldExpandTimer();
+      foldExpandTimer.current = setTimeout(() => {
+        foldExpandTimer.current = undefined;
+        machine.current.pendingFoldExpand = false;
+      }, FOLD_EXPAND_TIMEOUT_MS);
+    };
+
     const commit = (t: ScrollTransition) => {
+      if (!machine.current.pendingFoldExpand) clearFoldExpandTimer();
+
       if (t.shouldPin) {
         pin(scroller);
       } else {
@@ -933,15 +1008,21 @@ export function useFollowEnd(
       touchY = null;
     };
 
-    const onPointerDown = (e: PointerEvent) => {
+    const onPointerDown = () => {
       if (machine.current.mode === 'jumping') {
         commit(applyUserUnfollow(machine.current, readMetrics(scroller)));
-
-        return;
       }
+    };
 
-      if (machine.current.mode === 'following' && isExpandControl(e.target)) {
-        machine.current.pendingFoldExpand = true;
+    // Capture-phase click runs before <details> toggles `open` and before React's bubble-phase onClick updates
+    // `aria-expanded`, while ignoring cancelled drags, right-clicks, and mount-time <details open> `toggle` events.
+    const onClickCapture = (e: MouseEvent) => {
+      if (
+        e.button === 0 &&
+        machine.current.mode === 'following' &&
+        isExpandControl(e.target)
+      ) {
+        armFoldExpand();
       }
     };
 
@@ -966,21 +1047,39 @@ export function useFollowEnd(
         (e.key === 'Enter' || e.key === ' ') &&
         isExpandControl(e.target)
       ) {
-        machine.current.pendingFoldExpand = true;
+        armFoldExpand();
       }
+    };
+
+    const onHold = (e: Event) => {
+      if (
+        machine.current.mode !== 'following' &&
+        machine.current.mode !== 'jumping'
+      ) {
+        return;
+      }
+
+      const detail = (e as CustomEvent<Element | undefined>).detail;
+
+      if (
+        detail instanceof Element &&
+        !willCenterAwayFromBottom(scroller, detail)
+      ) {
+        return;
+      }
+
+      clearFoldExpandTimer();
+      machine.current.mode = 'reading';
+      machine.current.pendingFoldExpand = false;
+      machine.current.userScrolledUp = false;
+      setAwayIfChanged(
+        syncScrollMachine(machine.current, readMetrics(scroller)),
+      );
+
+      unfollowCb.current?.(scroller);
     };
 
     const content = end.current?.parentElement ?? null;
-
-    const onToggle = (e: Event) => {
-      if (
-        machine.current.mode === 'following' &&
-        e.target instanceof HTMLDetailsElement &&
-        e.target.open
-      ) {
-        machine.current.pendingFoldExpand = true;
-      }
-    };
 
     const scrollerResized = new ResizeObserver(() => {
       commit(
@@ -1012,13 +1111,20 @@ export function useFollowEnd(
       passive,
     );
 
+    target.addEventListener('click', onClickCapture as EventListener, {
+      capture: true,
+      passive: true,
+    });
+
+    target.addEventListener(TRANSCRIPT_HOLD_EVENT, onHold, passive);
+
     window.addEventListener('keydown', onWindowKeyDown, passive);
-    content?.addEventListener('toggle', onToggle, true);
 
     scrollerResized.observe(scroller);
     if (content) contentResized.observe(content);
 
     return () => {
+      clearFoldExpandTimer();
       target.removeEventListener('scroll', onScroll);
       target.removeEventListener('scrollend', onScrollEnd);
       target.removeEventListener('wheel', onWheel as EventListener);
@@ -1026,12 +1132,17 @@ export function useFollowEnd(
       target.removeEventListener('touchmove', onTouchMove as EventListener);
       target.removeEventListener('touchend', onTouchEnd);
       target.removeEventListener('pointerdown', onPointerDown as EventListener);
+      target.removeEventListener('click', onClickCapture as EventListener, {
+        capture: true,
+      });
+
+      target.removeEventListener(TRANSCRIPT_HOLD_EVENT, onHold);
+
       window.removeEventListener('keydown', onWindowKeyDown);
-      content?.removeEventListener('toggle', onToggle, true);
       scrollerResized.disconnect();
       contentResized.disconnect();
     };
-  }, [end, pin, setAwayIfChanged]);
+  }, [end, pin, setAwayIfChanged, clearFoldExpandTimer]);
 
   return {follow, away};
 }

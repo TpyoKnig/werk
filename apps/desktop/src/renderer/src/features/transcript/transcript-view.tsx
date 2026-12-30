@@ -722,7 +722,13 @@ export function TranscriptView({
   // Sending a message or opening another thread jumps to the end, even from up the transcript.
   // Initial load of an uncached thread (`undefined -> lastUser`) is NOT a new message and must not cancel a saved-place restore.
   const lastUser = items.findLast(item => item.kind === 'user')?.id;
-  const [restart, setRestart] = useState({threadId, lastUser, seq: 0});
+  const [restart, setRestart] = useState({
+    threadId,
+    lastUser,
+    seq: 0,
+    sentSeq: 0,
+    sentThreadId: null as string | null,
+  });
 
   const sentNewMessage =
     restart.threadId === threadId &&
@@ -731,7 +737,13 @@ export function TranscriptView({
     restart.lastUser !== lastUser;
 
   if (restart.threadId !== threadId || sentNewMessage) {
-    setRestart({threadId, lastUser, seq: restart.seq + 1});
+    setRestart({
+      threadId,
+      lastUser,
+      seq: restart.seq + 1,
+      sentSeq: sentNewMessage ? restart.sentSeq + 1 : restart.sentSeq,
+      sentThreadId: sentNewMessage ? threadId : null,
+    });
 
     // Sending a message returns to the end of the thread: release earlier pages mounted while reading up.
     if (sentNewMessage) {
@@ -740,6 +752,14 @@ export function TranscriptView({
   } else if (restart.lastUser !== lastUser) {
     setRestart({...restart, lastUser});
   }
+
+  // Clear any saved scroll place for a thread when the user sends a new message in it,
+  // even if the transcript doesn't overflow (so no scroll event fires to clear it).
+  useLayoutEffect(() => {
+    if (restart.sentThreadId) {
+      places.delete(restart.sentThreadId);
+    }
+  }, [restart.sentSeq, restart.sentThreadId]);
 
   const snapshots = snapshotsOf(items);
   const approvalItems = snapshots?.approvals ?? items;
