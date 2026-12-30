@@ -31,6 +31,12 @@ export interface StoredModRecord {
   /** SHA-256 content hash of the workspace mod when approved; changes to manifest or code trigger re-review. */
   approvedHash?: string;
   groupId?: string;
+  /** Lucide icon name the user picked, overriding the manifest's icon. */
+  icon?: string;
+  /** Name the user gave the mod, overriding the manifest's name on this machine. */
+  name?: string;
+  /** The user's own titles and icons for the mod's panels and rail pages, by `panel:<id>` or `rail:<id>`. */
+  slots?: Record<string, {title?: string; icon?: string; hidden?: boolean}>;
   storage?: Record<string, unknown>;
   /** Isolated per-workspace storage buckets, keyed by workspace ID. */
   workspaceStorage?: Record<string, Record<string, unknown>>;

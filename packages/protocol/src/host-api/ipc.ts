@@ -161,6 +161,9 @@ import {
   ModSetWorkspacesInput,
   ModSetGroupEnabledInput,
   ModSetGroupInput,
+  ModSetIconInput,
+  ModSetNameInput,
+  ModSetSlotLabelInput,
   ModSetSecretsInput,
   ModSetSettingsInput,
   ModUiActionInput,
@@ -1850,6 +1853,12 @@ export const invokes = {
   modsApprove: returns<ModsView>()(z.tuple([ModId, z.boolean().optional()])),
   /** Moves a mod into another group. */
   modsSetGroup: returns<ModsView>()(z.tuple([ModSetGroupInput])),
+  /** Sets the icon a mod shows in Settings, or clears it to use the manifest's. */
+  modsSetIcon: returns<ModsView>()(z.tuple([ModSetIconInput])),
+  /** Renames a mod on this machine, or clears it to use the manifest's name. */
+  modsSetName: returns<ModsView>()(z.tuple([ModSetNameInput])),
+  /** Renames one of a mod's panels or rail pages, or changes its icon, on this machine. */
+  modsSetSlotLabel: returns<ModUiSnapshot>()(z.tuple([ModSetSlotLabelInput])),
   /** Saves encrypted secret values for a mod (empty string clears a key). */
   modsSetSecrets: returns<ModsView>()(z.tuple([ModSetSecretsInput])),
   /** Saves declarative setting values for a mod (null resets a key to its default). */

@@ -6,6 +6,7 @@ import {
   type ViewSpec,
   checkView,
 } from '@n8n-werk/protocol/host-api/views';
+import type {LucideIcon} from 'lucide-react';
 import {Fragment, useMemo, useRef, useState} from 'react';
 
 import {useArtifacts} from '@/features/artifacts/context';
@@ -110,10 +111,13 @@ function fill(text: string, values: Map<string, string | string[]>): string {
 export function ViewCard({
   callId,
   input,
+  icon,
   onRpc,
 }: {
   callId: string;
   input: unknown;
+  /** Draws this in the header instead of the view's own icon (a user's pick, which needs no short-name lookup). */
+  icon?: LucideIcon;
   onRpc?: (
     method: string,
     payload: unknown,
@@ -186,7 +190,7 @@ export function ViewCard({
     : spec.root;
 
   const {bands, actions} = layout(spec, body);
-  const Icon = iconOf(given?.icon) ?? iconOf('grid')!;
+  const Icon = icon ?? iconOf(given?.icon) ?? iconOf('grid')!;
   const tabsInHeader = Boolean(
     tabsProps && tabsProps.tabs.length <= 3 && !given?.status && !given?.right,
   );

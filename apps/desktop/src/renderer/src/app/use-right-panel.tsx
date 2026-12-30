@@ -16,7 +16,7 @@ import {SourceControl} from '@/features/changes';
 import type {useFileDiffs} from '@/features/changes/use-file-diffs';
 import type {useGitState} from '@/features/changes/use-git-state';
 import {IssuePanel} from '@/features/issues/issue-panel';
-import {ModSlotRenderer} from '@/features/mods';
+import {ModSlotRenderer, slotHeading} from '@/features/mods';
 import type {Edge} from '@/features/panes';
 import {PortsPanel} from '@/features/ports/ports-panel';
 import {ScriptsPanel} from '@/features/scripts/scripts-panel';
@@ -255,6 +255,7 @@ export function useRightPanel(opts: UseRightPanelOptions) {
             kind="panel"
             slotId={p.id}
             title={p.title}
+            heading={slotHeading(p)}
             context={modContext}
           />,
         ]),

@@ -28,6 +28,7 @@ import {
 } from '@n8n-werk/core';
 import type {Attachment, ClientMsg, CoreEvent} from '@n8n-werk/protocol';
 import type {Bot} from '@n8n-werk/protocol/host-api/bots';
+import {isLucideIconName} from '@n8n-werk/protocol/host-api/icons';
 import {
   MOD_BUNDLE_EXTENSION,
   type ModApplyImportResult,
@@ -54,9 +55,11 @@ import {
   type ModRailSidebar,
   type ModRenderContext,
   type ModScope,
+  type ModSetSlotLabelInput,
   type ModSettingSpec,
   type ModSettingValue,
   type ModSettingView,
+  type ModSlotKind,
   type ModStatus,
   type ModStatusPillContribution,
   type ModThreadBadgeContribution,
@@ -1407,12 +1410,19 @@ export class ModManager {
 
       mods.push({
         id: item.id,
-        name: item.manifest.name,
+        name: rec?.name ?? item.manifest.name,
+        ...(rec?.name ? {officialName: item.manifest.name} : {}),
         description: item.manifest.description,
         ...(() => {
-          const icon = resolveModIcon(item.folderPath, item.manifest.icon);
+          // The user's own icon wins over the mod's, which may be a file in its folder.
+          const official = resolveModIcon(item.folderPath, item.manifest.icon);
+          const icon = rec?.icon ?? official;
 
-          return icon ? {icon} : {};
+          return {
+            ...(icon ? {icon} : {}),
+            ...(rec?.icon ? {customIcon: rec.icon} : {}),
+            ...(rec?.icon && official ? {officialIcon: official} : {}),
+          };
         })(),
         scope: item.scope,
         ...(item.workspaceId ? {workspaceId: item.workspaceId} : {}),
@@ -1684,6 +1694,89 @@ export class ModManager {
     this.deps.changed();
 
     return this.view();
+  }
+
+  /** Sets the icon the user picked for a mod; null goes back to the manifest's icon. */
+  setIcon(modId: string, icon: string | null): ModsView {
+    if (!this.discovered.has(modId))
+      throw new Error(`Mod "${modId}" not found.`);
+
+    if (icon !== null && !isLucideIconName(icon)) {
+      throw new Error(`"${icon}" isn't a Lucide icon name.`);
+    }
+
+    this.store.updateRecord(modId, {icon: icon ?? undefined});
+    this.deps.changed();
+    this.pushUi();
+
+    return this.view();
+  }
+
+  /** Sets the name the user gave a mod; null or blank goes back to the manifest's name. */
+  setName(modId: string, name: string | null): ModsView {
+    const item = this.discovered.get(modId);
+    if (!item) throw new Error(`Mod "${modId}" not found.`);
+
+    const trimmed = name?.trim();
+    const custom =
+      trimmed && trimmed !== item.manifest.name ? trimmed : undefined;
+
+    this.store.updateRecord(modId, {name: custom});
+    this.deps.changed();
+    this.pushUi();
+
+    return this.view();
+  }
+
+  /** The name to show for a mod: the user's when they renamed it, else the manifest's. */
+  private displayName(modId: string): string {
+    const item = this.discovered.get(modId);
+    if (!item) return modId;
+
+    return this.store.record(modId)?.name ?? item.manifest.name;
+  }
+
+  /**
+   * Renames one of a mod's panels or rail pages, gives it or a pill another icon, or hides a pill, on this machine.
+   * A field left out stays as it is; null goes back to what the mod gave it.
+   */
+  setSlotLabel(input: ModSetSlotLabelInput): ModUiSnapshot {
+    const {modId, kind, slotId} = input;
+    if (!this.discovered.has(modId))
+      throw new Error(`Mod "${modId}" not found.`);
+
+    if (input.icon && !isLucideIconName(input.icon)) {
+      throw new Error(`"${input.icon}" isn't a Lucide icon name.`);
+    }
+
+    if (kind === 'pill' && input.title) {
+      throw new Error(
+        "A pill's text is the mod's live status, so it can't be renamed.",
+      );
+    }
+
+    if (kind !== 'pill' && input.hidden) {
+      throw new Error('Only pills can be hidden.');
+    }
+
+    const key = `${kind}:${slotId}`;
+    const slots = {...this.store.record(modId)?.slots};
+    const next = {...slots[key]};
+    if (input.title !== undefined)
+      next.title = input.title?.trim() || undefined;
+    if (input.icon !== undefined) next.icon = input.icon ?? undefined;
+    if (input.hidden !== undefined) next.hidden = input.hidden || undefined;
+
+    if (next.title || next.icon || next.hidden) slots[key] = next;
+    else delete slots[key];
+
+    this.store.updateRecord(modId, {
+      slots: Object.keys(slots).length > 0 ? slots : undefined,
+    });
+
+    this.pushUi();
+
+    return this.uiSnapshot();
   }
 
   async setSecrets(
@@ -2672,16 +2765,37 @@ export class ModManager {
       }
 
       const discoveredMod = this.discovered.get(modId);
-      const modName = discoveredMod?.manifest.name ?? modId;
+      const modName = this.displayName(modId);
       const folderPath = discoveredMod?.folderPath;
+      const slots = this.store.record(modId)?.slots;
+
+      // The user's own name and icon for one page or panel, over what the mod gave it.
+      const label = (
+        kind: ModSlotKind,
+        slot: {id: string; title: string; icon?: string},
+      ) => {
+        const own = slots?.[`${kind}:${slot.id}`];
+        const official = resolveModIcon(folderPath, slot.icon);
+
+        return {
+          title: own?.title ?? slot.title,
+          icon: own?.icon ?? official,
+          ...(own?.title ? {officialTitle: slot.title} : {}),
+          ...(own?.icon
+            ? {
+                customIcon: own.icon,
+                ...(official ? {officialIcon: official} : {}),
+              }
+            : {}),
+        };
+      };
 
       for (const panel of active.panels.values()) {
         panels.push({
           id: panel.id,
           modId,
           modName,
-          title: panel.title,
-          icon: resolveModIcon(folderPath, panel.icon),
+          ...label('panel', panel),
           badge: panel.badge,
           order: panel.order,
           mode: panel.render ? 'view' : 'html',
@@ -2733,8 +2847,7 @@ export class ModManager {
           id: page.id,
           modId,
           modName,
-          title: page.title,
-          icon: resolveModIcon(folderPath, page.icon),
+          ...label('rail', page),
           badge: page.badge,
           order: page.order,
           mode: page.render ? 'view' : 'html',
@@ -2814,6 +2927,9 @@ export class ModManager {
           continue;
         }
 
+        const own = slots?.[`pill:${pillId}`];
+        const officialPillIcon = resolveModIcon(folderPath, pill.icon);
+
         statusPills.push({
           id: pillId,
           modId,
@@ -2821,7 +2937,14 @@ export class ModManager {
           slot: pill.slot,
           label: pill.label,
           detail: pill.detail,
-          icon: resolveModIcon(folderPath, pill.icon),
+          icon: own?.icon ?? officialPillIcon,
+          ...(own?.icon
+            ? {
+                customIcon: own.icon,
+                ...(officialPillIcon ? {officialIcon: officialPillIcon} : {}),
+              }
+            : {}),
+          ...(own?.hidden ? {hidden: true} : {}),
           tone: pill.tone ?? 'neutral',
           ...(pill.workspaceId ? {workspaceId: pill.workspaceId} : {}),
           rpcMethod: pill.rpcMethod,
@@ -2959,7 +3082,7 @@ export class ModManager {
         ),
         ms,
         key,
-        `${item.manifest.name} didn't answer within ${ms / 1000} seconds.`,
+        `${this.displayName(input.modId)} didn't answer within ${ms / 1000} seconds.`,
       );
 
       if (!diagnostic) this.recordSuccess(input.modId, active, key);
@@ -3156,7 +3279,7 @@ export class ModManager {
     key: string,
     run: () => unknown,
   ): Promise<unknown> {
-    const name = this.discovered.get(modId)?.manifest.name ?? modId;
+    const name = this.displayName(modId);
     const ms = this.deps.timeouts?.actionMs ?? ACTION_TIMEOUT_MS;
 
     let end = () => {};
@@ -4322,7 +4445,10 @@ export class ModManager {
               'threads.draft only works while the mod handles a command, menu item or RPC call.',
             );
 
-          this.deps.draftThread(parseDraftInput(input), item.manifest.name);
+          this.deps.draftThread(
+            parseDraftInput(input),
+            this.displayName(item.id),
+          );
         },
       },
       emit: (event, data) => {

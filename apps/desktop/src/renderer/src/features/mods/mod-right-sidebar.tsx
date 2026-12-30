@@ -11,11 +11,13 @@ import {
   ChevronRightIcon,
   FolderOpenIcon,
   MoreHorizontalIcon,
+  PencilIcon,
+  RotateCcwIcon,
   SparklesIcon,
   Trash2Icon,
   UploadIcon,
 } from 'lucide-react';
-import {useEffect, useRef, useState} from 'react';
+import {createElement, useEffect, useRef, useState} from 'react';
 
 import {SettingsSelect} from '@/components/settings-select';
 import {Button} from '@/components/ui/button';
@@ -38,6 +40,9 @@ import {Switch} from '@/components/ui/switch';
 import {cn} from '@/lib/utils';
 
 import {ModCodeViewer} from './mod-code-viewer';
+import {type ModAccessLine, ModContributions} from './mod-contributions';
+import {NameAndIconDialog} from './mod-slot-label';
+import {modIcon} from './use-mod-ui';
 
 const PERMISSION_LABELS: Record<ModPermission, string> = {
   'threads.events': 'Watch thread activity',
@@ -63,6 +68,71 @@ const PERMISSION_LABELS: Record<ModPermission, string> = {
   network: 'Connect to the internet',
 };
 
+/**
+ * What a mod can do behind the scenes, each line with the tools, events or apps it covers. Adding to the app is left
+ * out: the list of what it added says that, item by item.
+ */
+function accessLines(mod: ModView): ModAccessLine[] {
+  const details = new Map<
+    ModPermission,
+    NonNullable<ModAccessLine['details']>
+  >();
+
+  if (mod.tools.length > 0) {
+    details.set('agent.tools', [
+      {
+        key: 'tools',
+        text: mod.tools.join(', '),
+        hint: `Agents call these as mod:${mod.id}`,
+      },
+    ]);
+  }
+
+  if (mod.triggerEvents.length > 0) {
+    details.set(
+      'bots.triggers',
+      mod.triggerEvents.map(ev => ({
+        key: ev.id,
+        text: ev.description ? `${ev.label}: ${ev.description}` : ev.label,
+        hint: ev.id,
+      })),
+    );
+  }
+
+  const writes = mod.permissions.includes('mcp.write');
+  const apps = Object.entries(mod.mcp ?? {}).map(([server, tools]) => ({
+    key: server,
+    text: `${server === '*' ? 'Any connected app' : server}: ${
+      tools.includes('*')
+        ? writes
+          ? 'all tools'
+          : 'all read-only tools'
+        : tools.join(', ')
+    }`,
+  }));
+
+  if (apps.length > 0) {
+    // Under the wider of the two, whose words already say that changes ask first.
+    details.set(writes ? 'mcp.write' : 'mcp.read', apps);
+  }
+
+  const lines: ModAccessLine[] = mod.permissions
+    .filter(perm => perm !== 'ui.slots')
+    .map(perm => ({
+      label: PERMISSION_LABELS[perm] ?? perm,
+      details: details.get(perm),
+    }));
+
+  // Specifics without their permission still get said, under the words for it.
+  for (const [perm, list] of details) {
+    if (!mod.permissions.includes(perm)) {
+      lines.push({label: PERMISSION_LABELS[perm], details: list});
+    }
+  }
+
+  return lines;
+}
+
 export function ModRightSidebar({
   mod,
   groups,
@@ -73,6 +143,8 @@ export function ModRightSidebar({
   onRetry,
   onApprove,
   onChangeGroup,
+  onChangeIcon,
+  onRename,
   onSaveSecrets,
   onSaveSettings,
   onOpenFolder,
@@ -90,6 +162,10 @@ export function ModRightSidebar({
   onRetry: () => Promise<boolean>;
   onApprove: () => Promise<void>;
   onChangeGroup: (groupId: string) => Promise<void>;
+  /** Null goes back to the manifest's icon. */
+  onChangeIcon: (icon: string | null) => Promise<void>;
+  /** Null goes back to the manifest's name. */
+  onRename: (name: string | null) => Promise<void>;
   onSaveSecrets: (
     secrets: Record<string, string>,
   ) => Promise<{ok: true} | {ok: false; error: string}>;
@@ -117,6 +193,7 @@ export function ModRightSidebar({
   } | null>(null);
 
   const retry = retryState?.modId === mod.id ? retryState.state : null;
+  const [renaming, setRenaming] = useState(false);
   const [confirmRemoveModId, setConfirmRemoveModId] = useState<string | null>(
     null,
   );
@@ -439,11 +516,50 @@ export function ModRightSidebar({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-canvas">
-      <div className="flex items-center justify-between gap-2 pt-2.5 pr-2.5 pl-4">
-        <h3 className="min-w-0 flex-1 truncate type-small font-semibold text-ink">
-          {mod.name}
-        </h3>
+      <div className="group/header flex items-center justify-between gap-2.5 pt-2.5 pr-2.5 pl-4">
+        <span className="flex size-8 shrink-0 items-center justify-center rounded-[10px] border border-hairline-soft bg-surface text-ink shadow-(--shadow-sm)">
+          {createElement(modIcon(mod), {size: 16, 'aria-hidden': true})}
+        </span>
+        <div className="min-w-0 flex-1">
+          <h3 className="truncate type-small font-semibold text-ink">
+            {mod.name}
+          </h3>
+          {/* Said the same way as on a renamed page or panel. */}
+          {mod.officialName && (
+            <p className="truncate type-caption text-muted-ink">
+              was “{mod.officialName}”
+            </p>
+          )}
+        </div>
         <div className="flex shrink-0 items-center gap-0.5">
+          {/* Shown on hover, like the rename buttons on what the mod adds. */}
+          <div className="flex items-center opacity-0 transition-opacity group-hover/header:opacity-100 focus-within:opacity-100">
+            {(mod.officialName || mod.customIcon) && (
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label={`Reset ${mod.name}`}
+                title="Reset"
+                className="text-muted-ink hover:text-ink"
+                onClick={() => {
+                  if (mod.officialName) void onRename(null);
+                  if (mod.customIcon) void onChangeIcon(null);
+                }}
+              >
+                <RotateCcwIcon className="size-3.5" />
+              </Button>
+            )}
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label={`Change name and icon of ${mod.name}`}
+              title="Change name and icon"
+              className="text-muted-ink hover:text-ink"
+              onClick={() => setRenaming(true)}
+            >
+              <PencilIcon className="size-3.5" />
+            </Button>
+          </div>
           <DropdownMenu>
             <DropdownMenuTrigger
               render={
@@ -501,7 +617,7 @@ export function ModRightSidebar({
 
       {/* One scroll area, so a long error can't squeeze the tabs out when docked at the bottom. */}
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <p className="px-4 pt-0.5 pb-2.5 type-caption text-pretty break-words text-muted-ink">
+        <p className="px-4 pt-2 pb-2.5 type-caption text-pretty break-words text-muted-ink">
           {mod.description}
         </p>
 
@@ -767,129 +883,65 @@ export function ModRightSidebar({
                 />
               </div>
 
-              {/* Permissions */}
-              {(mod.permissions.length > 0 ||
-                (mod.mcp && Object.keys(mod.mcp).length > 0) ||
-                (mod.mcpSlots && mod.mcpSlots.length > 0)) && (
-                <div className="border-t border-hairline-soft pt-3.5">
-                  <p className="mb-2 type-caption font-semibold text-ink">
-                    What it can do
-                  </p>
-                  <ul className="flex flex-col gap-1.5">
-                    {mod.permissions.map(perm => (
-                      <li key={perm} className="type-caption text-muted-ink">
-                        {PERMISSION_LABELS[perm] ?? perm}
-                      </li>
-                    ))}
-                  </ul>
-                  {mod.triggerEvents.length > 0 && (
-                    <div className="mt-2.5 flex flex-col gap-1">
-                      <p className="type-caption font-medium text-ink">
-                        Bot trigger events
-                      </p>
-                      <ul className="flex flex-col gap-1">
-                        {mod.triggerEvents.map(ev => (
-                          <li
-                            key={ev.id}
-                            className="type-caption text-muted-ink"
-                          >
-                            <span className="font-medium text-ink">
-                              {ev.label}
-                            </span>
-                            <span className="ml-1.5 font-mono text-muted-soft">
-                              {ev.id}
-                            </span>
-                            {ev.description && ` — ${ev.description}`}
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                  {mod.tools.length > 0 && (
-                    <div className="mt-2.5 flex flex-col gap-1">
-                      <p className="type-caption font-medium text-ink">
-                        Agent tools (namespace{' '}
-                        <span className="font-mono">mod:{mod.id}</span>)
-                      </p>
-                      <p className="font-mono type-caption text-muted-ink">
-                        {mod.tools.join(', ')}
-                      </p>
-                    </div>
-                  )}
-                  {mod.mcp && Object.keys(mod.mcp).length > 0 && (
-                    <div className="mt-2.5 flex flex-col gap-1">
-                      <p className="type-caption font-medium text-ink">
-                        {mod.permissions.includes('mcp.write')
-                          ? 'Connected MCP tools (read & approved writes)'
-                          : 'Connected MCP tools (read-only)'}
-                      </p>
-                      <ul className="flex flex-col gap-1">
-                        {Object.entries(mod.mcp).map(([server, tools]) => (
-                          <li
-                            key={server}
-                            className="type-caption text-muted-ink"
-                          >
-                            <span className="font-mono text-ink">{server}</span>
-                            {': '}
-                            {tools.includes('*')
-                              ? mod.permissions.includes('mcp.write')
-                                ? 'all tools (writes ask first)'
-                                : 'all read-only tools'
-                              : tools.join(', ')}
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                  {mod.mcpSlots && mod.mcpSlots.length > 0 && (
-                    <div className="mt-2.5 flex flex-col gap-1.5">
-                      <p className="type-caption font-medium text-ink">
-                        Portable MCP slots
-                      </p>
-                      <ul className="flex flex-col gap-1.5">
-                        {mod.mcpSlots.map(slot => {
-                          const bound = slot.boundServers.length > 0;
+              <ModContributions
+                modId={mod.id}
+                active={mod.status === 'active'}
+                canAdd={mod.permissions.includes('ui.slots')}
+                // Adding to the app is shown by the list itself, item by item.
+                access={accessLines(mod)}
+              />
 
-                          return (
-                            <li
-                              key={slot.spec.id}
-                              className="flex items-start justify-between gap-2 rounded-[5px] border border-hairline-soft bg-surface/50 px-2 py-1.5 type-caption"
-                            >
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-1.5">
-                                  <span className="font-medium text-ink">
-                                    {slot.spec.label}
-                                  </span>
-                                  {slot.spec.write && (
-                                    <span className="rounded-[4px] border border-hairline bg-surface-soft px-1 py-0.25 text-[10px] text-muted-ink">
-                                      writes ask
-                                    </span>
-                                  )}
-                                </div>
-                                {slot.spec.description && (
-                                  <p className="mt-0.5 text-[11px] text-muted-ink">
-                                    {slot.spec.description}
-                                  </p>
-                                )}
-                              </div>
-                              <span
-                                className={cn(
-                                  'shrink-0 font-mono text-[10.5px]',
-                                  bound ? 'text-ink' : 'text-warning-ink',
-                                )}
-                              >
-                                {bound
-                                  ? slot.boundServers.join(', ')
-                                  : slot.spec.required
-                                    ? 'Unbound'
-                                    : 'Optional'}
-                              </span>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    </div>
-                  )}
+              {/* The apps it works with: a setup step, so it sits with settings and keys. */}
+              {mod.mcpSlots && mod.mcpSlots.length > 0 && (
+                <div className="border-t border-hairline-soft pt-3.5">
+                  <p className="mb-0.5 type-caption font-semibold text-ink">
+                    Connected apps
+                  </p>
+                  <p className="mb-2.5 type-caption text-muted-ink">
+                    It uses the matching apps you’ve connected.
+                  </p>
+                  <ul className="flex flex-col gap-2">
+                    {mod.mcpSlots.map(slot => {
+                      const bound = slot.boundServers.length > 0;
+                      const about = [
+                        slot.spec.description,
+                        slot.spec.write && 'Asks you before making changes.',
+                      ]
+                        .filter(Boolean)
+                        .join(' ');
+
+                      return (
+                        <li
+                          key={slot.spec.id}
+                          title={slot.spec.id}
+                          className="flex items-start justify-between gap-2 type-caption"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-ink">{slot.spec.label}</p>
+                            {about && (
+                              <p className="text-pretty text-muted-ink">
+                                {about}
+                              </p>
+                            )}
+                          </div>
+                          <span
+                            className={cn(
+                              'shrink-0',
+                              !bound && slot.spec.required
+                                ? 'text-warning-ink'
+                                : 'text-muted-ink',
+                            )}
+                          >
+                            {bound
+                              ? `Using ${slot.boundServers.join(', ')}`
+                              : slot.spec.required
+                                ? 'Not connected'
+                                : 'Optional'}
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
                 </div>
               )}
 
@@ -1357,6 +1409,24 @@ export function ModRightSidebar({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {renaming && (
+        <NameAndIconDialog
+          name={mod.name}
+          officialName={mod.officialName ?? mod.name}
+          customIcon={mod.customIcon}
+          officialIcon={mod.customIcon ? mod.officialIcon : mod.icon}
+          description="Only on this computer. The mod and its folder keep their own name."
+          resetLabel="Use the mod’s own"
+          maxLength={60}
+          onSave={change => {
+            if (change.name !== (mod.officialName ? mod.name : null))
+              void onRename(change.name);
+            if (change.icon !== (mod.customIcon ?? null))
+              void onChangeIcon(change.icon);
+          }}
+          onClose={() => setRenaming(false)}
+        />
+      )}
     </div>
   );
 }

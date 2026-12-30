@@ -33,7 +33,7 @@ import {
   TooltipShortcut,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import {modIcon} from '@/features/mods';
+import {ModSlotMenuItems, modIcon} from '@/features/mods';
 import {SidebarResizeHandle} from '@/features/sidebar';
 import {panelTarget} from '@/features/vim/nav-targets';
 import {IS_MAC} from '@/lib/platform';
@@ -187,6 +187,9 @@ export function PanelTabs({
     return () => observer.disconnect();
   }, [tab, side, tabs.length]);
 
+  // The mod tab the menu was opened on, if any, so the menu can say which mod added it.
+  const [menuPanel, setMenuPanel] = useState<ModPanelContribution | null>(null);
+
   return (
     <ContextMenu>
       <ContextMenuTrigger
@@ -208,6 +211,7 @@ export function PanelTabs({
           aria-label="Panel tools"
           variant="line"
           className={cn(side && 'gap-1')}
+          onContextMenuCapture={() => setMenuPanel(null)}
         >
           {tabs.map(id => {
             const modPanel = isModPanelTab(id)
@@ -216,13 +220,13 @@ export function PanelTabs({
 
             const info = isModPanelTab(id)
               ? modPanel
-                ? {title: modPanel.title, icon: modIcon(modPanel.icon)}
+                ? {title: modPanel.title, icon: modIcon(modPanel)}
                 : null
               : TAB_INFO[id];
 
             if (!info) return null;
 
-            return (
+            const tabButton = (
               <PanelTabIcon
                 key={id}
                 id={id}
@@ -234,10 +238,28 @@ export function PanelTabs({
                 tooltipSide={dock === 'left' ? 'right' : 'left'}
               />
             );
+
+            return modPanel ? (
+              <span
+                key={id}
+                className="contents"
+                onContextMenu={() => setMenuPanel(modPanel)}
+              >
+                {tabButton}
+              </span>
+            ) : (
+              tabButton
+            );
           })}
         </TabsList>
       </ContextMenuTrigger>
       <ContextMenuContent>
+        {menuPanel && (
+          <>
+            <ModSlotMenuItems slot={menuPanel} />
+            <DropdownMenuSeparator />
+          </>
+        )}
         <DropdownMenuGroup>
           <DropdownMenuLabel>Tabs</DropdownMenuLabel>
           <DropdownMenuRadioGroup
@@ -312,7 +334,7 @@ export function BotPanelTabs({
               key={id}
               id={id}
               title={panel.title}
-              icon={modIcon(panel.icon)}
+              icon={modIcon(panel)}
               badge={id === tab ? undefined : panel.badge}
             />
           );

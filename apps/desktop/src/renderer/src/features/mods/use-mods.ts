@@ -24,6 +24,10 @@ export interface ModsState {
   retry: (id: string) => Promise<boolean>;
   approve: (id: string, enable?: boolean) => Promise<void>;
   setGroup: (id: string, groupId: string) => Promise<void>;
+  /** Null goes back to the manifest's icon. */
+  setIcon: (id: string, icon: string | null) => Promise<void>;
+  /** Null goes back to the manifest's name. */
+  setName: (id: string, name: string | null) => Promise<void>;
   setSecrets: (
     id: string,
     secrets: Record<string, string>,
@@ -171,6 +175,8 @@ export function useMods(active: boolean): ModsState {
     retry,
     approve: (id, enable = true) => run(() => host.modsApprove(id, enable)),
     setGroup: (id, groupId) => run(() => host.modsSetGroup({id, groupId})),
+    setIcon: (id, icon) => run(() => host.modsSetIcon({id, icon})),
+    setName: (id, name) => run(() => host.modsSetName({id, name})),
     setSecrets: async (id, secrets) => {
       const seq = ++seqRef.current;
 

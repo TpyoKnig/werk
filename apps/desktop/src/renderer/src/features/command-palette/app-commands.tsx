@@ -565,7 +565,7 @@ export function appCommands(a: AppCommandsInput): PaletteCommand[] {
 
   for (const panel of a.modPanels ?? []) {
     if (!a.openModPanel) continue;
-    const Icon = modIcon(panel.icon);
+    const Icon = modIcon(panel);
     const open = a.openModPanel;
     actions.push({
       id: `mod-panel:${panel.modId}:${panel.id}`,
@@ -580,7 +580,7 @@ export function appCommands(a: AppCommandsInput): PaletteCommand[] {
 
   for (const page of a.modRailPages ?? []) {
     if (!a.openModRail) continue;
-    const Icon = modIcon(page.icon);
+    const Icon = modIcon(page);
     const open = a.openModRail;
     actions.push({
       id: `mod-rail:${page.modId}:${page.id}`,

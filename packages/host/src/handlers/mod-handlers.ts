@@ -21,6 +21,9 @@ type ModHandlers = Pick<
   | 'modsSetWorkspaces'
   | 'modsApprove'
   | 'modsSetGroup'
+  | 'modsSetIcon'
+  | 'modsSetName'
+  | 'modsSetSlotLabel'
   | 'modsSetSecrets'
   | 'modsSetSettings'
   | 'modsPromptRespond'
@@ -121,6 +124,21 @@ export function modHandlers(
       requireMods(ctx);
 
       return ctx.mods.setGroup(id, groupId);
+    },
+    modsSetIcon: ({id, icon}) => {
+      requireMods(ctx);
+
+      return ctx.mods.setIcon(id, icon);
+    },
+    modsSetName: ({id, name}) => {
+      requireMods(ctx);
+
+      return ctx.mods.setName(id, name);
+    },
+    modsSetSlotLabel: input => {
+      requireMods(ctx);
+
+      return ctx.mods.setSlotLabel(input);
     },
     modsSetSecrets: ({id, secrets}) => {
       requireMods(ctx);

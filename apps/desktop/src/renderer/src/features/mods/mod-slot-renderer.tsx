@@ -10,6 +10,7 @@ import {Button} from '@/components/ui/button';
 import {ViewCard} from '@/features/views/view-card';
 import {host, local, previewSrc} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
+import {lucideIcon} from '@/lib/lucide-icons';
 import {notify} from '@/lib/notify';
 import {cn} from '@/lib/utils';
 import {useOpenWebLink} from '@/lib/web-link-context';
@@ -298,6 +299,7 @@ export function ModSlotRenderer({
   kind,
   slotId,
   title,
+  heading,
   context,
   className,
 }: {
@@ -305,6 +307,8 @@ export function ModSlotRenderer({
   kind: 'panel' | 'rail' | 'artifact' | 'rail-sidebar';
   slotId: string;
   title: string;
+  /** What the user renamed the panel or page to, drawn over the heading the mod's view gives itself. */
+  heading?: {title?: string; icon?: string};
   context?: ModRenderContext;
   className?: string;
 }) {
@@ -506,7 +510,12 @@ export function ModSlotRenderer({
             <div className="min-h-0 flex-1 overflow-y-auto">
               <ViewCard
                 callId={`mod:${modId}:${slotId}`}
-                input={result.view}
+                input={
+                  heading?.title
+                    ? {...result.view, title: heading.title}
+                    : result.view
+                }
+                icon={heading?.icon ? lucideIcon(heading.icon) : undefined}
                 onRpc={handleRpc}
               />
             </div>

@@ -190,7 +190,7 @@ export function Titlebar({
           <Breadcrumb>
             <span className={BREADCRUMB_ITEM}>
               {(() => {
-                const Icon = modIcon(modPage.icon);
+                const Icon = modIcon(modPage);
 
                 return <Icon size={14} />;
               })()}

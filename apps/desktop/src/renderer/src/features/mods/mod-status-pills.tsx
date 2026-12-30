@@ -42,7 +42,7 @@ function PillItem({
   const tone = pill.tone ?? 'neutral';
   const clickable = Boolean(pill.rpcMethod);
   const iconEl = pill.icon
-    ? createElement(modIcon(pill.icon), {
+    ? createElement(modIcon(pill), {
         size: 12,
         strokeWidth: 1.75,
         'aria-hidden': true,
@@ -143,6 +143,7 @@ export function ModStatusPills({
   const pills = snapshot.statusPills.filter(
     p =>
       p.slot === slot &&
+      !p.hidden &&
       isModEnabledForWorkspace(snapshot, p.modId, resolvedWorkspaceId) &&
       (p.workspaceId === undefined || p.workspaceId === resolvedWorkspaceId),
   );

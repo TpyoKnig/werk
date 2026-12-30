@@ -225,9 +225,17 @@ export type ModTriggerEventSpec = z.infer<typeof ModTriggerEventSpec>;
 
 export interface ModView {
   id: string;
+  /** The name to show: the user's when they renamed the mod, else the manifest's. */
   name: string;
+  /** The manifest's name, present only when the user renamed the mod. */
+  officialName?: string;
   description: string;
+  /** The icon to draw: the user's pick when they chose one, else the manifest's. */
   icon?: string;
+  /** The icon the user picked in Settings, overriding the manifest's; absent when they haven't. */
+  customIcon?: string;
+  /** The manifest's icon, present only when the user picked another one. */
+  officialIcon?: string;
   scope: ModScope;
   workspaceId?: string;
   workspaceName?: string;
@@ -281,6 +289,44 @@ export const ModSetGroupInput = z.object({
   groupId: ModGroupId,
 });
 export type ModSetGroupInput = z.infer<typeof ModSetGroupInput>;
+
+export const ModSetIconInput = z.object({
+  id: ModId,
+  /** A Lucide icon's kebab-case name, or null to go back to the manifest's icon. */
+  icon: z
+    .string()
+    .regex(/^[a-z0-9-]{1,64}$/)
+    .nullable(),
+});
+export type ModSetIconInput = z.infer<typeof ModSetIconInput>;
+
+export const ModSetNameInput = z.object({
+  id: ModId,
+  /** The name to show on this machine, or null to go back to the manifest's name. */
+  name: z.string().max(60).nullable(),
+});
+export type ModSetNameInput = z.infer<typeof ModSetNameInput>;
+
+export const ModSlotKind = z.enum(['panel', 'rail', 'pill']);
+export type ModSlotKind = z.infer<typeof ModSlotKind>;
+
+export const ModSetSlotLabelInput = z.object({
+  modId: ModId,
+  kind: ModSlotKind,
+  /** As long as the IDs mods register slots with. */
+  slotId: z.string().min(1).max(80),
+  /** The name to show on this machine; null goes back to the mod's, absent leaves it. Pills have none: their text is the mod's live status. */
+  title: z.string().max(40).nullable().optional(),
+  /** A Lucide icon's kebab-case name; null goes back to the mod's, absent leaves it. */
+  icon: z
+    .string()
+    .regex(/^[a-z0-9-]{1,64}$/)
+    .nullable()
+    .optional(),
+  /** Hides it on this machine (only pills, for now); absent leaves it. */
+  hidden: z.boolean().optional(),
+});
+export type ModSetSlotLabelInput = z.infer<typeof ModSetSlotLabelInput>;
 
 export const ModSetSecretsInput = z.object({
   id: ModId,
@@ -354,8 +400,15 @@ export interface ModPanelContribution {
   id: string;
   modId: string;
   modName: string;
+  /** The user's name for the panel when they renamed it, else the mod's. */
   title: string;
+  /** The mod's own title, present only when the user renamed the panel. */
+  officialTitle?: string;
   icon?: string;
+  /** The icon the user picked for the panel; absent when they haven't. */
+  customIcon?: string;
+  /** The mod's own icon, present only when the user picked another. */
+  officialIcon?: string;
   badge?: string | number;
   order?: number;
   mode: 'view' | 'html';
@@ -422,8 +475,15 @@ export interface ModRailContribution {
   id: string;
   modId: string;
   modName: string;
+  /** The user's name for the page when they renamed it, else the mod's. */
   title: string;
+  /** The mod's own title, present only when the user renamed the page. */
+  officialTitle?: string;
   icon?: string;
+  /** The icon the user picked for the page; absent when they haven't. */
+  customIcon?: string;
+  /** The mod's own icon, present only when the user picked another. */
+  officialIcon?: string;
   badge?: string | number;
   order?: number;
   mode: 'view' | 'html';
@@ -492,6 +552,12 @@ export interface ModStatusPillContribution {
   label: string;
   detail?: string;
   icon?: string;
+  /** The icon the user picked for the pill; absent when they haven't. */
+  customIcon?: string;
+  /** The mod's own icon, present only when the user picked another. */
+  officialIcon?: string;
+  /** The user hid the pill: it's listed in the mod's settings but not drawn. */
+  hidden?: boolean;
   tone?: ModUiTone;
   /** Only shown when this workspace is active; in every enabled workspace when absent. */
   workspaceId?: string;

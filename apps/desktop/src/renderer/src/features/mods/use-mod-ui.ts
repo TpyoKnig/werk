@@ -2,12 +2,7 @@ import type {
   ModEventPayload,
   ModUiSnapshot,
 } from '@n8n-werk/protocol/host-api/mods';
-import {
-  BlocksIcon,
-  Code2Icon,
-  type LucideIcon,
-  SlidersHorizontalIcon,
-} from 'lucide-react';
+import {BlocksIcon, type LucideIcon} from 'lucide-react';
 import {
   createContext,
   createElement,
@@ -21,10 +16,10 @@ import {
 } from 'react';
 
 import {host} from '@/lib/host';
-import {lucideIcon} from '@/lib/lucide-icons';
 import {cn} from '@/lib/utils';
 
 import {keepDismissed} from './mod-banner';
+import {namedModIcon, pickedIcon} from './mod-icon-name';
 
 export const EMPTY_MOD_UI: ModUiSnapshot = {
   panels: [],
@@ -42,12 +37,6 @@ export const EMPTY_MOD_UI: ModUiSnapshot = {
 
 const NONE_DISMISSED: ReadonlySet<string> = new Set();
 
-/** Names that drew something other than the Lucide icon of that name before any Lucide name worked; kept as they were. */
-const MOD_ICON_ALIASES: Record<string, LucideIcon> = {
-  code: Code2Icon,
-  sliders: SlidersHorizontalIcon,
-};
-
 export interface ModUiContextValue {
   openBrowserTab?: (
     threadId: string | undefined,
@@ -55,6 +44,8 @@ export interface ModUiContextValue {
   ) => Promise<void>;
   /** Currently active workspace ID in the desktop shell, used to filter workspace-scoped mods. */
   activeWorkspaceId?: string | null;
+  /** Opens the mod's overview in Settings → Mods. */
+  openModOverview?: (modId: string) => void;
   snapshot: ModUiSnapshot;
   /** True once the initial modsUiList() call has resolved. */
   loaded: boolean;
@@ -193,24 +184,20 @@ function makeCustomModIcon(raw: string): LucideIcon | undefined {
 /**
  * Resolves a mod's icon (either a host-validated custom SVG/PNG/WebP data URI or any
  * Lucide kebab-case icon name) to a renderable icon component; falls back to `BlocksIcon`.
+ * Pass the whole mod, panel, page or pill to draw the icon the user picked for it: that is always a Lucide name,
+ * drawn as the picker showed it, without the older aliases kept for mods' own icons.
  */
-export function modIcon(name?: string): LucideIcon {
-  if (!name) return BlocksIcon;
-  const trimmed = name.trim();
+export function modIcon(
+  nameOrItem?: string | {icon?: string; customIcon?: string},
+): LucideIcon {
+  const picked = typeof nameOrItem === 'object' && pickedIcon(nameOrItem);
+  if (picked) return picked;
+
+  const name = typeof nameOrItem === 'object' ? nameOrItem.icon : nameOrItem;
+  const trimmed = name?.trim();
   if (!trimmed) return BlocksIcon;
 
-  const custom = makeCustomModIcon(trimmed);
-  if (custom) return custom;
-
-  const key = trimmed.toLowerCase();
-
-  return (
-    (Object.hasOwn(MOD_ICON_ALIASES, key)
-      ? MOD_ICON_ALIASES[key]
-      : undefined) ??
-    lucideIcon(key) ??
-    BlocksIcon
-  );
+  return makeCustomModIcon(trimmed) ?? namedModIcon(trimmed) ?? BlocksIcon;
 }
 
 /** Subscribes to active mod UI contributions and live ctx.emit events from the host. */
