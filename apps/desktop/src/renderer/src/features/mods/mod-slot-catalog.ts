@@ -234,6 +234,20 @@ export const MOD_SLOT_ENTRIES: readonly ModSlotEntry[] = [
     promptHint: 'Add a workspace ••• menu action that…',
   },
   {
+    id: 'worktree-menu',
+    label: 'Worktree ••• menu',
+    shortLabel: '•••',
+    category: 'menus',
+    kind: 'ui',
+    primaryView: 'window',
+    views: ['window'],
+    description: 'Action in a local worktree’s ••• menu in the sidebar.',
+    locationHint: 'Worktree menu',
+    apiBadge: 'registerWorktreeMenu',
+    meta: 'Up to 10 per mod',
+    promptHint: 'Add a worktree ••• menu action that…',
+  },
+  {
     id: 'thread-menu',
     label: 'Thread context menu',
     shortLabel: 'Menu',
@@ -444,6 +458,7 @@ function addSnapshotSlots(
   for (const b of snapshot.composerBanners) add('composer-banner', b.modId);
   for (const b of snapshot.threadBadges) add('thread-badge', b.modId);
   for (const m of snapshot.workspaceMenus) add('workspace-menu', m.modId);
+  for (const m of snapshot.worktreeMenus) add('worktree-menu', m.modId);
   for (const m of snapshot.threadMenus) add('thread-menu', m.modId);
   for (const m of snapshot.sourceControlMenus) add('sc-menu', m.modId);
   for (const c of snapshot.commands) add('command', c.modId);

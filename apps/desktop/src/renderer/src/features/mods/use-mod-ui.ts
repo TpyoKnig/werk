@@ -34,6 +34,7 @@ export const EMPTY_MOD_UI: ModUiSnapshot = {
   threadBadges: [],
   threadMenus: [],
   workspaceMenus: [],
+  worktreeMenus: [],
   sourceControlMenus: [],
   statusPills: [],
   composerBanners: [],

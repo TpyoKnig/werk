@@ -15,6 +15,7 @@ const EMPTY_SNAPSHOT: ModUiSnapshot = {
   threadBadges: [],
   threadMenus: [],
   workspaceMenus: [],
+  worktreeMenus: [],
   sourceControlMenus: [],
   statusPills: [],
   composerBanners: [],
@@ -84,6 +85,9 @@ describe('computeModSlotOccupancy', () => {
 
     const snapshot: ModUiSnapshot = {
       ...EMPTY_SNAPSHOT,
+      worktreeMenus: [
+        {id: 'open', label: 'Open', modId: rig.id, modName: rig.name},
+      ],
       panels: [
         {
           id: 'p1',
@@ -126,6 +130,10 @@ describe('computeModSlotOccupancy', () => {
     };
 
     const occ = computeModSlotOccupancy([rig, pr, disabled], snapshot, false);
+    assert.deepEqual(
+      occ.bySlot.get('worktree-menu')?.map(m => m.id),
+      [rig.id],
+    );
 
     // Deduplicates multiple panels from the same mod into unique active mod count
     assert.equal(occ.counts.get('panel-tab'), 2);
@@ -219,9 +227,9 @@ describe('computeModSlotOccupancy', () => {
     assert.equal(occ.counts.get('storage-secrets'), 1);
   });
 
-  it('keeps all 23 slot ids unique', () => {
+  it('keeps all 24 slot ids unique', () => {
     const ids = new Set(MOD_SLOT_ENTRIES.map(s => s.id));
     assert.equal(ids.size, MOD_SLOT_ENTRIES.length);
-    assert.equal(MOD_SLOT_ENTRIES.length, 23);
+    assert.equal(MOD_SLOT_ENTRIES.length, 24);
   });
 });

@@ -2467,6 +2467,53 @@ test('sets, updates and clears composer banners, leaving out ones that cannot be
   await h.manager.stop();
 });
 
+test('worktree items use the clicked checkout, respect workspace scope and unregister independently', async () => {
+  const h = await startUiMod(`
+    ctx.ui.registerThreadMenu({id: 'open', label: 'Thread', run: () => 'thread'});
+    const off = ctx.ui.registerWorktreeMenu({id: 'open', label: 'Checkout', run: c => c});
+    ctx.rpc.handle('remove', () => off());
+  `);
+
+  h.manager.setWorkspaces('probe', ['p1']);
+  const action = {
+    modId: 'probe',
+    kind: 'worktree-menu' as const,
+    itemId: 'open',
+    context: {
+      workspaceId: 'p1',
+      workspacePath: '/trees/other',
+      branch: 'feat/other',
+    },
+  };
+
+  assert.deepEqual(
+    h.manager.uiSnapshot().worktreeMenus.map(m => m.label),
+    ['Checkout'],
+  );
+
+  assert.deepEqual(await h.manager.runUiAction(action), {
+    ...action.context,
+    projectId: 'p1',
+  });
+
+  await assert.rejects(
+    h.manager.runUiAction({
+      ...action,
+      context: {...action.context, workspaceId: 'p2'},
+    }),
+    /not enabled in this workspace/,
+  );
+
+  await h.manager.callRpc('probe', 'remove', null);
+  assert.deepEqual(h.manager.uiSnapshot().worktreeMenus, []);
+  assert.equal(
+    await h.manager.runUiAction({...action, kind: 'thread-menu'}),
+    'thread',
+  );
+
+  await h.manager.stop();
+});
+
 test('adds items to the workspace and Source Control menus and runs the one that was picked', async () => {
   const h = await startUiMod(`
     ctx.ui.registerWorkspaceMenu({id: 'same', label: 'Workspace', icon: 'rocket', run: c => ['workspace', c]});

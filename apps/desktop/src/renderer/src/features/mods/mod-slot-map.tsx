@@ -306,6 +306,13 @@ function AppWindowCanvas(keyProps: KeyProps) {
               <SlotKeycap slotId="workspace-menu" compact {...keyProps} />
             </div>
 
+            <div className="flex items-center justify-between gap-1 px-0.5">
+              <span className="truncate text-[10.5px] font-medium text-muted-ink">
+                Worktree
+              </span>
+              <SlotKeycap slotId="worktree-menu" compact {...keyProps} />
+            </div>
+
             <div className="flex items-center justify-between gap-1 rounded-[5px] border border-hairline-soft bg-surface/45 px-2 py-1.5">
               <span className="truncate text-[10.5px] text-ink/80">
                 Fix auth flow

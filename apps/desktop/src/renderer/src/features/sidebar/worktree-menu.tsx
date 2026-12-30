@@ -40,6 +40,7 @@ import {showNotice} from '@/lib/notify';
 import type {PlaceAction} from './place-actions';
 import {hasConflicts} from './place-format';
 import type {Run} from './use-git-actions';
+import {WorktreeModItems} from './worktree-mod-items';
 
 /**
  * A place's git actions as menu items. In a project's tree the row's icon, which opens them, gives way to the fold
@@ -272,7 +273,12 @@ export function worktreeMenu({
       />
     </>,
     actionItems(actions),
-    placement === 'local' && reveal(project.id, worktree.id),
+    placement === 'local' && isLocal && (
+      <>
+        {reveal(project.id, worktree.id)}
+        <WorktreeModItems workspaceId={project.id} worktree={worktree} />
+      </>
+    ),
     move,
     merged && (
       <>

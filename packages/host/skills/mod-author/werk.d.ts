@@ -104,7 +104,7 @@ export interface HostModContext {
   };
   /** Pushes a live event to any mounted UI slot for this mod. */
   emit(event: string, data?: unknown): void;
-  /** Registers native UI slots (right/bottom panel tabs, rail pages, commands, thread badges, thread/workspace/Source Control menus, status pills, composer banners). */
+  /** Registers native UI slots (right/bottom panel tabs, rail pages, commands, thread badges, thread/workspace/worktree/Source Control menus, status pills, composer banners). */
   readonly ui: {
     registerPanel(def: ModPanelDef): () => void;
     registerRailPage(def: ModRailPageDef): () => void;
@@ -112,6 +112,8 @@ export interface HostModContext {
     registerCommand(def: ModCommandDef): () => void;
     registerThreadMenu(def: ModMenuDef): () => void;
     registerWorkspaceMenu(def: ModMenuDef): () => void;
+    /** Local sidebar worktree header. workspacePath and branch come from its first repository, not a thread. */
+    registerWorktreeMenu(def: ModMenuDef): () => void;
     registerSourceControlMenu(def: ModMenuDef): () => void;
     setThreadBadge(threadId: string, badge: ModThreadBadgeInput | null): void;
     setStatusPill(id: string, pill: ModStatusPillInput | null): void;

@@ -528,6 +528,7 @@ export interface ModUiSnapshot {
   threadBadges: ModThreadBadgeContribution[];
   threadMenus: ModMenuContribution[];
   workspaceMenus: ModMenuContribution[];
+  worktreeMenus: ModMenuContribution[];
   sourceControlMenus: ModMenuContribution[];
   statusPills: ModStatusPillContribution[];
   composerBanners: ModComposerBannerContribution[];
@@ -563,6 +564,7 @@ export const ModUiActionInput = z.object({
     'command',
     'thread-menu',
     'workspace-menu',
+    'worktree-menu',
     'source-control-menu',
   ]),
   itemId: z.string().min(1).max(80),

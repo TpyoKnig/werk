@@ -26,6 +26,7 @@ export async function runModAction(
     input.itemId,
     threadId,
     workspaceId ?? projectId,
+    input.kind === 'worktree-menu' ? input.context?.workspacePath : undefined,
   ]);
 
   if (running.has(key)) return;
