@@ -120,6 +120,7 @@ import {
   Place,
   Placement,
   PostPrReviewInput,
+  WorkspaceIconInput,
   WorkspaceInput,
   QueueMessageInput,
   RemoveWorktreeInput,
@@ -556,6 +557,8 @@ export const invokes = {
         id: GroupId,
         name: z.string().trim().min(1).max(200),
         description: z.string().max(10_000),
+        /** Omitted keeps the current icon; null removes it. */
+        icon: WorkspaceIconInput.nullable().optional(),
         worktreeIds: z.array(Id).max(1000),
         ...GroupLinks,
         taskIds: z.array(TaskId).max(1000).optional(),

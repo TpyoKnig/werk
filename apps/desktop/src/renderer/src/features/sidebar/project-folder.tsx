@@ -41,6 +41,7 @@ import {
   openGroupPage,
   selectGroup,
 } from '@/features/workspace-groups/state';
+import {GroupGlyph} from '@/features/workspaces/project-icon';
 import {host} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 import {showNotice} from '@/lib/notify';
@@ -243,6 +244,7 @@ function ProjectFolder({
   const name = unassigned ? defaultGroup.name : group.name;
   const label = (
     <>
+      {!unassigned && group.icon && <GroupGlyph icon={group.icon} size={18} />}
       <span className="truncate">{name}</span>
       {!open && visibleThreads.some(t => t.unread) && (
         <span

@@ -15,6 +15,7 @@ import type {
   Workspace,
   RepoIdentity,
   WorkspaceGroup,
+  WorkspaceGroupInput,
   WorkspaceIcon,
   WorktreeCopy,
 } from '@n8n-werk/protocol/host-api/types';
@@ -492,7 +493,7 @@ export class WorkspaceRepo {
     this.file.save();
   }
 
-  saveWorkspaceGroup(workspaceId: string, group: WorkspaceGroup): void {
+  saveWorkspaceGroup(workspaceId: string, group: WorkspaceGroupInput): void {
     this.file.refresh();
     const workspace = this.get(workspaceId);
     if (!workspace) throw new Error('Project not found');
@@ -508,8 +509,13 @@ export class WorkspaceRepo {
 
     // Older clients omit taskIds. Only an explicit empty list clears the links.
     const taskIds = group.taskIds ?? existing?.taskIds;
-    const saved = {
-      ...group,
+    // Older clients omit the icon too. Only an explicit null removes it.
+    const {icon: pickedIcon, ...fields} = group;
+    const icon = pickedIcon === undefined ? existing?.icon : pickedIcon;
+
+    const saved: WorkspaceGroup = {
+      ...fields,
+      ...(icon && {icon}),
       ...(taskIds && {taskIds: [...new Set(taskIds)]}),
       worktreeIds: [...selected],
       issueIds: [...new Set(group.issueIds)],

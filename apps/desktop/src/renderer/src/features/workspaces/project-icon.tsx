@@ -69,6 +69,7 @@ import {StackIcon} from '@/components/icons';
 import {Button} from '@/components/ui/button';
 import {Input} from '@/components/ui/input';
 import {Popover, PopoverContent, PopoverTrigger} from '@/components/ui/popover';
+import {Tooltip, TooltipContent, TooltipTrigger} from '@/components/ui/tooltip';
 import {LUCIDE_ICON_TAGS} from '@/lib/lucide-icon-tags';
 import {lucideIcon} from '@/lib/lucide-icons';
 import {keyHint} from '@/lib/shortcut-labels';
@@ -334,6 +335,29 @@ export function ProjectGlyph({
   return <GlyphMark icon={icon} size={size} />;
 }
 
+/** A stored glyph that names a drawing; anything else is an emoji. */
+const isIconName = (glyph: string) => /^[a-z0-9-]+$/i.test(glyph);
+
+/**
+ * The icon of a project inside a workspace, always on a box: a white glyph or an emoji on its color, or an uploaded
+ * image filling it.
+ */
+export function GroupGlyph({icon, size}: {icon: WorkspaceIcon; size: number}) {
+  if (!icon.image)
+    return <ProjectGlyph icon={{...icon, background: true}} size={size} />;
+
+  return (
+    <img
+      src={icon.image}
+      alt=""
+      aria-hidden="true"
+      draggable={false}
+      className="shrink-0 object-cover"
+      style={{width: size, height: size, borderRadius: size * 0.25}}
+    />
+  );
+}
+
 /**
  * A project's icon on an elevated neutral tile with a hairline border and a luminous glyph, for the app rail and mobile
  * workspace rows. An uploaded image fills the tile instead; a project with no icon gets the muted stack. When `active`,
@@ -449,7 +473,7 @@ function GlyphMark({
   // An emoji has no drawing and shows as text. A name with none (an icon Lucide dropped) shows the stack, not its letters.
   const glyph =
     glyphComponent(icon.glyph) ??
-    (/^[a-z0-9-]+$/i.test(icon.glyph) ? StackIcon : undefined);
+    (isIconName(icon.glyph) ? StackIcon : undefined);
 
   if (glyph)
     // Drawn like a Lucide icon; the stack takes the same props.
@@ -541,16 +565,21 @@ async function iconImage(file: File): Promise<string> {
 
   const url = canvas.toDataURL('image/png');
   if (url.length > MAX_WORKSPACE_IMAGE_CHARS)
-    throw new Error('That image is too large to save as a workspace icon.');
+    throw new Error('That image is too large to save as an icon.');
 
   return url;
 }
 
-/** A tile showing the project's icon that opens a tabbed picker: searchable icons & emoji, or image upload dropzone. */
+/**
+ * A tile showing the icon that opens a tabbed picker: searchable icons & emoji, or image upload dropzone. For a project
+ * inside a workspace, no icon shows as a dashed square to fill in, as those have no default icon.
+ */
 export function WorkspaceIconPicker({
+  kind = 'workspace',
   value,
   onChange,
 }: {
+  kind?: 'workspace' | 'project';
   value: WorkspaceIcon | null;
   /** Null goes back to the default icon. */
   onChange: (icon: WorkspaceIcon | null) => void;
@@ -565,7 +594,9 @@ export function WorkspaceIconPicker({
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
 
-  const color: WorkspaceColor = value?.color ?? 'gray';
+  const color: WorkspaceColor =
+    value?.color ?? (kind === 'project' ? 'blue' : 'gray');
+
   const needle = useDeferredValue(query);
   const glyphs = useMemo(() => searchGlyphs(needle), [needle]);
   // ~1,900 icons is too many to draw at once, so the grid grows as it's scrolled.
@@ -667,22 +698,51 @@ export function WorkspaceIconPicker({
           handleImageFile(file);
         }}
       />
-      <PopoverTrigger
-        render={
-          <button
-            type="button"
-            title="Change workspace icon"
-            aria-label="Change workspace icon"
-            onDragOver={e => e.preventDefault()}
-            onDrop={onDropFile}
-            className="group relative flex cursor-pointer items-center justify-center rounded-[10px] transition-transform duration-(--duration-fast) ease-(--ease-out) hover:scale-[1.04] focus-visible:outline-2 focus-visible:outline-focus-ring"
-          />
-        }
-      >
-        <ProjectTile icon={value ?? undefined} size={32} />
-      </PopoverTrigger>
+      {kind === 'project' ? (
+        <Tooltip>
+          <PopoverTrigger
+            render={
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    aria-label={value ? 'Change icon' : 'Add icon'}
+                    onDragOver={e => e.preventDefault()}
+                    onDrop={onDropFile}
+                    className={cn(
+                      'flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg focus-visible:outline-2 focus-visible:outline-focus-ring',
+                      !value &&
+                        'border-[1.5px] border-dashed border-muted-soft transition-colors duration-(--duration-fast) hover:border-ink hover:bg-floor-hover aria-expanded:border-ink',
+                    )}
+                  />
+                }
+              />
+            }
+          >
+            {value && <GroupGlyph icon={value} size={32} />}
+          </PopoverTrigger>
+          <TooltipContent side="left">
+            {value ? 'Change icon' : 'Add icon'}
+          </TooltipContent>
+        </Tooltip>
+      ) : (
+        <PopoverTrigger
+          render={
+            <button
+              type="button"
+              title="Change workspace icon"
+              aria-label="Change workspace icon"
+              onDragOver={e => e.preventDefault()}
+              onDrop={onDropFile}
+              className="group relative flex cursor-pointer items-center justify-center rounded-[10px] transition-transform duration-(--duration-fast) ease-(--ease-out) hover:scale-[1.04] focus-visible:outline-2 focus-visible:outline-focus-ring"
+            />
+          }
+        >
+          <ProjectTile icon={value ?? undefined} size={32} />
+        </PopoverTrigger>
+      )}
       <PopoverContent
-        aria-label="Workspace icon"
+        aria-label={kind === 'project' ? 'Project icon' : 'Workspace icon'}
         align="start"
         sideOffset={8}
         className="w-[332px] gap-0 p-0"
@@ -801,7 +861,10 @@ export function WorkspaceIconPicker({
 
               <div
                 ref={grid}
-                className="grid max-h-[184px] grid-cols-8 gap-1 overflow-y-auto pr-0.5"
+                // The padding leaves room for the outline of a selected or focused icon, which the scroll area would clip.
+                // The scrollbar's 10px lane hangs in the right margin, so the columns line up with the colors above.
+                // Touch screens hide the scrollbar (base.css), so there the right side matches the left.
+                className="-m-1 -mr-2.5 grid max-h-[192px] grid-cols-8 justify-items-center gap-y-1 overflow-y-auto p-1 pr-0 [scrollbar-gutter:stable] pointer-coarse:-mr-1 pointer-coarse:pr-1"
                 onScroll={e => {
                   const el = e.currentTarget;
                   if (
@@ -927,7 +990,7 @@ export function WorkspaceIconPicker({
             disabled={value === null}
             onClick={() => onChange(null)}
           >
-            Reset
+            {kind === 'project' ? 'Clear' : 'Reset'}
           </Button>
         </div>
       </PopoverContent>

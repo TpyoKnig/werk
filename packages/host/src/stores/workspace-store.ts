@@ -17,7 +17,7 @@ import type {
 import type {
   Workspace,
   RepoIdentity,
-  WorkspaceGroup,
+  WorkspaceGroupInput,
 } from '@n8n-werk/protocol/host-api/types';
 
 import {threadPagesRoot} from '../canvas/preview-files';
@@ -419,7 +419,7 @@ export class WorkspaceStore {
     });
   }
 
-  saveWorkspaceGroup(workspaceId: string, group: WorkspaceGroup): void {
+  saveWorkspaceGroup(workspaceId: string, group: WorkspaceGroupInput): void {
     this.workspaceRepo.saveWorkspaceGroup(workspaceId, group);
   }
 

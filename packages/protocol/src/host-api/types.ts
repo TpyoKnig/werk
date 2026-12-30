@@ -389,6 +389,8 @@ export interface WorkspaceGroup {
   id: string;
   name: string;
   description: string;
+  /** Absent until the user picks one; the project then shows its name only. */
+  icon?: WorkspaceIcon;
   worktreeIds: string[];
   taskIds?: string[];
   issueIds: string[];
@@ -397,6 +399,11 @@ export interface WorkspaceGroup {
   /** Off only when the user turned it off: Loop moves linked tickets in Linear as agents work. */
   autoLinearStatus?: boolean;
 }
+
+/** A project as it's saved: an omitted icon keeps the current one, null removes it. */
+export type WorkspaceGroupInput = Omit<WorkspaceGroup, 'icon'> & {
+  icon?: WorkspaceIcon | null;
+};
 
 /** A folder without a Git checkout hosts project threads directly. */
 export function usesWorkspaceThreads(workspace: {

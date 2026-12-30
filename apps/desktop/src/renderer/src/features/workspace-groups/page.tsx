@@ -19,7 +19,14 @@ import {
   Pencil,
   Trash2,
 } from 'lucide-react';
-import {useCallback, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 
 import {Page, PageHeader, PageTitle, PageDescription} from '@/components/page';
 import {Button} from '@/components/ui/button';
@@ -50,6 +57,10 @@ import {
   sidebarThreads,
 } from '@/features/sidebar/project-places';
 import type {TodosState} from '@/features/todos';
+import {
+  GroupGlyph,
+  WorkspaceIconPicker,
+} from '@/features/workspaces/project-icon';
 import {host} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 import {showNotice} from '@/lib/notify';
@@ -58,6 +69,7 @@ import {cn} from '@/lib/utils';
 import {CatchUp} from './catch-up';
 import {DeleteProject} from './delete-project';
 import {ProjectMemory} from './discover-memory';
+import {iconSaves} from './icon-saves';
 import {ProjectPRs} from './project-prs';
 import {ProjectTasks} from './project-tasks';
 import {startPlainTask} from './start-plain-task';
@@ -167,6 +179,25 @@ function useProjectMode(
   return {plain: candidate ? plain : false, read};
 }
 
+/** The project's icon as last picked here, and a way to pick another. */
+function useGroupIcon(workspaceId: string, group: WorkspaceGroup) {
+  const [saves] = useState(() =>
+    iconSaves(
+      group,
+      (latest, icon) =>
+        host.saveWorkspaceGroup(workspaceId, {...latest, icon}, 'edit'),
+      failed,
+    ),
+  );
+
+  useLayoutEffect(() => saves.arrived(group), [group, saves]);
+
+  return [
+    useSyncExternalStore(saves.subscribe, saves.shown),
+    saves.pick,
+  ] as const;
+}
+
 function Details({
   todos,
   project,
@@ -175,6 +206,7 @@ function Details({
   create,
 }: Props & {group: WorkspaceGroup}) {
   const [action, setAction] = useState<'edit' | 'delete'>();
+  const [icon, pickIcon] = useGroupIcon(project.id, group);
   const [moving, setMoving] = useState(false);
   const [active, setActive] = useState<Worktree>();
   const [issue, setIssue] = useState<LinearIssue | TodoItem>();
@@ -398,7 +430,11 @@ function Details({
                 )}
                 onClick={() => go(g.id)}
               >
-                <Folder size={15} className="shrink-0" />
+                {g.icon ? (
+                  <GroupGlyph icon={g.icon} size={18} />
+                ) : (
+                  <Folder size={15} className="shrink-0" />
+                )}
                 <span className="min-w-0 flex-1 truncate">{g.name}</span>
                 <ChevronRight size={14} className="shrink-0 text-muted-soft" />
               </button>
@@ -408,9 +444,19 @@ function Details({
       ) : (
         <>
           <PageHeader>
-            <PageTitle className="min-w-0 wrap-anywhere">
-              {group.id === 'default' ? defaultGroup.name : group.name}
-            </PageTitle>
+            <div className="flex min-w-0 items-center gap-3">
+              {group.id !== 'default' && (
+                <WorkspaceIconPicker
+                  key={group.id}
+                  kind="project"
+                  value={icon}
+                  onChange={pickIcon}
+                />
+              )}
+              <PageTitle className="min-w-0 wrap-anywhere">
+                {group.id === 'default' ? defaultGroup.name : group.name}
+              </PageTitle>
+            </div>
             {group.description && (
               <PageDescription className="whitespace-pre-wrap break-words text-muted-ink">
                 {group.description}
@@ -522,7 +568,9 @@ function Details({
       )}
       {(create || action === 'edit') && (
         <ProjectForm
-          editing={action === 'edit' ? group : undefined}
+          editing={
+            action === 'edit' ? {...group, icon: icon ?? undefined} : undefined
+          }
           project={project}
           groups={[defaultGroup, ...groups]}
           onClose={() => {
@@ -621,6 +669,7 @@ function ProjectForm({
 }) {
   const [name, setName] = useState(editing?.name ?? '');
   const [description, setDescription] = useState(editing?.description ?? '');
+  const [icon, setIcon] = useState(editing?.icon ?? null);
   const [saving, setSaving] = useState(false);
   const duplicate = groups.some(
     g =>
@@ -641,6 +690,7 @@ function ProjectForm({
           id,
           name: name.trim(),
           description: description.trim(),
+          icon,
         },
         editing ? 'edit' : 'create',
       );
@@ -671,18 +721,25 @@ function ProjectForm({
             void save();
           }}
         >
-          <label htmlFor="group-name" className="flex flex-col gap-2">
-            Project name
-            <Input
-              id="group-name"
-              autoFocus
-              required
-              maxLength={200}
-              value={name}
-              onChange={e => setName(e.target.value)}
-              placeholder="Review agent improvements"
-            />
-          </label>
+          <div className="flex flex-col gap-2">
+            <label htmlFor="group-name">Project name</label>
+            <div className="flex items-center gap-2.5">
+              <WorkspaceIconPicker
+                kind="project"
+                value={icon}
+                onChange={setIcon}
+              />
+              <Input
+                id="group-name"
+                autoFocus
+                required
+                maxLength={200}
+                value={name}
+                onChange={e => setName(e.target.value)}
+                placeholder="Review agent improvements"
+              />
+            </div>
+          </div>
           {duplicate && (
             <p className="text-danger">This project name is already in use.</p>
           )}

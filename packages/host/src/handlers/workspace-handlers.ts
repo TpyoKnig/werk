@@ -523,7 +523,12 @@ export function projectHandlers(ctx: AppContext): ProjectHandlers {
         throw new Error('This project name is already in use.');
       const saved =
         existing && mode === 'edit'
-          ? {...existing, name: group.name, description: group.description}
+          ? {
+              ...existing,
+              name: group.name,
+              description: group.description,
+              icon: group.icon,
+            }
           : group;
 
       store.saveWorkspaceGroup(id, saved);
