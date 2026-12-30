@@ -168,8 +168,12 @@ export class TurnHistory {
 
     if (Object.keys(entry.repos).length === 0) return null;
     index.turns.push(entry);
-    await this.squash(index, snapshots, maxBytes);
+    const dropped = await this.squash(index, snapshots, maxBytes);
     this.write(index);
+
+    // Once the index no longer names them, and waited for, so a quit doesn't leave them in the repository.
+    for (const s of snapshots)
+      await dropTurnSnapshots(s.root, this.threadId, dropped, s.repo.host);
 
     return entry;
   }
@@ -206,14 +210,14 @@ export class TurnHistory {
   /**
    * Drops the oldest turns until the history fits in `maxBytes`, folding them into the oldest turn kept: its patch is
    * remade as the diff from the base to its snapshot. The newest turn is always kept. Squashing needs the repositories,
-   * so a repository not at hand this turn keeps its turns.
+   * so a repository not at hand this turn keeps its turns. Gives the turns that are gone, whose snapshots can go too.
    */
   private async squash(
     index: TurnIndex,
     live: {repo: LiveRepo; root: string}[],
     maxBytes: number,
-  ): Promise<void> {
-    if (this.totalBytes(index) <= maxBytes || index.turns.length < 2) return;
+  ): Promise<number[]> {
+    if (this.totalBytes(index) <= maxBytes || index.turns.length < 2) return [];
     const dropped: TurnEntry[] = [];
 
     while (index.turns.length > 1 && this.totalBytes(index) > maxBytes) {
@@ -234,7 +238,7 @@ export class TurnHistory {
             index.turns.unshift(first);
             dropped.pop();
 
-            return this.cleanup(index, dropped, live);
+            return this.cleanup(index, dropped);
           }
 
           continue;
@@ -254,26 +258,21 @@ export class TurnHistory {
       next.squashed = true;
     }
 
-    this.cleanup(index, dropped, live);
+    return this.cleanup(index, dropped);
   }
 
-  private cleanup(
-    index: TurnIndex,
-    dropped: TurnEntry[],
-    live: {repo: LiveRepo; root: string}[],
-  ): void {
+  /** Deletes the patches only the dropped turns used, and gives those turns. */
+  private cleanup(index: TurnIndex, dropped: TurnEntry[]): number[] {
     const stillUsed = new Set(
       index.turns.flatMap(t => Object.values(t.repos).map(r => r.patch)),
     );
 
-    for (const t of dropped) {
+    for (const t of dropped)
       for (const r of Object.values(t.repos))
         if (r.patch && !stillUsed.has(r.patch))
           rmSync(join(this.dir, r.patch), {force: true});
 
-      for (const l of live)
-        void dropTurnSnapshots(l.root, this.threadId, [t.turn], l.repo.host);
-    }
+    return dropped.map(t => t.turn);
   }
 
   private write(index: TurnIndex): void {

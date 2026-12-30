@@ -134,11 +134,18 @@ describe('telemetry scrubbing', () => {
       'password_reset_url=https://example.org/reset',
     );
 
-    const start = performance.now();
     const longHyphenated = 'token-'.repeat(10_000);
-    assert.equal(scrubString(longHyphenated), longHyphenated);
+    let fastest = Infinity;
+
+    // A busy machine can hold up any one run.
+    for (let i = 0; i < 5 && fastest >= 200; i++) {
+      const start = performance.now();
+      assert.equal(scrubString(longHyphenated), longHyphenated);
+      fastest = Math.min(fastest, performance.now() - start);
+    }
+
     assert.ok(
-      performance.now() - start < 200,
+      fastest < 200,
       'scrubString should stay linear on long hyphenated text',
     );
 

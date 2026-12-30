@@ -37,6 +37,9 @@ let gate = Promise.resolve();
 
 let open = () => {};
 
+/** How many times the model was asked to wait since the last `hold`. */
+let held = 0;
+
 const usage = {
   inputTokens: {total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0},
   outputTokens: {total: 1, text: 1, reasoning: 0},
@@ -58,7 +61,9 @@ const model = {
     const last = prompt.at(-1)!;
     const text = last.role === 'user' ? JSON.stringify(last.content) : '';
     const asks = text.includes('ask me');
-    if (text.includes('please wait'))
+
+    if (text.includes('please wait')) {
+      held++;
       await Promise.race([
         gate,
         new Promise((_, reject) => {
@@ -67,6 +72,7 @@ const model = {
           );
         }),
       ]);
+    }
 
     return {
       stream: new ReadableStream({
@@ -262,6 +268,7 @@ const said = async (on: Context, id: string) =>
   );
 
 const hold = () => {
+  held = 0;
   gate = new Promise(resolve => {
     open = resolve;
   });
@@ -373,6 +380,8 @@ test(
     hold();
     await say(one, id, 'please wait');
     await until(() => one.threads.running(id), 'the turn runs');
+    // Sooner, the message would be part of what the model is first asked, and `open` would end the turn.
+    await until(() => held === 1, 'the model is asked');
     await two.syncFromDisk();
     await say(two, id, 'please wait more');
     open();
@@ -384,6 +393,7 @@ test(
       'the message joined it',
     );
 
+    await until(() => held === 1, 'the model is asked again');
     await phone(1, 'sendToThread', id, {type: 'session.cancel'});
     await until(() => !one.threads.running(id), 'the turn stopped');
     assert.equal(await one.threads.lastEnded(id), 'cancelled');

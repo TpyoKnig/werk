@@ -5,6 +5,7 @@ import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {describe, it} from 'node:test';
+import {isDeepStrictEqual} from 'node:util';
 
 import {threadPagesRoot} from '../src/canvas/preview-files.ts';
 import {stagedDir} from '../src/canvas/preview.ts';
@@ -645,18 +646,27 @@ describe('archived thread auto-purge', () => {
         JSON.stringify({drafts: {[thread.id]: 'unsent'}}),
       );
 
+      const left = async () => {
+        const {drafts} = JSON.parse(
+          (await host.context.storage.documents.read(VIEW_STATE_DOC)) ?? '{}',
+        ) as {drafts: Record<string, string>};
+
+        return {
+          worktree: existsSync(wtDir),
+          blobs: await blobs.list(`threads/${thread.id}`),
+          draft: drafts[thread.id],
+        };
+      };
+
       host.handlers.deleteWorkspace(project.id);
-      // Wait briefly for fire-and-forget async blob/draft cleanup in deleteProject.
-      await new Promise(resolve => setTimeout(resolve, 100));
 
-      assert.equal(existsSync(wtDir), false);
-      assert.deepEqual(await blobs.list(`threads/${thread.id}`), []);
+      // The clean-up goes on in the background.
+      const nothing = {worktree: false, blobs: [], draft: undefined};
+      const deadline = Date.now() + 10_000;
+      while (!isDeepStrictEqual(await left(), nothing) && Date.now() < deadline)
+        await new Promise(resolve => setTimeout(resolve, 10));
 
-      const viewState = JSON.parse(
-        (await host.context.storage.documents.read(VIEW_STATE_DOC)) ?? '{}',
-      ) as {drafts: Record<string, string>};
-
-      assert.equal(viewState.drafts[thread.id], undefined);
+      assert.deepEqual(await left(), nothing);
     } finally {
       await host.dispose();
       await rm(root, {recursive: true, force: true});

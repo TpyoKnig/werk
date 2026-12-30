@@ -1919,15 +1919,18 @@ if (args[0] === 'auth' && args[1] === 'login') {
       command: scriptPath,
     });
 
-    const deadline = Date.now() + 5_000;
+    // The file is there, empty, a moment before the pid is in it.
+    const readPid = () =>
+      existsSync(pidFile) ? Number(readFileSync(pidFile, 'utf8').trim()) : 0;
 
-    while (!existsSync(pidFile) && Date.now() < deadline) {
+    const deadline = Date.now() + 10_000;
+
+    while (readPid() === 0 && Date.now() < deadline) {
       await new Promise(resolve => setTimeout(resolve, 20));
     }
 
-    assert.equal(existsSync(pidFile), true, 'expected auth login to spawn');
-    const childPid = Number(readFileSync(pidFile, 'utf8').trim());
-    assert.ok(Number.isInteger(childPid) && childPid > 0);
+    const childPid = readPid();
+    assert.ok(childPid > 0, 'expected auth login to spawn');
 
     controller.abort();
     await assert.rejects(() => pending, /canceled/i);

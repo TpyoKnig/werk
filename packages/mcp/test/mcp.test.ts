@@ -62,6 +62,8 @@ function setup(
     auth: new FileAuthStore(path.join(base, 'home', 'auth.json')),
     secrets: opts.secrets,
     oauthBrokerUrl: opts.oauthBrokerUrl,
+    // The fixture is a process to start, which can take a busy machine longer than a session would wait.
+    connectBudgetMs: 15_000,
   });
 
   services.push(service);

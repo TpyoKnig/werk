@@ -30,6 +30,7 @@ runs:
       shell: bash
       run: |
         node --import tsx --test packages/host/test/platform.test.ts packages/host/test/wsl.test.ts packages/host/test/ports-handlers.test.ts packages/sandbox/test/windows-compat.test.ts
+        node --import tsx --test --test-name-pattern="startEmbeddedPostgres .* port " packages/host/test/local-pg.test.ts
         pnpm --filter @n8n-werk/desktop exec node --import tsx --import @n8n-werk/host/raw-loader --experimental-test-module-mocks --test test/wsl-picker.test.ts test/paths.test.ts test/updater.test.ts test/cli-install.test.ts test/terminals.test.ts test/window-chrome.test.ts test/terminal-appearance.test.ts test/claude-cli-problem.test.ts
     - name: Build Windows NSIS installer and verify updater metadata
       shell: bash

@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  statSync,
   unlinkSync,
 } from 'node:fs';
 import {
@@ -85,6 +86,15 @@ function findFreePort(): Promise<number> {
       server.close(err => (err ? reject(err) : resolvePort(port)));
     });
   });
+}
+
+const MAX_PORT_ATTEMPTS = 5;
+
+/** Postgres couldn't listen on the port it was given, whatever the system's reason. */
+function isPortUnavailableError(err: unknown): boolean {
+  return /could not (bind IPv4 address|create any TCP\/IP sockets)/.test(
+    String(err),
+  );
 }
 
 function isProcessAlive(pid: number): boolean {
@@ -563,18 +573,22 @@ export async function startEmbeddedPostgres(options: {
   persistent?: boolean;
   onLog?: (line: string) => void;
   onError?: (err: unknown) => void;
+  /** Picks the port to start on (primarily for tests). */
+  pickPort?: () => Promise<number>;
 }): Promise<{url: string; port: number; stop: () => Promise<void>}> {
-  const {databaseDir, persistent = true} = options;
+  const {databaseDir, persistent = true, pickPort = findFreePort} = options;
   mkdirSync(databaseDir, {recursive: true, mode: 0o700});
 
   const bins = await resolvePostgresBinaries();
   const isWin = process.platform === 'win32';
-  const pgLogFile = join(dirname(databaseDir), 'postgres.log');
+  // One per cluster: others can be next to this one, and what a failed start wrote decides what's tried next.
+  const pgLogFile = `${resolve(databaseDir)}.log`;
 
   // Use `spawn` with `stdio: 'ignore'` instead of `execFile`: on Windows, `postgres.exe` inherits open
   // stdout/stderr pipes from `pg_ctl.exe`, which would keep `execFile` waiting forever after `pg_ctl` exits.
   const runPgCtl = (args: string[]) =>
     new Promise<void>((resolveCtl, rejectCtl) => {
+      const before = existsSync(pgLogFile) ? statSync(pgLogFile).size : 0;
       const child = spawn(bins.pg_ctl, args, {
         windowsHide: true,
         stdio: 'ignore',
@@ -590,7 +604,9 @@ export async function startEmbeddedPostgres(options: {
         }
 
         const logTail = existsSync(pgLogFile)
-          ? readFileSync(pgLogFile, 'utf8')
+          ? readFileSync(pgLogFile)
+              .subarray(before)
+              .toString('utf8')
               .split(/\r?\n/)
               .filter(Boolean)
               .slice(-5)
@@ -611,7 +627,7 @@ export async function startEmbeddedPostgres(options: {
       : undefined,
   );
 
-  const port = await findFreePort();
+  let port = 0;
   const errorLines: string[] = [];
 
   const recordLog = (line: string) => {
@@ -687,6 +703,21 @@ export async function startEmbeddedPostgres(options: {
 
       beforeRetry?.();
       await step();
+    }
+  };
+
+  /** Starts on a free port. Another program can take it before Postgres does, and then it's the next one's turn. */
+  const startOnFreePort = async (start: () => Promise<void>) => {
+    for (let attempt = 1; ; attempt++) {
+      port = await pickPort();
+
+      try {
+        return await start();
+      } catch (err) {
+        if (attempt === MAX_PORT_ATTEMPTS || !isPortUnavailableError(err))
+          throw err;
+        recordLog(`Port ${port} was taken; trying another.`);
+      }
     }
   };
 
@@ -773,15 +804,15 @@ export async function startEmbeddedPostgres(options: {
     );
   }
 
-  const url = `postgres://${PG_USER}:${PG_PASSWORD}@127.0.0.1:${port}/postgres`;
+  const url = () =>
+    `postgres://${PG_USER}:${PG_PASSWORD}@127.0.0.1:${port}/postgres`;
 
   // On Windows, spawn via `pg_ctl.exe` instead of direct `postgres.exe`: `pg_ctl.exe` automatically drops
   // elevated Administrator tokens via CreateRestrictedToken (just like `initdb.exe`), hides the console window,
   // waits cleanly with `-w`, and performs a clean fast shutdown instead of `taskkill /F`.
   if (isWin) {
-    // Keep postgres.log outside databaseDir: on Windows, crash-recovery SyncDataDirectory() walks every file
-    // inside PGDATA and hits a sharing violation if pg_ctl holds postgres.log open there.
-    const pgOpts = ['-p', String(port), ...postgresFlags].join(' ');
+    // Keep the log outside databaseDir: on Windows, crash-recovery SyncDataDirectory() walks every file
+    // inside PGDATA and hits a sharing violation if pg_ctl holds the log open there.
     const pidFile = join(databaseDir, 'postmaster.pid');
     const prevPidContent = existsSync(pidFile)
       ? readFileSync(pidFile, 'utf8')
@@ -789,16 +820,18 @@ export async function startEmbeddedPostgres(options: {
 
     try {
       await runPg('start', () =>
-        runPgCtl([
-          'start',
-          '-D',
-          databaseDir,
-          '-l',
-          pgLogFile,
-          '-w',
-          '-o',
-          pgOpts,
-        ]),
+        startOnFreePort(() =>
+          runPgCtl([
+            'start',
+            '-D',
+            databaseDir,
+            '-l',
+            pgLogFile,
+            '-w',
+            '-o',
+            ['-p', String(port), ...postgresFlags].join(' '),
+          ]),
+        ),
       );
     } catch (err) {
       // If pg_ctl start -w timed out while Postgres is still starting/recovering, stop the server that this
@@ -823,7 +856,7 @@ export async function startEmbeddedPostgres(options: {
     let stopping: Promise<void> | null = null;
 
     return {
-      url,
+      url: url(),
       port,
       stop: async () => {
         if (stopped) return;
@@ -832,6 +865,7 @@ export async function startEmbeddedPostgres(options: {
         stopping = runPgCtl(['stop', '-D', databaseDir, '-m', 'fast'])
           .then(() => {
             stopped = true;
+            if (!persistent) osPlatform.rmSync(pgLogFile);
           })
           .finally(() => {
             stopping = null;
@@ -906,13 +940,15 @@ export async function startEmbeddedPostgres(options: {
     });
   };
 
-  await runPg('start', () => runWithShmRecovery(runPosixStart));
+  await runPg('start', () =>
+    startOnFreePort(() => runWithShmRecovery(runPosixStart)),
+  );
 
   let stopped = false;
   let stopping: Promise<void> | null = null;
 
   return {
-    url,
+    url: url(),
     port,
     stop: async () => {
       if (stopped) return;

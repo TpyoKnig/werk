@@ -10,6 +10,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
+import {type AddressInfo, createServer} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
@@ -24,6 +25,7 @@ import {
   isPostgresCommand,
   startEmbeddedPostgres,
 } from '../src/data/pg/local-pg.ts';
+import {ServerSql} from '../src/data/pg/server-sql.ts';
 import {
   isSysvShmExhaustedError,
   parseIpcsOutput,
@@ -183,6 +185,70 @@ test('clearStalePid removes postmaster.pid for a recycled non-postgres PID witho
     assert.equal(existsSync(pidFile), false);
   } finally {
     rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('startEmbeddedPostgres takes another port when something else gets the one it picked', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'n8n-loop-pg-port-'));
+
+  const listen = async () => {
+    const server = createServer();
+    await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+
+    return {server, port: (server.address() as AddressInfo).port};
+  };
+
+  const taken = await listen();
+  const free = await listen();
+  await new Promise(done => free.server.close(done));
+  const picks = [taken.port, free.port];
+  let cluster: Awaited<ReturnType<typeof startEmbeddedPostgres>> | undefined;
+
+  try {
+    cluster = await startEmbeddedPostgres({
+      databaseDir: dir,
+      pickPort: async () => picks.shift() ?? free.port,
+    });
+
+    assert.equal(cluster.port, free.port);
+    assert.equal(new URL(cluster.url).port, String(free.port));
+    const sql = new ServerSql(cluster.url);
+    assert.deepEqual(await sql.query('select 1 as one'), [{one: 1}]);
+    await sql.close();
+  } finally {
+    await cluster?.stop().catch(() => {});
+    taken.server.close();
+    rmSync(dir, {recursive: true, force: true});
+    rmSync(`${dir}.log`, {force: true});
+  }
+});
+
+test('startEmbeddedPostgres keeps its port when an earlier start is the one that found it taken', async () => {
+  const parent = mkdtempSync(join(tmpdir(), 'n8n-loop-pg-log-'));
+  const dir = join(parent, 'pg');
+  const portError = 'FATAL:  could not create any TCP/IP sockets\n';
+  mkdirSync(dir);
+  // Not a cluster Postgres can start, for a reason another port doesn't solve.
+  writeFileSync(join(dir, 'PG_VERSION'), '1\n');
+  writeFileSync(`${dir}.log`, portError);
+  writeFileSync(join(parent, 'postgres.log'), portError);
+  let picks = 0;
+
+  try {
+    await assert.rejects(
+      startEmbeddedPostgres({
+        databaseDir: dir,
+        pickPort: async () => {
+          picks++;
+
+          return 1;
+        },
+      }),
+    );
+
+    assert.equal(picks, 1);
+  } finally {
+    rmSync(parent, {recursive: true, force: true});
   }
 });
 

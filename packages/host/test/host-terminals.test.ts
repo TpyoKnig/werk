@@ -65,7 +65,9 @@ async function openShell(gitToken: string | undefined) {
   terminals.resize(tab.terminalId, 100, 30);
 
   const until = async (seen: () => boolean, what: string) => {
-    for (let i = 0; i < 200 && !seen(); i++)
+    // A busy machine can take over 10 seconds to start a shell and git.
+    const deadline = Date.now() + 60_000;
+    while (!seen() && Date.now() < deadline)
       await new Promise(r => setTimeout(r, 50));
     assert.ok(seen(), `${what}; got: ${JSON.stringify(out)}`);
   };

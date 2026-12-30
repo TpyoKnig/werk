@@ -1,5 +1,11 @@
-import {createHash} from 'node:crypto';
-import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {createHash, randomUUID} from 'node:crypto';
+import {
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -30,7 +36,19 @@ const rawModule = url => ({
   shortCircuit: true,
 });
 
-/** A CommonJS module exporting the file's text, for `require()`. */
+/** What's in `file`, or undefined when it can't be read. */
+function contents(file) {
+  try {
+    return readFileSync(file, 'utf8');
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A CommonJS module exporting the file's text, for `require()`. Every process that loads the host shares it, so it's put
+ * in place whole: writing over it would let another process load it while it's empty.
+ */
 function requireShim(url) {
   const dir = join(tmpdir(), 'n8n-werk-raw');
   const file = join(
@@ -38,8 +56,21 @@ function requireShim(url) {
     `${createHash('sha1').update(url).digest('hex').slice(0, 16)}.cjs`,
   );
 
-  mkdirSync(dir, {recursive: true});
-  writeFileSync(file, `module.exports = ${JSON.stringify(text(url))};\n`);
+  const source = `module.exports = ${JSON.stringify(text(url))};\n`;
+
+  if (contents(file) !== source) {
+    const mine = `${file}.${randomUUID()}`;
+    mkdirSync(dir, {recursive: true});
+    writeFileSync(mine, source);
+
+    try {
+      renameSync(mine, file);
+    } catch (err) {
+      rmSync(mine, {force: true});
+      // Windows won't replace a file another process has open; by then that process has put the same text there.
+      if (contents(file) !== source) throw err;
+    }
+  }
 
   return pathToFileURL(file).href;
 }
