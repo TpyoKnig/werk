@@ -524,6 +524,10 @@ export const invokes = {
   wslDistros:
     returns<{name: string; default: boolean; rootPath: string}[]>()(none),
   createWorkspace: returns()(z.tuple([WorkspaceInput])),
+  /** The logo of the repository in a folder, as a data URL, for a new workspace's icon. Null when it has none. */
+  suggestWorkspaceIcon: returns<string | null>()(
+    z.tuple([z.string().min(1).max(4096)]),
+  ),
   /** Opens the Personal project on ~/n8n Werk/Personal, creating the folder and the project when they don't exist. */
   createPersonalWorkspace: returns()(none),
   updateWorkspace: returns()(z.tuple([Id, WorkspaceInput])),

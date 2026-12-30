@@ -86,6 +86,10 @@ const ALLOWED: Record<string, string> = {
   'workspace/workspace-fs.ts':
     "the project's folders: LocalWorkspaceFS reads and writes project files",
   'handlers/file-handlers.ts': "the project's folders",
+  'workspace-icon/icon-image.ts':
+    "the project's folders: an image file read to be a workspace's icon",
+  'workspace-icon/repo-logo.ts':
+    "the project's folders: looks for the repository's logo, only read",
   'dir-watch.ts':
     "the project's folders: watched so the explorer shows changes",
   'dir-watch-thread.ts':

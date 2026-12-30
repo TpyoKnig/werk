@@ -1,9 +1,5 @@
 import type {SourceInput} from '@n8n-werk/protocol/host-api/inputs';
-import type {
-  GitHubReposResult,
-  WorkspaceIcon,
-} from '@n8n-werk/protocol/host-api/types';
-import {randomWorkspaceIcon} from '@n8n-werk/protocol/host-api/workspace-icons';
+import type {GitHubReposResult} from '@n8n-werk/protocol/host-api/types';
 import {
   ArrowLeftIcon,
   CheckIcon,
@@ -70,6 +66,7 @@ import {
   visibleRepos,
 } from './repo-search-pure';
 import {draftName, useWslDistros} from './sources';
+import {useNewWorkspaceIcon} from './use-new-workspace-icon';
 import {sortWslDistros, wslPickerMode} from './wsl-picker-pure';
 
 type WorkspaceItem =
@@ -99,6 +96,15 @@ type WorkspaceItem =
       /** True while the folder name tracks the workspace name above. */
       autoSynced: boolean;
     };
+
+/** Where a new workspace's logo is: in a folder, nowhere (null) when that's yet to be made, or not known until cloned. */
+function iconFolder(
+  item: WorkspaceItem | undefined,
+): string | null | undefined {
+  if (item?.kind === 'folder') return item.path;
+
+  return item?.kind === 'blank' ? null : undefined;
+}
 
 const tildify = (p: string) =>
   p.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~');
@@ -147,9 +153,6 @@ function formatRelativeTime(iso: string): string {
 
 export function NewWorkspacePage({onClose}: {onClose: () => void}) {
   const [name, setName] = useState('');
-  const [icon, setIcon] = useState<WorkspaceIcon | null>(() =>
-    randomWorkspaceIcon(),
-  );
 
   const [items, setItems] = useState<WorkspaceItem[]>([]);
   const [picker, setPicker] = useState<'github' | 'blank' | null>(null);
@@ -427,6 +430,10 @@ export function NewWorkspacePage({onClose}: {onClose: () => void}) {
     return list;
   }, [items, pendingGh, pendingBlank]);
 
+  const {icon, setIcon, iconFor} = useNewWorkspaceIcon(
+    iconFolder(effectiveItems[0]),
+  );
+
   const willClone = effectiveItems.some(i => i.kind === 'github');
   const existingDirs = useMemo(
     () => items.flatMap(i => (i.kind === 'folder' ? [i.path] : [])),
@@ -504,7 +511,7 @@ export function NewWorkspacePage({onClose}: {onClose: () => void}) {
       await host.createWorkspace({
         name: name.trim(),
         sources: resolvedSources,
-        icon,
+        icon: await iconFor(iconFolder(working[0])),
         warnSharedCommits: false,
         memoryOff: false,
       });

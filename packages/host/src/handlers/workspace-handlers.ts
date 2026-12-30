@@ -39,6 +39,7 @@ import type {WorkspaceStore} from '../stores/workspace-store';
 import {destroyThread, pruneThreadDrafts} from '../threads/archive-purge';
 import {threadOwnSettings} from '../threads/thread-defaults';
 import {listWorkspaceThreadsView} from '../views/workspace';
+import {findWorkspaceIcons, logoIn} from '../workspace-icon/find-icon';
 import {listWslDistros, toWslUncPath} from '../wsl/wsl';
 
 type ProjectHandlers = Pick<
@@ -53,6 +54,7 @@ type ProjectHandlers = Pick<
   | 'createWorkspaceFolder'
   | 'wslDistros'
   | 'createWorkspace'
+  | 'suggestWorkspaceIcon'
   | 'createPersonalWorkspace'
   | 'updateWorkspace'
   | 'deleteWorkspace'
@@ -334,7 +336,10 @@ export function projectHandlers(ctx: AppContext): ProjectHandlers {
         return;
       }
 
-      const project = store.createWorkspace(checked);
+      const project = store.createWorkspace(checked, {
+        findsIcon: !ctx.env.ephemeral,
+      });
+
       ctx.telemetry.track('project_created', {
         source: 'user',
         has_git_repo: checked.sources.some(s => s.kind === 'repo'),
@@ -346,6 +351,12 @@ export function projectHandlers(ctx: AppContext): ProjectHandlers {
       void refreshRepoIdentities(store, project.id).catch(err =>
         console.error('Repo identity refresh failed:', err),
       );
+
+      void findWorkspaceIcons(ctx, [project.id]);
+    },
+
+    suggestWorkspaceIcon(folder) {
+      return logoIn(ctx, folder);
     },
 
     // Opens the project on the Personal folder, making both when they don't exist yet.

@@ -1,10 +1,8 @@
 import {existsSync, realpathSync, statSync} from 'node:fs';
-import {readFile} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {
   basename,
   dirname,
-  extname,
   isAbsolute,
   join,
   relative,
@@ -21,7 +19,6 @@ import type {SourceInput} from '@n8n-werk/protocol/host-api/inputs';
 import {
   MAX_WORKSPACE_IMAGE_CHARS,
   WORKSPACE_COLORS,
-  WORKSPACE_ICON_RASTER_SIZE,
   WORKSPACE_IMAGE_DATA_URL_RE,
   type WorkspaceColor,
   type WorkspaceIcon,
@@ -32,6 +29,8 @@ import type {AppContext} from '../app-context';
 import {assertInsideFoldersRoot} from '../folders-root';
 import {refreshRepoIdentities, repoIdentity} from '../git/repo-identity';
 import {sandboxMounts, type StoredWorktree} from '../sources';
+import {findWorkspaceIcons} from '../workspace-icon/find-icon';
+import {iconImageFromFile} from '../workspace-icon/icon-image';
 import {nameOf, placementOf} from './worktree-service';
 
 /** A path with its symlinks resolved, as far up as it exists: a file about to be written needn't exist yet. */
@@ -105,59 +104,6 @@ function formatHooks(
 }
 
 const REPO_URL_RE = /^(https?:\/\/|ssh:\/\/|[\w.-]+@[\w.-]+:)\S+$/;
-
-const ICON_IMAGE_EXT_TYPES: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-  '.gif': 'image/gif',
-  '.svg': 'image/svg+xml',
-};
-
-/** Sniff an image file's MIME type from its bytes or extension, for the formats project icons accept. */
-function sniffIconImageType(bytes: Buffer, file: string): string | null {
-  if (
-    bytes.length >= 8 &&
-    bytes[0] === 0x89 &&
-    bytes[1] === 0x50 &&
-    bytes[2] === 0x4e &&
-    bytes[3] === 0x47
-  )
-    return 'image/png';
-  if (
-    bytes.length >= 3 &&
-    bytes[0] === 0xff &&
-    bytes[1] === 0xd8 &&
-    bytes[2] === 0xff
-  )
-    return 'image/jpeg';
-  if (
-    bytes.length >= 6 &&
-    bytes.subarray(0, 6).toString('ascii').startsWith('GIF8')
-  )
-    return 'image/gif';
-  if (
-    bytes.length >= 12 &&
-    bytes.subarray(0, 4).toString('ascii') === 'RIFF' &&
-    bytes.subarray(8, 12).toString('ascii') === 'WEBP'
-  )
-    return 'image/webp';
-
-  const byExt = ICON_IMAGE_EXT_TYPES[extname(file).toLowerCase()];
-
-  if (byExt === 'image/svg+xml') {
-    const head = bytes.subarray(0, 2048).toString('utf8').trimStart();
-    if (head.includes('<svg')) return 'image/svg+xml';
-
-    return null;
-  }
-
-  return byExt ?? null;
-}
-
-/** Max raw file size we'll read for a workspace icon (10 MB) before downscaling/checking. */
-const MAX_ICON_SOURCE_BYTES = 10 * 1024 * 1024;
 
 function expandHome(raw: string): string {
   const trimmed = raw.trim();
@@ -395,61 +341,10 @@ export function threadWorkspaceHost(
       }
     }
 
-    if (!existsSync(resolvedPath))
-      throw new Error(`Icon image file does not exist: "${resolvedPath}".`);
-
-    let st;
-
-    try {
-      st = statSync(resolvedPath);
-    } catch {
-      throw new Error(`Couldn't read icon image file: "${resolvedPath}".`);
-    }
-
-    if (!st.isFile())
-      throw new Error(`Icon image path is not a file: "${resolvedPath}".`);
-    if (st.size === 0)
-      throw new Error(`Icon image file is empty: "${resolvedPath}".`);
-    if (st.size > MAX_ICON_SOURCE_BYTES)
-      throw new Error(
-        `Icon image file is too large (${Math.round(st.size / (1024 * 1024))} MB): "${resolvedPath}".`,
-      );
-
-    const bytes = await readFile(resolvedPath);
-    const mime = sniffIconImageType(bytes, resolvedPath);
-
-    if (!mime)
-      throw new Error(
-        `Unsupported image format for "${basename(resolvedPath)}". Use a PNG, JPEG, WebP, GIF, or SVG.`,
-      );
-
-    let dataUrl: string;
-
-    if (mime === 'image/svg+xml') {
-      dataUrl = `data:image/svg+xml;base64,${bytes.toString('base64')}`;
-      if (dataUrl.length > MAX_WORKSPACE_IMAGE_CHARS)
-        throw new Error(
-          `That SVG is too large to save as a workspace icon; keep it under 150 KB ("${basename(resolvedPath)}").`,
-        );
-    } else {
-      // Scale raster images down to WORKSPACE_ICON_RASTER_SIZE (128px) via the host's image codec when available
-      // (Electron nativeImage on desktop), falling back to the raw bytes in headless/test hosts.
-      const scaled = await ctx.env?.images
-        ?.dataUrl(resolvedPath, WORKSPACE_ICON_RASTER_SIZE)
-        .catch(() => null);
-
-      dataUrl =
-        scaled && WORKSPACE_IMAGE_DATA_URL_RE.test(scaled)
-          ? scaled
-          : `data:${mime};base64,${bytes.toString('base64')}`;
-
-      if (dataUrl.length > MAX_WORKSPACE_IMAGE_CHARS)
-        throw new Error(
-          `That image is too large to save as a workspace icon; keep it under 150 KB ("${basename(resolvedPath)}").`,
-        );
-    }
-
-    return {dataUrl, label: basename(resolvedPath)};
+    return {
+      dataUrl: await iconImageFromFile(ctx.env?.images, resolvedPath),
+      label: basename(resolvedPath),
+    };
   }
 
   const describeSettings = (
@@ -1326,14 +1221,16 @@ export function threadWorkspaceHost(
         }
 
         if (!project) {
-          project = store.createWorkspace({
-            name: proposal.to,
-            sources,
-          });
+          project = store.createWorkspace(
+            {name: proposal.to, sources},
+            {findsIcon: true},
+          );
 
           void refreshRepoIdentities(store, project.id).catch(err =>
             console.error('Repo identity refresh failed:', err),
           );
+
+          void findWorkspaceIcons(ctx, [project.id]);
         }
 
         const shouldMove =

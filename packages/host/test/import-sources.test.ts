@@ -626,6 +626,11 @@ test('runImport brings over the chosen items, and a second scan lists them as ex
     assert.equal(secrets.get('MY_TRACER_TOKEN'), 'tracer-secret-value');
     assert.equal(secrets.get('SHARED_API_KEY'), 'claude-secret-value');
 
+    const {store} = host.context;
+    const made = store.workspaces.find(p => p.name === 'app')!;
+    for (let i = 0; i < 400 && store.awaitsIcon(made.id); i++)
+      await new Promise(r => setTimeout(r, 10));
+
     const workspace = await client.invoke('getAppState');
     const project = workspace.workspaces.find(p => p.name === 'app');
     assert.equal(project?.sources[0]?.kind, 'folder');

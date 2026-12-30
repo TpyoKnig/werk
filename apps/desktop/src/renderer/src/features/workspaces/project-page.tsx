@@ -7,7 +7,6 @@ import {
   type WorktreeLocation,
   worktreeCopyPatterns,
 } from '@n8n-werk/protocol/host-api/types';
-import {randomWorkspaceIcon} from '@n8n-werk/protocol/host-api/workspace-icons';
 import {
   CircleAlertIcon,
   FolderGit2Icon,
@@ -79,6 +78,7 @@ import {
   sourceInput,
   sourceKey,
 } from './sources';
+import {useNewWorkspaceIcon} from './use-new-workspace-icon';
 
 interface Draft {
   input: SourceInput;
@@ -179,9 +179,8 @@ function ProjectEditor({
   onReset,
 }: ProjectPageProps & {onReset: () => void}) {
   const [name, setName] = useState(project?.name ?? '');
-  // A new project starts with a random icon, shown here so it can be changed or reset before creating.
-  const [icon, setIcon] = useState<WorkspaceIcon | null>(() =>
-    project ? (project.icon ?? null) : randomWorkspaceIcon(),
+  const [ownIcon, setOwnIcon] = useState<WorkspaceIcon | null>(
+    project?.icon ?? null,
   );
 
   const [warnShared, setWarnShared] = useState(
@@ -307,6 +306,15 @@ function ProjectEditor({
   const sources = drafts.map(d => d.input);
   if (pending && !sources.some(s => keyOf(s) === keyOf(pending)))
     sources.push(pending);
+
+  // A new project's is found from what it starts with, and shown here so it can be changed before creating.
+  const first = project ? undefined : sources[0];
+  const newIcon = useNewWorkspaceIcon(
+    first?.kind === 'folder' ? first.path : first && null,
+  );
+
+  const icon = project ? ownIcon : newIcon.icon;
+  const setIcon = project ? setOwnIcon : newIcon.setIcon;
   const input = {
     name: name.trim(),
     sources,
@@ -362,8 +370,17 @@ function ProjectEditor({
     setSaving(true);
 
     try {
-      if (project) await host.updateWorkspace(project.id, input);
-      else await host.createWorkspace(input);
+      if (project)
+        await host.updateWorkspace(project.id, {
+          ...input,
+          // Left out when it wasn't changed, so one found while this page was open stays.
+          ...(icon === initial.icon && {icon: undefined}),
+        });
+      else
+        await host.createWorkspace({
+          ...input,
+          icon: await newIcon.iconFor(),
+        });
       setInitial(input);
       leave();
     } catch (err) {
