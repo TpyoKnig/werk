@@ -91,6 +91,9 @@ const defaultLocalURL = (id: ProviderId): string =>
 const supportsClaudeCliConfig = (id: ProviderId) =>
   id === 'anthropic' && subscriptionSignIn('anthropic') === 'host';
 
+const defaultAuthModeFor = (id: ProviderId): ConnectAuthMode =>
+  subscriptionSignIn(id) !== null ? 'subscription' : 'api-key';
+
 /** One connection per provider and sign-in method, so a subscription, local config, and API key can sit side by side. */
 const connectionKey = (id: ProviderId, mode: ConnectAuthMode) =>
   subscriptionSignIn(id) !== null && mode === 'subscription'
@@ -133,7 +136,9 @@ export function useModelConnect({
   onSettings: (s: AppSettings) => void;
 }) {
   const [provider, setProvider] = useState<ProviderId>('anthropic');
-  const [authMode, setAuthMode] = useState<ConnectAuthMode>('api-key');
+  const [authMode, setAuthMode] = useState<ConnectAuthMode>(() =>
+    defaultAuthModeFor('anthropic'),
+  );
 
   const [apiKey, setApiKey] = useState('');
   const [localBaseURL, setLocalBaseURL] = useState('');
@@ -450,12 +455,44 @@ export function useModelConnect({
   );
 
   const pickProvider = useCallback(
-    (id: ProviderId, clearKey = true, mode = authMode, restore = true) => {
+    (
+      id: ProviderId,
+      clearKey = true,
+      mode?: ConnectAuthMode,
+      restore = true,
+    ) => {
       if (id === provider) return;
-      const nextMode: ConnectAuthMode =
-        mode === 'claude-cli-config' && !supportsClaudeCliConfig(id)
-          ? 'api-key'
-          : mode;
+      let nextMode: ConnectAuthMode = mode ?? authMode;
+
+      if (nextMode === 'claude-cli-config' && !supportsClaudeCliConfig(id)) {
+        nextMode = defaultAuthModeFor(id);
+      } else if (
+        mode === undefined &&
+        subscriptionSignIn(provider) === null &&
+        subscriptionSignIn(id) !== null
+      ) {
+        nextMode = 'subscription';
+      }
+
+      if (mode === undefined && restore) {
+        const candidates: ConnectAuthMode[] =
+          subscriptionSignIn(id) !== null
+            ? [
+                nextMode,
+                'subscription',
+                ...(supportsClaudeCliConfig(id)
+                  ? (['claude-cli-config'] as const)
+                  : []),
+                'api-key',
+              ]
+            : ['api-key'];
+
+        const saved = candidates.find(candidate =>
+          connectionsRef.current.has(connectionKey(id, candidate)),
+        );
+
+        if (saved) nextMode = saved;
+      }
 
       const restored = switchConnection(id, nextMode, restore);
       setProvider(id);

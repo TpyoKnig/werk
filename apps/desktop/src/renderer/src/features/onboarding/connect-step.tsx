@@ -219,7 +219,6 @@ export function ConnectStep({
   const authTabs: readonly {value: ConnectAuthMode; label: string}[] =
     isSubscriptionProvider
       ? [
-          {value: 'api-key', label: 'API key'},
           {
             value: 'subscription',
             label: provider === 'anthropic' ? 'Claude plan' : 'ChatGPT plan',
@@ -227,6 +226,7 @@ export function ConnectStep({
           ...(canUseClaudeCliConfig
             ? [{value: 'claude-cli-config' as const, label: 'Local config'}]
             : []),
+          {value: 'api-key', label: 'API key'},
         ]
       : [];
 
