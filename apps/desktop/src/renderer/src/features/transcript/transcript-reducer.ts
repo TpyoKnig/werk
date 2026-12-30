@@ -89,6 +89,8 @@ export type Item =
       intent?: MessageIntent;
       /** Sent to steer a running turn, so it's part of that turn rather than the start of one. */
       steered?: boolean;
+      /** When a message that steered a turn joined it, in ms since the epoch. */
+      steeredAt?: number;
       /** Set when the user edited a past message and rewound the thread from this turn. */
       edited?: true;
       /** The model and effort this turn switched to, when they differ from the thread's previous stamped turn. */
@@ -840,6 +842,7 @@ function applyEvent(state: Transcript, e: CoreEvent): Transcript {
           attachments: e.attachments ?? [],
           ...(e.intent && {intent: e.intent}),
           steered: true,
+          steeredAt: e.at,
         }),
       };
 

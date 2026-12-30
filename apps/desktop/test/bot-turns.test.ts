@@ -274,6 +274,103 @@ test('messages sent while the bot works show in order, each with its reply', () 
   ]);
 });
 
+test('an answer finished before the user wrote again stays in view, and the notes before it fold', () => {
+  const t = reduce(emptyTranscript, {
+    type: 'load',
+    events: [
+      ...working,
+      ev({type: 'assistant.delta', text: 'You closed 12 issues.'}),
+      ev({type: 'turn.steered', text: 'and monday?', at: 2}),
+      ev({type: 'assistant.delta', text: 'Checking Monday.'}),
+      ...call('c3', 'mcp__linear__list_issues'),
+      ev({type: 'assistant.delta', text: 'Monday: 2.'}),
+      ev({type: 'turn.finished', status: 'completed', usage: step}),
+    ],
+  });
+
+  assert.deepEqual(shape(groupBotItems(t.items)).slice(0, -2), [
+    'user',
+    'assistant: Checking Linear for Friday.',
+    'assistant: You closed 12 issues.',
+    'user',
+    'assistant: Checking Monday.',
+    'assistant: Monday: 2.',
+  ]);
+});
+
+const shownIn = (events: CoreEvent[]) =>
+  shape(
+    groupBotItems(reduce(emptyTranscript, {type: 'load', events}).items),
+  ).filter(s => s.startsWith('assistant') || s === 'user');
+
+test('a note said before a call folds the same after a reload, with a quick reply sent as the call was written', () => {
+  const start = {type: 'tool.started', callId: 'c3', tool: 'read_file'};
+  const input = {path: 'calendar.md'};
+  const events = (calls: {written?: CoreEvent; run: CoreEvent}) => [
+    ...working,
+    ev({type: 'assistant.delta', text: 'Now the calendar.'}),
+    ...(calls.written ? [calls.written] : []),
+    ev({type: 'turn.steered', text: 'and monday?', at: 3}),
+    ev({type: 'turn.replied', text: 'Adding Monday.', at: 3}),
+    calls.run,
+    ev({type: 'tool.finished', callId: 'c3', ok: true, summary: 'ok'}),
+    ev({type: 'assistant.delta', text: 'Friday 3, Monday 2.'}),
+    ev({type: 'turn.finished', status: 'completed', usage: step}),
+  ];
+
+  const folded = [
+    'user',
+    'assistant: Checking Linear for Friday.',
+    'user',
+    'assistant: Adding Monday.',
+    'assistant: Friday 3, Monday 2.',
+  ];
+
+  assert.deepEqual(
+    shownIn(
+      events({
+        written: ev({...start, at: 2}),
+        run: ev({...start, at: 4, input}),
+      }),
+    ),
+    folded,
+  );
+
+  // The saved thread keeps one start, where the call ran, with the time it was first written.
+  assert.deepEqual(
+    shownIn(events({run: ev({...start, at: 2, input})})),
+    folded,
+  );
+});
+
+test('an answer finished before a quick reply stays in view, whatever the bot does next', () => {
+  const events = [
+    ...working,
+    ev({type: 'assistant.delta', text: 'You closed 12 issues.'}),
+    ev({type: 'turn.steered', text: 'and monday?', at: 3}),
+    ev({type: 'turn.replied', text: 'Adding Monday.', at: 3}),
+    ev({
+      type: 'tool.started',
+      callId: 'c3',
+      tool: 'read_file',
+      at: 4,
+      input: {},
+    }),
+    ev({type: 'tool.finished', callId: 'c3', ok: true, summary: 'ok'}),
+    ev({type: 'assistant.delta', text: 'Monday: 2.'}),
+    ev({type: 'turn.finished', status: 'completed', usage: step}),
+  ];
+
+  assert.deepEqual(shownIn(events), [
+    'user',
+    'assistant: Checking Linear for Friday.',
+    'assistant: You closed 12 issues.',
+    'user',
+    'assistant: Adding Monday.',
+    'assistant: Monday: 2.',
+  ]);
+});
+
 test('other threads group as they always did', () => {
   const t = reduce(emptyTranscript, {
     type: 'load',

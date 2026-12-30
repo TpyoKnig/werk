@@ -7,6 +7,7 @@ import {
   isAssistantReply,
   keptInView,
   startsTurn,
+  steersAndAnswers,
   type ToolItem,
 } from './group-items';
 import type {Item} from './transcript-reducer';
@@ -132,10 +133,10 @@ function answeredAsks(items: Item[], replies: Set<Item>): Set<Item> {
 /** Whatever needs the user or stays on after the turn, so it's never folded out of sight. */
 function alwaysShown(items: Item[]): Set<Item> {
   const kept = keptInView(items);
+  for (const i of steersAndAnswers(items)) kept.add(i);
 
   for (const i of items) {
     if (
-      (i.kind === 'user' && i.steered) ||
       isAsk(i) ||
       i.kind === 'notice' ||
       i.kind === 'memory' ||

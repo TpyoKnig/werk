@@ -77,6 +77,77 @@ test('a stopped turn stays in view, with the message that steered it', () => {
   assert.equal(activities(grouped).length, 2);
 });
 
+const steer = (id: string): Item => ({...user, id, steered: true}) as Item;
+const ids = (items: readonly {id: string}[]) => items.map(i => i.id);
+
+test('an answer finished before the user steered stays in view, with their message', () => {
+  const grouped = groupItems([
+    user,
+    say('starting'),
+    tool('a'),
+    say('summary'),
+    steer('s'),
+    say('answer'),
+    end,
+  ]);
+
+  assert.deepEqual(ids(grouped), [
+    'u',
+    'worked-end',
+    'summary',
+    's',
+    'answer',
+    'fork-end',
+  ]);
+
+  const [said] = worked([
+    user,
+    say('starting'),
+    tool('a'),
+    say('summary'),
+    steer('s'),
+    say('answer'),
+    end,
+  ]).items;
+
+  assert.equal(said?.id, 'starting');
+});
+
+test('a message that steered between two steps stays in view, but what the agent said while working folds', () => {
+  const grouped = groupItems([
+    user,
+    say('starting'),
+    tool('a'),
+    steer('s1'),
+    steer('s2'),
+    say('checking'),
+    tool('b'),
+    say('answer'),
+    end,
+  ]);
+
+  assert.deepEqual(ids(grouped), [
+    'u',
+    'worked-end',
+    's1',
+    's2',
+    'answer',
+    'fork-end',
+  ]);
+});
+
+test('a plain answer the user steered after has nothing to fold', () => {
+  const grouped = groupItems([
+    user,
+    say('first'),
+    steer('s'),
+    say('second'),
+    end,
+  ]);
+
+  assert.deepEqual(ids(grouped), ['u', 'first', 's', 'second', 'fork-end']);
+});
+
 test('the fold stays closed when nothing was opened', () => {
   assert.equal(workedOpen(newExpanded(), worked([...live, end])), false);
 });
