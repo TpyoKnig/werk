@@ -23,6 +23,8 @@ import {
   cloneGitHubRepo,
   createWorkspaceFolder,
   listGitHubRepos,
+  searchGitHubRepos,
+  warmGitHubSearch,
 } from '../git/github-repos';
 import {refreshRepoIdentities, repoIdentity} from '../git/repo-identity';
 import {forgetLinearGroup} from '../issues/linear-cache';
@@ -46,6 +48,7 @@ type ProjectHandlers = Pick<
   | 'listWorkspaceThreads'
   | 'pickFolders'
   | 'listGitHubRepos'
+  | 'searchGitHubRepos'
   | 'cloneGitHubRepo'
   | 'createWorkspaceFolder'
   | 'wslDistros'
@@ -288,7 +291,13 @@ export function projectHandlers(ctx: AppContext): ProjectHandlers {
     },
 
     listGitHubRepos() {
+      warmGitHubSearch();
+
       return listGitHubRepos(ctx.env.dataDir);
+    },
+
+    searchGitHubRepos(query) {
+      return searchGitHubRepos(query);
     },
 
     cloneGitHubRepo(input) {

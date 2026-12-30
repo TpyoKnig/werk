@@ -32,6 +32,7 @@ export const invokeChannels = {
   getAppStateChanges: 'app-state:changes',
   pickFolders: 'dialog:pick-folders',
   listGitHubRepos: 'workspace:github-repos',
+  searchGitHubRepos: 'workspace:search-github-repos',
   cloneGitHubRepo: 'workspace:clone-github-repo',
   createWorkspaceFolder: 'workspace:create-folder',
   wslDistros: 'wsl:distros',

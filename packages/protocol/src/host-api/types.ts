@@ -1486,6 +1486,13 @@ export interface GitHubRepoSummary {
   updatedAt: string;
 }
 
+/** Result of searching GitHub by repository name for the New workspace picker. */
+export interface GitHubRepoSearchResult {
+  status: 'connected' | 'unauthenticated' | 'missing' | 'error';
+  repos: GitHubRepoSummary[];
+  error?: string;
+}
+
 /** Result of listing GitHub repositories for the New workspace picker, plus default App data locations. */
 export interface GitHubReposResult {
   status: 'connected' | 'unauthenticated' | 'missing' | 'error';

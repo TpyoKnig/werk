@@ -14,6 +14,7 @@ type PushName = keyof typeof pushChannels;
 const LOCAL_ONLY_INVOKES = [
   'pickFolders',
   'listGitHubRepos',
+  'searchGitHubRepos',
   'cloneGitHubRepo',
   'createWorkspaceFolder',
   'wslDistros',

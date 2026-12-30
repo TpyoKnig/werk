@@ -231,6 +231,7 @@ import type {
   ToolCallDetail,
   FileDiff,
   GhTokenSyncResult,
+  GitHubRepoSearchResult,
   GitHubReposResult,
   TerminalAppearanceCatalog,
   StorageOptimizeResult,
@@ -491,6 +492,10 @@ export const invokes = {
   pickFolders: returns<string[]>()(z.tuple([z.string().max(1024).optional()])),
   /** Lists recent GitHub repositories via the local `gh` CLI and returns default App data paths. */
   listGitHubRepos: returns<GitHubReposResult>()(none),
+  /** Searches GitHub by repository name via the local `gh` CLI, across every repo the user can reach. */
+  searchGitHubRepos: returns<GitHubRepoSearchResult>()(
+    z.tuple([z.string().min(1).max(200)]),
+  ),
   /** Clones a git repository into App data (or a chosen parent folder) and returns its local path. */
   cloneGitHubRepo: returns<string>()(
     z.tuple([

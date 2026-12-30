@@ -64,6 +64,11 @@ import {blockLeave} from '@/lib/unsaved-changes';
 import {cn} from '@/lib/utils';
 
 import {WorkspaceIconPicker} from './project-icon';
+import {
+  type RepoSearches,
+  repoSearchTerm,
+  visibleRepos,
+} from './repo-search-pure';
 import {draftName, useWslDistros} from './sources';
 import {sortWslDistros, wslPickerMode} from './wsl-picker-pure';
 
@@ -158,6 +163,9 @@ export function NewWorkspacePage({onClose}: {onClose: () => void}) {
   // GitHub picker state (single-select)
   const [query, setQuery] = useState('');
   const [selectedUrl, setSelectedUrl] = useState<string | null>(null);
+  const [repoSearches, setRepoSearches] = useState<RepoSearches>({});
+  const [failedSearch, setFailedSearch] = useState<string | null>(null);
+
   const [cloneParentDir, setCloneParentDir] = useState<string | null>(null);
 
   // New folder sub-view state
@@ -208,13 +216,62 @@ export function NewWorkspacePage({onClose}: {onClose: () => void}) {
 
   const parsedUrl = useMemo(() => parseGitUrl(query), [query]);
 
-  const filteredRepos = useMemo(() => {
-    const repos = ghState?.repos ?? [];
-    const q = query.trim().toLowerCase();
-    if (!q || parsedUrl) return repos;
+  const filteredRepos = useMemo(
+    () =>
+      visibleRepos(ghState?.repos ?? [], repoSearches, parsedUrl ? '' : query),
+    [ghState, repoSearches, query, parsedUrl],
+  );
 
-    return repos.filter(r => r.fullName.toLowerCase().includes(q));
-  }, [ghState, query, parsedUrl]);
+  // The recent repos are only a start: what's typed is searched on GitHub, which reaches every repo.
+  const normalizedSearchTerm = (raw: string) =>
+    ghState?.status === 'connected' && !parseGitUrl(raw)
+      ? repoSearchTerm(raw).slice(0, 200)
+      : '';
+
+  const searchTerm =
+    ghState?.status === 'connected' && !parsedUrl
+      ? repoSearchTerm(query).slice(0, 200)
+      : '';
+
+  const updateQuery = (next: string) => {
+    setQuery(next);
+
+    if (normalizedSearchTerm(next) !== searchTerm) {
+      setFailedSearch(null);
+    }
+  };
+
+  const searched = !searchTerm || Object.hasOwn(repoSearches, searchTerm);
+  const searchFailed = !searched && failedSearch === searchTerm;
+
+  useEffect(() => {
+    const api = local();
+    if (!api || searched) return;
+    let live = true;
+
+    const timer = setTimeout(() => {
+      api
+        .searchGitHubRepos(searchTerm)
+        .then(result => {
+          if (!live) return;
+
+          if (result.status === 'connected') {
+            setFailedSearch(null);
+            setRepoSearches(prev => ({...prev, [searchTerm]: result.repos}));
+          } else {
+            setFailedSearch(searchTerm);
+          }
+        })
+        .catch(() => {
+          if (live) setFailedSearch(searchTerm);
+        });
+    }, 200);
+
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [searchTerm, searched]);
 
   const ui = platformUi(host.platform);
 
@@ -351,7 +408,7 @@ export function NewWorkspacePage({onClose}: {onClose: () => void}) {
     );
 
     setSelectedUrl(null);
-    setQuery('');
+    updateQuery('');
     setPicker(null);
   };
 
@@ -403,7 +460,7 @@ export function NewWorkspacePage({onClose}: {onClose: () => void}) {
     setItems(working);
     setPicker(null);
     setSelectedUrl(null);
-    setQuery('');
+    updateQuery('');
     setCustomBlankName(null);
 
     const resolvedSources: SourceInput[] = [];
@@ -729,17 +786,16 @@ export function NewWorkspacePage({onClose}: {onClose: () => void}) {
                       value={query}
                       onChange={e => {
                         const next = e.target.value;
-                        setQuery(next);
+                        updateQuery(next);
 
                         if (parseGitUrl(next)) {
                           setSelectedUrl(null);
                         } else if (selectedUrl) {
-                          const q = next.trim().toLowerCase();
-                          const stillVisible = (ghState?.repos ?? []).some(
-                            r =>
-                              r.url === selectedUrl &&
-                              (!q || r.fullName.toLowerCase().includes(q)),
-                          );
+                          const stillVisible = visibleRepos(
+                            ghState?.repos ?? [],
+                            repoSearches,
+                            next,
+                          ).some(r => r.url === selectedUrl);
 
                           if (!stillVisible) setSelectedUrl(null);
                         }
@@ -751,7 +807,7 @@ export function NewWorkspacePage({onClose}: {onClose: () => void}) {
                     {query && (
                       <button
                         type="button"
-                        onClick={() => setQuery('')}
+                        onClick={() => updateQuery('')}
                         className="p-1 text-muted-ink hover:text-ink"
                         aria-label="Clear search"
                       >
@@ -808,7 +864,7 @@ export function NewWorkspacePage({onClose}: {onClose: () => void}) {
                       Could not load GitHub repos. Paste any Git URL above to
                       clone it.
                     </div>
-                  ) : filteredRepos.length === 0 ? (
+                  ) : filteredRepos.length === 0 && searched ? (
                     <div className="px-3 py-6 text-center type-small text-muted-ink">
                       No matching repos. Paste any Git URL above to clone it.
                     </div>
@@ -875,6 +931,21 @@ export function NewWorkspacePage({onClose}: {onClose: () => void}) {
                         </button>
                       );
                     })
+                  )}
+                  {!searched && (
+                    <div
+                      role="status"
+                      className="flex items-center justify-center gap-2 px-3 py-2 type-small text-muted-ink"
+                    >
+                      {searchFailed ? (
+                        'Could not search GitHub. Try again in a minute, or paste a Git URL above.'
+                      ) : (
+                        <>
+                          <Loader2Icon size={14} className="animate-spin" />
+                          Searching GitHub…
+                        </>
+                      )}
+                    </div>
                   )}
                 </div>
 
