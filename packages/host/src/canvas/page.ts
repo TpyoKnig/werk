@@ -206,26 +206,51 @@ export function pageTools({
   blobs?: BlobStore;
   onShown?: (kind: 'page' | 'prototype') => void;
 }): ExtraTools {
-  const mounts = sandbox.mounts;
-  const projectDir = mounts[0]?.path;
-  // A cloud thread's files are on another machine: its paths aren't this computer's, and only its shell reaches them.
-  const remote = sandbox instanceof CloudSandbox;
+  // Resolve mounts, pages root and workspace path from the active sandbox on every use: a worktree or workspace move
+  // retargets the live sandbox (or swaps ctx.sandbox) mid-turn, so capturing them once at session start goes stale.
+  function pagesTarget(activeSandbox: Sandbox) {
+    const mounts = activeSandbox.mounts;
+    const projectDir = mounts[0]?.path;
+    // A cloud thread's files are on another machine: its paths aren't this computer's, and only its shell reaches them.
+    const remote = activeSandbox instanceof CloudSandbox;
+    const root = !projectDir
+      ? undefined
+      : remote
+        ? posix.join(projectDir, PAGES_DIR, threadId)
+        : realish(threadPagesRoot(projectDir, threadId));
 
-  if (projectDir && !remote) {
+    const inside = remote
+      ? (p: string, c: string) =>
+          c === p || c.startsWith(p.endsWith('/') ? p : `${p}/`)
+      : isInside;
+
+    const folder = projectDir
+      ? `${workspacePath(mounts, posix.join(remote ? PAGES_DIR : projectPagesDir(projectDir), threadId)).replace(/\\/g, '/')}/`
+      : undefined;
+
+    return {mounts, projectDir, remote, root, inside, folder};
+  }
+
+  const ensureLocalIgnored = (projectDir: string | undefined) => {
+    if (!projectDir) return;
+
     try {
       ensurePagesIgnored(projectDir);
     } catch {
       // A folder the app can't write to can't hold pages either; the tool says so when it's used.
     }
-  }
+  };
 
-  let remoteIgnored = false;
+  const ignoredRemoteDirs = new Set<string>();
 
-  const ensureRemoteIgnored = async () => {
-    if (!projectDir || !remote || remoteIgnored) return;
-    remoteIgnored = true;
+  const ensureRemoteIgnored = async (
+    activeSandbox: Sandbox,
+    projectDir: string | undefined,
+  ) => {
+    if (!projectDir || ignoredRemoteDirs.has(projectDir)) return;
+    ignoredRemoteDirs.add(projectDir);
     const dir = posix.join(projectDir, PAGES_DIR);
-    await sandbox
+    const res = await activeSandbox
       .run(
         'sh',
         [
@@ -237,25 +262,10 @@ export function pageTools({
         ],
         {cwd: projectDir},
       )
-      .catch(() => {
-        remoteIgnored = false;
-      });
+      .catch(() => undefined);
+
+    if (!res || res.exitCode !== 0) ignoredRemoteDirs.delete(projectDir);
   };
-
-  const root = !projectDir
-    ? undefined
-    : remote
-      ? posix.join(projectDir, PAGES_DIR, threadId)
-      : realish(threadPagesRoot(projectDir, threadId));
-
-  const inside = remote
-    ? (p: string, c: string) =>
-        c === p || c.startsWith(p.endsWith('/') ? p : `${p}/`)
-    : isInside;
-
-  const folder = projectDir
-    ? `${workspacePath(mounts, posix.join(remote ? PAGES_DIR : projectPagesDir(projectDir), threadId)).replace(/\\/g, '/')}/`
-    : undefined;
 
   const check = (
     callId: string,
@@ -292,7 +302,10 @@ export function pageTools({
   async function showCanvas(
     input: Input & {html: string},
     callId: string,
+    activeSandbox: Sandbox,
   ): Promise<ToolResult> {
+    const {remote, folder} = pagesTarget(activeSandbox);
+
     if (looksLikeAppUi(input.html))
       return fail(
         `This looks like a mockup of an app's UI (controls and layout chrome, no diagram, chart or table), which a canvas isn't for. Load the prototype skill, build it as a page in this thread's pages folder${folder ? `, ${folder},` : ''} with the project's real components where you can or plain HTML for a quick mockup, and show it with dir.`,
@@ -381,16 +394,22 @@ export function pageTools({
   async function showBuilt(
     input: Input & {dir: string},
     callId: string,
-    resolvePath: (p: string) => string,
+    activeSandbox: Sandbox,
   ): Promise<ToolResult> {
+    const {projectDir, remote, root, inside, folder} =
+      pagesTarget(activeSandbox);
+
     if (!root || !folder)
       return fail(
         'This thread has no project folder to build pages in. Use html for a canvas instead.',
       );
+
+    if (!remote) ensureLocalIgnored(projectDir);
+
     let dir: string;
 
     try {
-      dir = resolvePath(input.dir);
+      dir = activeSandbox.resolve(input.dir);
       if (!remote) dir = realish(dir);
     } catch (err) {
       return fail((err as Error).message);
@@ -401,8 +420,8 @@ export function pageTools({
         `Build pages in this thread's pages folder, ${folder}, and show them from there.`,
       );
     const isDir = remote
-      ? (await sandbox.stat(dir).catch(() => undefined)) !== undefined &&
-        (await sandbox.readDir(dir).then(
+      ? (await activeSandbox.stat(dir).catch(() => undefined)) !== undefined &&
+        (await activeSandbox.readDir(dir).then(
           () => true,
           () => false,
         ))
@@ -417,7 +436,7 @@ export function pageTools({
         : resolve(dir, page.file);
 
       const exists = remote
-        ? (await sandbox.stat(file).catch(() => undefined)) !== undefined
+        ? (await activeSandbox.stat(file).catch(() => undefined)) !== undefined
         : existsSync(file);
 
       if (!inside(dir, file) || !/\.html?$/i.test(file) || !exists) {
@@ -430,9 +449,13 @@ export function pageTools({
     const dataDir = dirname(dirname(threadDir));
 
     try {
-      await ensureRemoteIgnored();
-      if (remote) await snapshotRemoteFolder(sandbox, dir, dest);
-      else await snapshotFolder(dir, dest);
+      if (remote) {
+        await ensureRemoteIgnored(activeSandbox, projectDir);
+        await snapshotRemoteFolder(activeSandbox, dir, dest);
+      } else {
+        await snapshotFolder(dir, dest);
+      }
+
       await deduplicatePreviewDir(dest, dataDir);
     } catch (err) {
       await rm(dest, {recursive: true, force: true}).catch(() => {});
@@ -533,15 +556,22 @@ export function pageTools({
         );
 
       if (input.html !== undefined) {
-        const res = await showCanvas({...input, html: input.html}, ctx.callId);
+        const res = await showCanvas(
+          {...input, html: input.html},
+          ctx.callId,
+          ctx.sandbox,
+        );
+
         if (res.ok) onShown?.('page');
 
         return res;
       }
 
       if (input.dir !== undefined) {
-        const res = await showBuilt({...input, dir: input.dir}, ctx.callId, p =>
-          ctx.sandbox.resolve(p),
+        const res = await showBuilt(
+          {...input, dir: input.dir},
+          ctx.callId,
+          ctx.sandbox,
         );
 
         if (res.ok) onShown?.('prototype');
@@ -555,17 +585,25 @@ export function pageTools({
     },
   });
 
+  const pagesContext = () => {
+    const target = pagesTarget(sandbox);
+    if (!target.remote) ensureLocalIgnored(target.projectDir);
+
+    return target.folder
+      ? `This thread's pages folder: \`${target.folder}\``
+      : '';
+  };
+
   return {
     tools: {[SHOW_PAGE]: tool},
-    sections: folder
-      ? [
-          {
-            slot: 'app',
-            title: 'Pages',
-            context: `This thread's pages folder: \`${folder}\``,
-            own: true,
-          },
-        ]
-      : [],
+    sections: [
+      {
+        slot: 'app',
+        title: 'Pages',
+        context: pagesContext(),
+        refreshContext: async () => pagesContext(),
+        own: true,
+      },
+    ],
   };
 }
