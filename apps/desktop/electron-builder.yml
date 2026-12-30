@@ -77,6 +77,18 @@ mac:
 dmg:
   artifactName: n8n-Werk-${version}-mac.dmg
   title: n8n Werk ${version}
+  # The background sets the window size. Keep the icon centers aligned with its two recesses.
+  background: installer/background.png
+  iconSize: 96
+  iconTextSize: 13
+  contents:
+    - x: 176
+      y: 208
+      type: file
+    - x: 464
+      y: 208
+      type: link
+      path: /Applications
   # Sign the DMG itself too, so `spctl -t install` accepts it (scripts/release-mac.mjs notarizes it).
   sign: true
 win:
