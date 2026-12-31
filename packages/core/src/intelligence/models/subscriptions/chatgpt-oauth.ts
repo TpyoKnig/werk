@@ -9,6 +9,7 @@ import {
 import {createServer} from 'node:http';
 import type {AddressInfo} from 'node:net';
 
+import {APICallError} from 'ai';
 import {z} from 'zod';
 
 import type {Catalog, CatalogModel} from '../catalog.ts';
@@ -1159,6 +1160,19 @@ export async function chatgptRefresh(
       );
     }
 
+    const timedOut = error instanceof Error && error.name === 'TimeoutError';
+
+    // Trouble of OpenAI's own, which the turn tries again as it does for a model call.
+    if (error instanceof TokenRejected || (timedOut && !signal?.aborted)) {
+      throw new APICallError({
+        message: 'OpenAI couldn’t renew the ChatGPT sign-in.',
+        url: `${ISSUER}/api/accounts/oauth/token`,
+        requestBodyValues: {},
+        statusCode: error instanceof TokenRejected ? error.statusCode : 504,
+        cause: error,
+      });
+    }
+
     if (error instanceof Error) throw error;
     throw new Error('ChatGPT is temporarily unavailable. Try again.');
   }
@@ -1460,6 +1474,73 @@ function assertAllowedChatGptUrl(input: Parameters<typeof fetch>[0]): void {
   }
 }
 
+/** What ends a reply; model output can't contain it, since quotes inside a JSON string are escaped. */
+const REPLY_END =
+  /"type"\s*:\s*"(?:response\.(?:completed|incomplete|failed)|error)"/;
+
+/** The empty line that ends an event. Until it comes, the event is never read by what parses the reply. */
+const EVENT_END = /\n\r?\n|\r\r/;
+
+/**
+ * A streamed reply that fails when it closes before its end, which would otherwise pass for a short but complete one.
+ * Any other response is returned as it is.
+ */
+function untilReplyEnds(response: Response): Response {
+  if (
+    !response.ok ||
+    !response.body ||
+    !response.headers
+      .get('content-type')
+      ?.toLowerCase()
+      .includes('text/event-stream')
+  ) {
+    return response;
+  }
+
+  const decoder = new TextDecoder();
+  let tail = '';
+  // The event that ends the reply has begun. It carries the whole reply again, so a cut is as likely in it as before.
+  let ending = false;
+  let ended = false;
+
+  const body = response.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        if (!ended) {
+          tail += decoder.decode(chunk, {stream: true});
+
+          if (!ending) {
+            const end = REPLY_END.exec(tail);
+            ending = end !== null;
+            tail = end
+              ? tail.slice(end.index + end[0].length)
+              : tail.slice(-64);
+          }
+
+          if (ending) {
+            ended = EVENT_END.test(tail);
+            // Enough to find an empty line that is split between two chunks.
+            tail = tail.slice(-2);
+          }
+        }
+
+        controller.enqueue(chunk);
+      },
+      flush(controller) {
+        if (!ended)
+          controller.error(
+            new Error('Stream closed: the reply ended unexpectedly'),
+          );
+      },
+    }),
+  );
+
+  return new Response(body, {
+    status: response.status,
+    headers: response.headers,
+  });
+}
+
 export function createChatGptFetch(options: {
   getAccessToken: (forceRefresh?: boolean) => Promise<string>;
   extraBody?: Record<string, unknown>;
@@ -1575,7 +1656,7 @@ export function createChatGptFetch(options: {
       }
     }
 
-    return response;
+    return untilReplyEnds(response);
   };
 }
 
