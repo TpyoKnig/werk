@@ -99,7 +99,9 @@ export function boxProvider({
       // A `run_script` program is the agent's own code: its worker starts in the box, never in the server.
       scriptWorker: opts => boxScriptWorker({url, token, fetch: send, ...opts}),
       async exec(id, command, opts) {
-        const long = (opts?.timeoutMs ?? 0) > STREAM_OVER_MS;
+        // No timeout means unlimited, which `fetch` would give up on while waiting for headers.
+        const long =
+          opts?.timeoutMs === undefined || opts.timeoutMs > STREAM_OVER_MS;
 
         return remote
           .exec(
