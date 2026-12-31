@@ -33,4 +33,6 @@ export interface LocalSandboxOptions {
   toolOutputFiles?: Set<string>;
   /** Commands get `machineEnv`, not this process's environment: for a server, whose own holds its secrets. */
   machineEnvOnly?: boolean;
+  /** With `machineEnvOnly`, variables added to it: the ones a server's operator lets through to commands. */
+  extraEnv?: Record<string, string>;
 }

@@ -62,6 +62,108 @@ for (const kind of ['bot', 'folder workspace'] as const)
     }
   });
 
+test('commands on the server get the variables N8N_WERK_COMMAND_ENV names, and no others', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'n8n-werk-command-env-'));
+  const dataDir = join(dir, 'data');
+  const foldersRoot = join(dir, 'workspaces');
+  const bot = join(dataDir, 'bots', 'bot-1');
+  const notes = join(foldersRoot, 'notes');
+  mkdirSync(bot, {recursive: true});
+  mkdirSync(notes, {recursive: true});
+  const previousToken = process.env.WERK_TEST_TOKEN;
+  process.env.WERK_TEST_TOKEN = 'unlisted-token';
+
+  try {
+    const config = readConfig({
+      N8N_WERK_SECRET_KEY: Buffer.alloc(32).toString('base64'),
+      N8N_WERK_DATA_DIR: dataDir,
+      N8N_WERK_COMMAND_ENV: 'WERK_TEST_PROXY',
+      WERK_TEST_PROXY: 'http://proxy:3128',
+    });
+
+    // A bot's folder on any server, and a workspace's on one with a folder root.
+    for (const [folder, root] of [
+      [bot, undefined],
+      [notes, foldersRoot],
+    ] as const) {
+      const sandbox = serverEnv({...config, foldersRoot: root}).sandboxes({
+        mounts: [{name: 'work', path: folder}],
+        allowNetwork: false,
+      });
+
+      for (const output of [
+        (await sandbox.exec('node -p process.env')).output,
+        (await sandbox.run('node', ['-p', 'process.env'], {cwd: folder}))
+          .stdout,
+      ]) {
+        assert.match(output, /\bWERK_TEST_PROXY: 'http:\/\/proxy:3128'/);
+        assert.doesNotMatch(output, /unlisted-token/);
+        assert.match(output, /\bPATH: /i);
+      }
+    }
+  } finally {
+    if (previousToken === undefined) delete process.env.WERK_TEST_TOKEN;
+    else process.env.WERK_TEST_TOKEN = previousToken;
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('readConfig takes N8N_WERK_COMMAND_ENV as names to let through, never its own settings or API keys', () => {
+  const key = {N8N_WERK_SECRET_KEY: 'k'};
+
+  assert.equal(readConfig(key).commandEnv, undefined);
+  // Names that aren't set have nothing to pass on.
+  assert.deepEqual(
+    readConfig({
+      ...key,
+      N8N_WERK_COMMAND_ENV: ' HTTPS_PROXY, NO_PROXY ,,SSL_CERT_FILE',
+      HTTPS_PROXY: 'http://proxy:3128',
+      NO_PROXY: 'localhost',
+      NPM_TOKEN: 'unlisted',
+    }).commandEnv,
+    {HTTPS_PROXY: 'http://proxy:3128', NO_PROXY: 'localhost'},
+  );
+
+  assert.deepEqual(
+    readConfig({
+      N8N_LOOP_SECRET_KEY: 'k',
+      N8N_LOOP_COMMAND_ENV: 'TZ',
+      TZ: 'UTC',
+    }).commandEnv,
+    {TZ: 'UTC'},
+  );
+
+  // What every object has under these names is not a variable.
+  assert.deepEqual(
+    readConfig({...key, N8N_WERK_COMMAND_ENV: 'toString,constructor'})
+      .commandEnv,
+    {},
+  );
+
+  for (const name of [
+    'N8N_WERK_SECRET_KEY',
+    'n8n_werk_database_url',
+    'N8N_LOOP_SECRET_KEY',
+    'ROKURA_SECRET_KEY',
+    'DAYTONA_API_KEY',
+    'OPENAI_API_KEY',
+    'GOOGLE_CLIENT_SECRET',
+    'MCP_OAUTH_CLIENTS',
+  ])
+    assert.throws(
+      () => readConfig({...key, N8N_WERK_COMMAND_ENV: `HTTPS_PROXY,${name}`}),
+      new RegExp(`N8N_WERK_COMMAND_ENV can't let ${name} through`),
+    );
+
+  for (const name of ['HTTPS-PROXY', 'A=B', '1ST', 'TWO WORDS', '*'])
+    assert.throws(
+      () => readConfig({...key, N8N_WERK_COMMAND_ENV: name}),
+      (err: Error) =>
+        err.message.startsWith('N8N_WERK_COMMAND_ENV takes variable names') &&
+        err.message.includes(`"${name}"`),
+    );
+});
+
 test('readConfig prefers N8N_WERK_* and falls back to legacy N8N_LOOP_* and ROKURA_*', () => {
   const fromWerk = readConfig({
     N8N_WERK_SECRET_KEY: 'werk-secret',

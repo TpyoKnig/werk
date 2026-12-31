@@ -241,6 +241,7 @@ export function spawnBubblewrap(
   folders: BubblewrapFolders,
   cwd: string,
   network: NetworkMode,
+  extraEnv: Record<string, string> = {},
 ): ChildProcess {
   const binary = bubblewrapPath();
   if (!existsSync(binary) || !existsSync('/bin/bash'))
@@ -312,6 +313,7 @@ export function spawnBubblewrap(
       cwd: '/',
       detached: true,
       env: machineEnv(process.env, {
+        ...extraEnv,
         TMPDIR: '/tmp',
         HOME: homedir(),
         SHELL: '/bin/bash',

@@ -133,6 +133,29 @@ test(
 );
 
 test(
+  'Bubblewrap passes the variables an operator lets through to a server’s commands only',
+  linux,
+  async t => {
+    const {root} = fixture(t);
+    const extraEnv = {LOOP_TEST_LET_THROUGH: 'proxy'};
+    const echo = 'printf %s "$LOOP_TEST_LET_THROUGH"';
+    const server = new LocalSandbox({
+      root,
+      isolation: 'bubblewrap',
+      machineEnvOnly: true,
+      extraEnv,
+    });
+
+    assert.equal((await server.exec(echo)).output, 'proxy');
+    // Without `machineEnvOnly` they are not part of the options' contract, as on the other backends.
+    const desktop = new LocalSandbox({root, isolation: 'bubblewrap', extraEnv});
+    const result = await desktop.exec(echo);
+    assert.equal(result.exitCode, 0, result.output);
+    assert.equal(result.output, '');
+  },
+);
+
+test(
   'approved folders, explicit outside execution and retarget work independently',
   linux,
   async t => {

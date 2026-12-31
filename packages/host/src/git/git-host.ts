@@ -32,16 +32,21 @@ const gitArgs = (args: readonly string[]): string[] => [
  * A server's git runs in folders its bots write, and a folder's git config can name programs for git to start. Set for
  * the whole process and never switched back: a process is one kind of host, and one host must not undo it for another.
  */
-let machineGit = false;
+let machineGit: Record<string, string> | undefined;
 
-/** For a server: from now on git starts from `machineEnv`, not this process's environment. */
-export function startGitFromMachineEnv(): void {
-  machineGit = true;
+/**
+ * For a server: from now on git starts from `machineEnv`, not this process's environment, plus the variables its
+ * operator lets through (`HostEnv.commandEnv`).
+ */
+export function startGitFromMachineEnv(
+  extraEnv: Record<string, string> = {},
+): void {
+  machineGit = extraEnv;
 }
 
 /** The environment git starts from, before a call's own variables. */
 export const gitBaseEnv = (): NodeJS.ProcessEnv =>
-  machineGit ? machineEnv(process.env) : process.env;
+  machineGit ? machineEnv(process.env, machineGit) : process.env;
 
 /**
  * Prevents read-only git commands (diff, ls-files, log, rev-parse, etc.) from taking optional locks or rewriting

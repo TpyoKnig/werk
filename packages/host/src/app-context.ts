@@ -681,11 +681,11 @@ export class AppContext {
 
     // A cloud-only host, or one with a folder root, is a server: what it starts isn't given the server's environment.
     const onServer = Boolean(env.cloudOnly || env.foldersRoot);
-    if (onServer) startGitFromMachineEnv();
+    if (onServer) startGitFromMachineEnv(env.commandEnv);
     this.scripts = new ScriptRunner(
       store,
       workspaceId => push('scriptsChanged', {workspaceId}),
-      {machineEnvOnly: onServer},
+      {machineEnvOnly: onServer, extraEnv: env.commandEnv},
     );
 
     if (mcpStore) {

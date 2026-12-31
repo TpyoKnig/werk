@@ -195,3 +195,61 @@ test(
     }
   },
 );
+
+test(
+  "a server's hooks and git get the variables its operator lets through, and no others",
+  posixOnly,
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'loop-server-env-'));
+    const work = mkdtempSync(join(tmpdir(), 'loop-server-env-work-'));
+    const restoreEnv = setEnv({
+      N8N_WERK_SECRET_KEY: 'server-secret',
+      WERK_TEST_TOKEN: 'unlisted-token',
+      SHELL: '/bin/sh',
+    });
+
+    const host = await createHost({
+      env: {
+        ...testEnv(dir),
+        cloudOnly: true,
+        commandEnv: {WERK_TEST_PROXY: 'http://proxy:3128'},
+      },
+      loadCatalog: false,
+    });
+
+    const letThrough = (seen: string) => {
+      assert.match(seen, /^WERK_TEST_PROXY=http:\/\/proxy:3128$/m);
+      assert.doesNotMatch(seen, /server-secret|unlisted-token/);
+      assert.match(seen, /^PATH=/m);
+    };
+
+    try {
+      const {store, scripts} = host.context;
+      const project = store.createWorkspace(
+        {name: 'Bot', sources: [{kind: 'folder', path: work}]},
+        {botId: 'bot-1'},
+      );
+
+      const place = {
+        workspaceId: project.id,
+        worktreeId: null,
+        placement: 'local' as const,
+      };
+
+      const {id} = await host.handlers.createHook(project.id, {
+        command: 'env',
+        trigger: 'worktree:archive',
+        enabled: true,
+      });
+
+      await scripts.runHooksForTrigger(place, 'worktree:archive');
+      letThrough(scripts.runsForPlace(place)[id]!.output.join('\n'));
+      letThrough(await localGit.git(work, ['-c', 'alias.x=!env', 'x']));
+    } finally {
+      await host.dispose();
+      restoreEnv();
+      rmSync(dir, {recursive: true, force: true});
+      rmSync(work, {recursive: true, force: true});
+    }
+  },
+);

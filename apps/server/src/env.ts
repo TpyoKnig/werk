@@ -73,6 +73,13 @@ export interface ServerConfig {
    * workspaces can then be folders inside it, and their threads run there as in the desktop app.
    */
   foldersRoot?: string;
+  /**
+   * Variables let through to what this server starts in its own container (`N8N_WERK_COMMAND_ENV`, their names
+   * separated by commas, e.g. `HTTPS_PROXY,NO_PROXY,SSL_CERT_FILE`), with their values: bots' and folder workspaces'
+   * commands, workspace scripts and hooks, and git. Without it they get none of the server's environment beyond a
+   * plain shell's. Never the server's own settings or API keys.
+   */
+  commandEnv?: Record<string, string>;
 }
 
 /** The default data folder: `~/.n8n-werk-server`, falling back to legacy `~/.n8n-loop-server` or `~/.rokura-server` if only one of those exists. */
@@ -169,7 +176,44 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     daytonaApiUrl: env.DAYTONA_API_URL || get('DAYTONA_API_URL'),
     mcpOAuthClients,
     foldersRoot: foldersRoot(get('FOLDERS'), get('DATABASE_URL'), dataDir),
+    commandEnv: commandEnv(get('COMMAND_ENV'), env),
   };
+}
+
+/** What `N8N_WERK_COMMAND_ENV` can't name: this server's own settings, and the secrets it reads under other names. */
+const KEPT_FROM_COMMANDS =
+  /^(N8N_WERK_|N8N_LOOP_|ROKURA_)|_API_KEY$|^(GOOGLE_CLIENT_SECRET|MCP_OAUTH_CLIENTS)$/i;
+
+/**
+ * `N8N_WERK_COMMAND_ENV` as the variables it names that are set, or an error naming the first it can't let through.
+ * A list of names to let through rather than to hide: a secret nobody thought to list stays with the server.
+ */
+function commandEnv(
+  raw: string | undefined,
+  env: NodeJS.ProcessEnv,
+): Record<string, string> | undefined {
+  if (!raw) return undefined;
+  const out: Record<string, string> = {};
+
+  for (const name of raw.split(',').map(s => s.trim())) {
+    if (!name) continue;
+
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name))
+      throw new Error(
+        `N8N_WERK_COMMAND_ENV takes variable names separated by commas; "${name}" isn't one.`,
+      );
+
+    if (KEPT_FROM_COMMANDS.test(name))
+      throw new Error(
+        `N8N_WERK_COMMAND_ENV can't let ${name} through: this server's own settings and API keys stay with it.`,
+      );
+
+    // A string only: `env.toString` is what every object has, not a variable that's set.
+    const value = env[name];
+    if (typeof value === 'string') out[name] = value;
+  }
+
+  return out;
 }
 
 /** `N8N_WERK_FOLDERS` as an existing folder, or an error saying what's wrong with it. */
@@ -207,11 +251,15 @@ function foldersRoot(
  * One person's server with a folder root: threads run in folders inside it, and in the worktrees and bot folders n8n
  * Werk makes in its data folder; never in the data folder itself, which holds settings and secrets.
  */
-function folderSandboxes(dataDir: string, foldersRoot: string): SandboxFactory {
+function folderSandboxes(
+  dataDir: string,
+  foldersRoot: string,
+  extraEnv?: Record<string, string>,
+): SandboxFactory {
   const worktreesRoot = join(dataDir, 'worktrees');
   const botsRoot = join(dataDir, 'bots');
   // Commands run in this server's own container: its secrets stay out of their environment.
-  const local = localSandboxes('auto', {machineEnvOnly: true});
+  const local = localSandboxes('auto', {machineEnvOnly: true, extraEnv});
 
   const mountAllowed = (mountPath: string): boolean => {
     if (
@@ -246,10 +294,13 @@ function folderSandboxes(dataDir: string, foldersRoot: string): SandboxFactory {
  * A cloud host runs project threads in cloud sandboxes, not on the server. Bots' own scratch folders under
  * `<dataDir>/bots/` are the only local sandboxes allowed here.
  */
-function botOnlySandboxes(dataDir: string): SandboxFactory {
+function botOnlySandboxes(
+  dataDir: string,
+  extraEnv?: Record<string, string>,
+): SandboxFactory {
   const botsRoot = join(dataDir, 'bots');
   // Bot commands run in this server's own container: its secrets stay out of their environment.
-  const local = localSandboxes('auto', {machineEnvOnly: true});
+  const local = localSandboxes('auto', {machineEnvOnly: true, extraEnv});
 
   return req => {
     const allowed =
@@ -295,7 +346,10 @@ export function serverCloudProvider(
  * root (one person's server only) in folders inside it, as in the desktop app.
  */
 export function serverEnv(
-  config: Pick<ServerConfig, 'dataDir' | 'secretKey' | 'foldersRoot'>,
+  config: Pick<
+    ServerConfig,
+    'dataDir' | 'secretKey' | 'foldersRoot' | 'commandEnv'
+  >,
   cloudProvider?: CloudProvider,
   mcpOAuthCallback?: OAuthCallback,
   accountId?: string,
@@ -310,11 +364,12 @@ export function serverEnv(
     cipher: new KeyCipher(config.secretKey),
     images: sharpImages,
     sandboxes: foldersRoot
-      ? folderSandboxes(config.dataDir, foldersRoot)
-      : botOnlySandboxes(config.dataDir),
+      ? folderSandboxes(config.dataDir, foldersRoot, config.commandEnv)
+      : botOnlySandboxes(config.dataDir, config.commandEnv),
     cloudProvider,
     cloudOnly: !foldersRoot,
     ...(foldersRoot && {foldersRoot}),
+    ...(config.commandEnv && {commandEnv: config.commandEnv}),
     // One person's server runs on their own machine; an accounts server's belongs to no one account.
     ownMachine: !accountId,
     accountId,

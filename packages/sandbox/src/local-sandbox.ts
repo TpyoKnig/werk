@@ -51,6 +51,8 @@ export class LocalSandbox implements Sandbox {
   private readonly readOnly: readonly string[];
   /** See `LocalSandboxOptions.machineEnvOnly`. */
   private readonly machineEnvOnly: boolean;
+  /** See `LocalSandboxOptions.extraEnv`. */
+  private readonly extraEnv?: Record<string, string>;
   /** Host-created outputs for this sandbox only, never the shared temp directory. */
   readonly toolOutputFiles?: Set<string>;
   /** Folders a retarget moved away from, each with the folder that took its place. */
@@ -94,6 +96,8 @@ export class LocalSandbox implements Sandbox {
     else if (!isWslMount && windowsSandboxAvailable()) this.backend = 'windows';
     else this.backend = 'none';
     this.machineEnvOnly = Boolean(opts.machineEnvOnly);
+    // Only with `machineEnvOnly`, whichever backend runs the command.
+    this.extraEnv = this.machineEnvOnly ? opts.extraEnv : undefined;
     this.canEscalate = this.backend !== 'none';
     this.readOnly = (opts.readOnly ?? []).map(resolveRealPath);
 
@@ -201,7 +205,7 @@ export class LocalSandbox implements Sandbox {
           cwd: opts.cwd,
           // Git reads its folder's config, which can name programs to start: they get what a command gets.
           env: this.machineEnvOnly
-            ? machineEnv(process.env)
+            ? machineEnv(process.env, this.extraEnv)
             : commandEnv(process.env),
           timeout: opts.timeoutMs,
           maxBuffer: opts.maxBuffer ?? 16 * 1024 * 1024,
@@ -362,7 +366,7 @@ export class LocalSandbox implements Sandbox {
     }
 
     const env = this.machineEnvOnly
-      ? machineEnv(process.env)
+      ? machineEnv(process.env, this.extraEnv)
       : commandEnv(process.env);
 
     const child = linux
@@ -376,6 +380,7 @@ export class LocalSandbox implements Sandbox {
           },
           cwd,
           this.network,
+          this.extraEnv,
         )
       : wsl
         ? spawn(
