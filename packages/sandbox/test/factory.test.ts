@@ -47,8 +47,9 @@ test("a desktop sandbox's commands keep the user's environment, without model ke
       cwd: root,
     });
 
-    // A program started directly gets the environment as it is, model keys included, as it always has.
+    // A program started directly, such as git, can be told by its folder to start others: no model keys either.
     assert.match(stdout, /from-the-shell/);
+    assert.doesNotMatch(stdout, /model-key/);
   } finally {
     for (const name of Object.keys(vars))
       if (before[name] === undefined) delete process.env[name];

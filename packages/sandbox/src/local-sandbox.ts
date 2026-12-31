@@ -199,8 +199,10 @@ export class LocalSandbox implements Sandbox {
         [...args],
         {
           cwd: opts.cwd,
-          // Git reads its folder's config, which can name programs to start. Undefined inherits this process's.
-          env: this.machineEnvOnly ? machineEnv(process.env) : undefined,
+          // Git reads its folder's config, which can name programs to start: they get what a command gets.
+          env: this.machineEnvOnly
+            ? machineEnv(process.env)
+            : commandEnv(process.env),
           timeout: opts.timeoutMs,
           maxBuffer: opts.maxBuffer ?? 16 * 1024 * 1024,
           encoding: 'utf8',
