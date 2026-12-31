@@ -206,6 +206,12 @@ export interface HostEnv {
    */
   ownMachine?: boolean;
   /**
+   * Where Claude Code keeps a sign-in started from a remote client, on a host with no screen of its own that belongs to
+   * one person: a folder of the host's, kept with its data and removed with the last Claude connection. Absent where
+   * Claude Code signs in through a browser on the host's machine, or not at all.
+   */
+  claudeConfigDir?: string;
+  /**
    * A one-person server's folder for workspaces (`N8N_WERK_FOLDERS`): workspace folders must be inside it, since the
    * browser can't pick folders on the server, and threads run in them as in the desktop app. Absent elsewhere.
    */

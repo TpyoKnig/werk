@@ -62,6 +62,7 @@ import {
   PermissionRule,
   sameRule,
   type SubagentAccess,
+  type SubscriptionProvider,
 } from '@n8n-werk/protocol';
 import type {
   AddModelInput,
@@ -317,6 +318,7 @@ export class SettingsStore {
     return Boolean(this.cloudEnv.cloudProvider || this.cloudEnv.cloudOnly);
   }
   private readonly dataDir: string;
+  private readonly claudeConfigDir: string | undefined;
   private readonly installHostId: string;
 
   get hostId(): string {
@@ -324,6 +326,8 @@ export class SettingsStore {
   }
   private data: StoredSettings;
   private auth: StoredAuth = {};
+  /** Subscription sign-ins under way, here so that removing a connection can end one. */
+  readonly activeSignIns = new Map<SubscriptionProvider, AbortController>();
   /** The versions of the files this copy last read or wrote. */
   private version = 0;
   private authVersion = 0;
@@ -340,6 +344,7 @@ export class SettingsStore {
       | 'cloudProvider'
       | 'cloudOnly'
       | 'ownMachine'
+      | 'claudeConfigDir'
     >,
     docs?: DocumentStore,
   ) {
@@ -350,6 +355,7 @@ export class SettingsStore {
     this.cloudOnly = Boolean(env.cloudOnly);
     this.ownMachine = onOwnMachine(env);
     this.dataDir = env.dataDir;
+    this.claudeConfigDir = env.claudeConfigDir;
     this.installHostId = hostId(env.dataDir);
     this.data = {...DEFAULTS, credentials: [], models: []};
   }
@@ -363,6 +369,7 @@ export class SettingsStore {
       | 'cloudProvider'
       | 'cloudOnly'
       | 'ownMachine'
+      | 'claudeConfigDir'
     >,
     docs?: DocumentStore,
   ): Promise<SettingsStore> {
@@ -2388,6 +2395,26 @@ export class SettingsStore {
 
     this.clearRemovedSelections(removed);
     this.save();
+
+    if (credential.authKind === 'claude-subscription') {
+      this.removeUnusedClaudeSignIn();
+    }
+  }
+
+  /**
+   * Deletes the sign-in Claude Code made in this host's own folder (`HostEnv.claudeConfigDir`), unless a connection
+   * still uses it. A sign-in still under way would be saved without its login, so it's ended.
+   */
+  removeUnusedClaudeSignIn(): void {
+    if (
+      !this.claudeConfigDir ||
+      this.data.credentials.some(c => c.authKind === 'claude-subscription')
+    ) {
+      return;
+    }
+
+    this.activeSignIns.get('anthropic')?.abort();
+    rmSync(this.claudeConfigDir, {recursive: true, force: true});
   }
 
   private clearRemovedSelections(removed: ReadonlySet<string>): void {

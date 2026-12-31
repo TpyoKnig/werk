@@ -925,3 +925,222 @@ test('startChatGptSignIn / completeChatGptSignIn / cancelChatGptSignIn work on c
 
   await settings.flush();
 });
+
+/**
+ * One person's server: a remote client is shown each sign-in page and brings back what it gives. With `own` false, an
+ * account's host on a shared server.
+ */
+async function serverHost(prefix: string, own = true) {
+  const {SettingsStore} = await import('../src/stores/settings-store.ts');
+  const {settingsHandlers} =
+    await import('../src/handlers/settings-handlers.ts');
+
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  dirs.push(dir);
+
+  const env = {
+    ...testEnv(dir),
+    cloudOnly: true,
+    ownMachine: own,
+    ...(own && {claudeConfigDir: join(dir, 'claude-code')}),
+  };
+
+  const settings = await SettingsStore.open(env);
+
+  const ctx = {
+    settings,
+    catalog,
+    env,
+    threads: {invalidateAll: mock.fn()},
+    broadcastSettings: mock.fn(),
+    broadcastSession: mock.fn(),
+    telemetry: {track: mock.fn()},
+  } as unknown as AppContext;
+
+  return {dir, settings, handler: settingsHandlers(ctx)};
+}
+
+/** Claude Code that prints a sign-in page and then judges the code: `good` signs in, `hang` never ends, else fails. */
+function loginCli(dir: string): string {
+  const marker = join(dir, 'logged-in');
+
+  return fakeClaudeCli(`
+import {existsSync, writeFileSync} from 'node:fs';
+const signedIn = Boolean(process.env.CLAUDE_CONFIG_DIR) && existsSync(${JSON.stringify(marker)});
+if (args[0] === 'auth' && args[1] === 'status') {
+  console.log(JSON.stringify(signedIn
+    ? {loggedIn: true, authMethod: 'claude.ai', email: 'a@example.com', subscriptionType: 'pro'}
+    : {loggedIn: false}));
+  process.exit(0);
+}
+if (args[0] === 'auth' && args[1] === 'login') {
+  console.log('Open https://claude.test/login to sign in\\n');
+  process.stdin.once('data', data => {
+    const code = data.toString().trim();
+    if (code === 'hang') return;
+    if (code !== 'good') process.exit(1);
+    writeFileSync(${JSON.stringify(marker)}, '1', 'utf8');
+    process.exit(0);
+  });
+} else if (args[0] === '-p') {
+  console.log(JSON.stringify({type: 'result', subtype: 'success', is_error: false, result: 'OK'}));
+  process.exit(0);
+}
+`);
+}
+
+function useCli(t: {after(fn: () => void): void}, cli: string) {
+  const previous = process.env.WERK_CLAUDE_PATH;
+  process.env.WERK_CLAUDE_PATH = cli;
+  t.after(() => {
+    if (previous === undefined) delete process.env.WERK_CLAUDE_PATH;
+    else process.env.WERK_CLAUDE_PATH = previous;
+  });
+}
+
+/** Makes a call twice at once, as a client does that sends again what it got no answer to. */
+const twice = <T>(call: () => T | Promise<T>): [Promise<T>, Promise<T>] => [
+  Promise.resolve(call()),
+  Promise.resolve(call()),
+];
+
+test('startClaudeSignIn is refused on a host that belongs to no one person, as each account of a shared server has', async () => {
+  const {handler} = await serverHost('loop-remote-shared-', false);
+
+  assert.throws(() => handler.startClaudeSignIn(), /server of your own/);
+});
+
+test(
+  'a Claude code sent twice while its sign-in is finishing gives both calls the outcome',
+  {timeout: 20_000},
+  async t => {
+    const {dir, settings, handler} = await serverHost('loop-remote-ok-');
+    useCli(t, loginCli(dir));
+
+    const started = await handler.startClaudeSignIn();
+    assert.equal(started.status, 'code');
+    assert.ok(started.status === 'code');
+    assert.equal(started.authorizeUrl, 'https://claude.test/login');
+
+    const [a, b] = await Promise.all(
+      twice(() => handler.completeClaudeSignIn(started.sessionId, 'good')),
+    );
+
+    assert.equal(a.credentials.length, 1);
+    assert.equal(b.credentials.length, 1);
+    assert.equal(settings.credentials.length, 1);
+    await settings.flush();
+  },
+);
+
+test(
+  'a Claude code sent twice is refused for both when the sign-in fails',
+  {timeout: 20_000},
+  async t => {
+    const {dir, settings, handler} = await serverHost('loop-remote-fail-');
+    useCli(t, loginCli(dir));
+    const started = await handler.startClaudeSignIn();
+    assert.ok(started.status === 'code');
+
+    const refused = (err: unknown) =>
+      err instanceof ClaudeCliError && err.problem === 'login-failed';
+
+    await Promise.all(
+      twice(() => handler.completeClaudeSignIn(started.sessionId, 'bad')).map(
+        sent => assert.rejects(sent, refused),
+      ),
+    );
+
+    assert.equal(
+      (await handler.checkSubscriptionSignIn(started.sessionId)).status,
+      'failed',
+    );
+
+    await settings.flush();
+  },
+);
+
+test(
+  'canceling ends every call waiting on a Claude sign-in',
+  {timeout: 20_000},
+  async t => {
+    const {dir, settings, handler} = await serverHost('loop-remote-cancel-');
+    useCli(t, loginCli(dir));
+    const started = await handler.startClaudeSignIn();
+    assert.ok(started.status === 'code');
+
+    const waiting = twice(() =>
+      handler.completeClaudeSignIn(started.sessionId, 'hang'),
+    );
+
+    await handler.cancelSubscriptionSignIn('anthropic');
+    await Promise.all(waiting.map(sent => assert.rejects(sent, /canceled/)));
+
+    await settings.flush();
+  },
+);
+
+test(
+  'a ChatGPT callback sent twice gets one answer, and a mistyped one stays retryable',
+  {timeout: 20_000},
+  async t => {
+    const {settings, handler} = await serverHost('loop-remote-retry-');
+    const exchange = t.mock.method(globalThis, 'fetch', async () =>
+      Response.json({error: 'invalid_grant'}, {status: 400}),
+    );
+
+    const callback = (page: string) => {
+      const url = new URL(page);
+
+      return `${url.searchParams.get('redirect_uri')}?code=c&state=${url.searchParams.get('state')}&client_id=app_test`;
+    };
+
+    const started = await handler.startChatGptSignIn();
+    const {sessionId} = started;
+    const complete = (callbackUrl: string) =>
+      handler.completeChatGptSignIn(sessionId, callbackUrl);
+
+    await assert.rejects(
+      async () => complete('not an address'),
+      /full callback URL/,
+    );
+
+    assert.deepEqual(await handler.checkSubscriptionSignIn(sessionId), {
+      status: 'waiting',
+      authorizeUrl: started.authorizeUrl,
+    });
+
+    // OpenAI takes a code once: a second exchange of it would be refused, and mistaken for a failed sign-in.
+    const sent = twice(() => complete(callback(started.authorizeUrl)));
+
+    assert.deepEqual(await handler.checkSubscriptionSignIn(sessionId), {
+      status: 'completing',
+    });
+
+    const [a, b] = await Promise.all(sent);
+    assert.equal(exchange.mock.callCount(), 1);
+    assert.ok(a.status === 'retry' && b.status === 'retry');
+    assert.equal(a.authorizeUrl, b.authorizeUrl);
+    assert.notEqual(a.authorizeUrl, started.authorizeUrl);
+
+    // The second page's answer is refused for good: both calls hear it, and so does one that asks afterwards.
+    await Promise.all(
+      twice(() => complete(callback(a.authorizeUrl))).map(refused =>
+        assert.rejects(refused, /approve/),
+      ),
+    );
+
+    assert.equal(exchange.mock.callCount(), 2);
+    assert.equal(
+      (await handler.checkSubscriptionSignIn(sessionId)).status,
+      'failed',
+    );
+
+    await assert.rejects(
+      async () => complete(callback(a.authorizeUrl)),
+      /approve/,
+    );
+
+    await settings.flush();
+  },
+);

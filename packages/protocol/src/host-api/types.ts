@@ -61,6 +61,26 @@ export type ChatGptSignInCompleteResult =
   | {status: 'connected'; settings: AppSettings}
   | {status: 'retry'; sessionId: string; authorizeUrl: string};
 
+/**
+ * Result of starting a Claude subscription sign-in on a host with no screen of its own: connected at once with the
+ * session Claude Code already has there, or the page to sign in on, which shows the code to paste back.
+ */
+export type ClaudeSignInStart =
+  | {status: 'connected'; settings: AppSettings}
+  | {status: 'code'; sessionId: string; authorizeUrl: string};
+
+/**
+ * Where a two-step subscription sign-in stands: waiting for what its page gives, finishing with it, or ended. A failure
+ * is an answer here, so a check that throws only means the host couldn't be reached. `expired` is a sign-in the host
+ * doesn't know: canceled, timed out, or begun before it restarted.
+ */
+export type SubscriptionSignInState =
+  | {status: 'waiting'; authorizeUrl: string}
+  | {status: 'completing'}
+  | {status: 'connected'; settings: AppSettings}
+  | {status: 'failed'; error: string}
+  | {status: 'expired'};
+
 /** A provider n8n Werk can connect to, for creating credentials. */
 export interface ProviderSummary {
   id: string;

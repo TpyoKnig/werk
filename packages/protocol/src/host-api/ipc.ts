@@ -213,7 +213,9 @@ import type {
   ChatGptSignInCompleteResult,
   ChatGptSignInStart,
   ClaudeCliUpdateStatus,
+  ClaudeSignInStart,
   SubscriptionCliStatus,
+  SubscriptionSignInState,
   AgentStaging,
   AgentTranscript,
   AppSettings,
@@ -466,6 +468,21 @@ export const invokes = {
   ),
   /** Cancels an in-progress two-step ChatGPT subscription sign-in. */
   cancelChatGptSignIn: returns()(z.tuple([Id])),
+  /**
+   * Starts a Claude subscription sign-in on a host with no screen of its own (one person's server). Connects at once
+   * with a session Claude Code already has there; otherwise returns Claude Code's sign-in page, whose code
+   * `completeClaudeSignIn` takes. `cancelSubscriptionSignIn` ends it.
+   */
+  startClaudeSignIn: returns<ClaudeSignInStart>()(z.tuple([Id.optional()])),
+  /** Finishes a Claude subscription sign-in with the code its page showed. */
+  completeClaudeSignIn: returns<AppSettings>()(
+    z.tuple([Id, z.string().trim().min(1).max(8192)]),
+  ),
+  /**
+   * Where a two-step ChatGPT or Claude sign-in stands, for a client that got no answer to its `complete…` call: the
+   * connection dropped, a proxy gave up waiting, or the host restarted.
+   */
+  checkSubscriptionSignIn: returns<SubscriptionSignInState>()(z.tuple([Id])),
   /** Discovers the models a gateway credential (such as Bifrost) currently allows. */
   discoverCredentialModels: returns<CatalogProviderSummary['models']>()(
     z.tuple([Id]),

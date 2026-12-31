@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
-import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import type {AddressInfo} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -114,6 +120,244 @@ test('serves portable calls and refuses desktop-only ones', async () => {
 
   const bad = await call(token, 'noSuchCall');
   assert.equal(bad.ok, false);
+});
+
+/** A `claude` that signs in with the code "good#1", keeping it where the real one would. */
+const FAKE_CLAUDE = `#!/usr/bin/env node
+const {existsSync, mkdirSync, writeFileSync} = require('node:fs');
+const args = process.argv.slice(2).join(' ');
+const dir = process.env.CLAUDE_CONFIG_DIR;
+if (args === '--version') console.log('9.9.9 (Claude Code)');
+else if (args === 'auth status') {
+  const signedIn = Boolean(dir) && existsSync(dir + '/login');
+  // Slow once signed in, which leaves time to cancel in between.
+  setTimeout(() => console.log(JSON.stringify(signedIn
+    ? {loggedIn: true, authMethod: 'claude.ai', email: 'me@example.com', subscriptionType: 'max'}
+    : {loggedIn: false})), signedIn ? 300 : 0);
+}
+else if (args.startsWith('-p ')) console.log('{"type":"result","is_error":false}'); // checks the session works
+else if (args.startsWith('auth login')) {
+  process.stdout.write('If the browser didn\\'t open, visit:\\nhttps://claude.example/authorize?state=1\\nPaste code here if prompted > ');
+  process.stdin.once('data', code => {
+    if (String(code) !== 'good#1\\n') process.exit(1);
+    mkdirSync(dir, {recursive: true});
+    writeFileSync(dir + '/login', '');
+    process.exit(0);
+  });
+} else process.exit(2);
+`;
+
+/** Waits for the fake `claude` to leave `file`, though not for ever. */
+async function appears(file: string): Promise<void> {
+  for (let tries = 0; !existsSync(file); tries++) {
+    assert.ok(tries < 3000, `${file} never appeared`);
+    await new Promise(r => setTimeout(r, 10));
+  }
+}
+
+test('a Claude subscription connects with a pasted code, and its sign-in goes when it is removed', async () => {
+  const {token} = await pair();
+  const claude = join(dir, 'claude.cjs');
+  const configDir = join(dir, 'data', 'claude-code');
+  const login = join(configDir, 'login');
+  writeFileSync(claude, FAKE_CLAUDE, {mode: 0o755});
+  const previousCli = process.env.WERK_CLAUDE_PATH;
+  process.env.WERK_CLAUDE_PATH = claude;
+
+  interface Settings {
+    credentials: {
+      id: string;
+      authKind: string;
+      accountEmail: string;
+      hasKey: boolean;
+    }[];
+  }
+
+  const cancel = () => call(token, 'cancelSubscriptionSignIn', ['anthropic']);
+  const check = async (sessionId: string) =>
+    (await call(token, 'checkSubscriptionSignIn', [sessionId])).value as {
+      status: string;
+      error?: string;
+      settings?: Settings;
+    };
+
+  const complete = (sessionId: string, code: string) =>
+    call(token, 'completeClaudeSignIn', [sessionId, code]);
+
+  /** Starts a sign-in that has to go through Claude's page, and gives its id. */
+  const start = async (credentialId?: string) => {
+    const started = await call(
+      token,
+      'startClaudeSignIn',
+      credentialId ? [credentialId] : [],
+    );
+
+    assert.equal(started.ok, true, started.error);
+    const {sessionId, ...page} = started.value as {sessionId: string};
+    assert.deepEqual(page, {
+      status: 'code',
+      authorizeUrl: 'https://claude.example/authorize?state=1',
+    });
+
+    return sessionId;
+  };
+
+  try {
+    // As after a restart: the server knows of no sign-in, and the client hears so.
+    assert.match((await complete('gone', 'good#1')).error!, /expired/);
+    assert.deepEqual(await check('gone'), {status: 'expired'});
+
+    let id = await start();
+    assert.equal((await check(id)).status, 'waiting');
+    assert.match((await complete(id, 'bad')).error!, /accept that code/);
+    // What it ended with is there for a client that only asks, or sends its code again.
+    assert.match((await check(id)).error!, /accept that code/);
+    assert.match((await complete(id, 'good#1')).error!, /accept that code/);
+
+    id = await start();
+    await cancel();
+    assert.equal((await complete(id, 'good#1')).ok, false);
+
+    // Canceled once Claude Code has signed in, but before it's a connection.
+    id = await start();
+    const canceled = complete(id, 'good#1');
+    await appears(login);
+    await cancel();
+    assert.equal((await canceled).ok, false);
+    assert.equal(existsSync(login), false);
+
+    id = await start();
+    const done = await complete(id, ' good#1 ');
+    assert.equal(done.ok, true, done.error);
+    const [credential] = (done.value as Settings).credentials;
+    assert.equal(credential!.authKind, 'claude-subscription');
+    assert.equal(credential!.accountEmail, 'me@example.com');
+    assert.equal(credential!.hasKey, true);
+    assert.equal(existsSync(login), true);
+
+    // A client that was only checking learns the same, and so does one whose answer was lost, sending the code again.
+    assert.equal((await check(id)).status, 'connected');
+    assert.equal((await complete(id, 'good#1')).ok, true);
+
+    const found = await call(token, 'discoverCredentialModels', [
+      credential!.id,
+    ]);
+
+    assert.equal(found.ok, true, found.error);
+
+    // Removing the connection ends a sign-in under way, which would otherwise be saved without the login.
+    rmSync(login);
+    id = await start(credential!.id);
+    await call(token, 'removeCredential', [credential!.id]);
+    assert.equal(existsSync(configDir), false);
+    assert.match((await check(id)).error ?? '', /canceled/);
+
+    // The code arrives but the connection drops before the answer: a check finds the outcome, and so does sending it again.
+    id = await start();
+    const dropped = new AbortController();
+    const lost = fetch(`${base}/api/call`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${token}`,
+        ...version,
+      },
+      body: JSON.stringify({
+        name: 'completeClaudeSignIn',
+        args: [id, 'good#1'],
+      }),
+      signal: dropped.signal,
+    });
+
+    await appears(login);
+    assert.equal((await check(id)).status, 'completing');
+    dropped.abort();
+    await assert.rejects(lost);
+    const resent = await complete(id, 'good#1');
+    assert.equal(resent.ok, true, resent.error);
+    assert.equal((await check(id)).status, 'connected');
+    const [again] = (resent.value as Settings).credentials;
+    await call(token, 'removeCredential', [again!.id]);
+    assert.equal(existsSync(configDir), false);
+
+    // Claude Code signed in, but the server stopped before saving the connection: the next sign-in takes what is there.
+    mkdirSync(configDir, {recursive: true});
+    writeFileSync(login, '');
+    const kept = await call(token, 'startClaudeSignIn');
+    const taken = kept.value as {status: string; settings: Settings};
+    assert.equal(taken.status, 'connected', kept.error);
+    await call(token, 'removeCredential', [taken.settings.credentials[0]!.id]);
+  } finally {
+    // A failure above can leave a `claude` waiting for its code, which would keep the test run open.
+    await cancel();
+    if (previousCli === undefined) delete process.env.WERK_CLAUDE_PATH;
+    else process.env.WERK_CLAUDE_PATH = previousCli;
+  }
+});
+
+test('a ChatGPT sign-in says when OpenAI is unreachable, and offers its second page to a client that missed it', async () => {
+  const {token} = await pair();
+  const realFetch = globalThis.fetch;
+
+  let openai: () => Response = () => {
+    throw new TypeError('fetch failed');
+  };
+
+  globalThis.fetch = (async (input, init) =>
+    String(input).startsWith('https://auth.openai.com/')
+      ? openai()
+      : realFetch(input, init)) as typeof fetch;
+
+  /** Starts a sign-in and pastes back what an approval would give. */
+  const approve = async () => {
+    const started = await call(token, 'startChatGptSignIn');
+    const {sessionId, authorizeUrl} = started.value as {
+      sessionId: string;
+      authorizeUrl: string;
+    };
+
+    const page = new URL(authorizeUrl).searchParams;
+    const callback = new URL(page.get('redirect_uri') ?? '');
+    callback.searchParams.set('state', page.get('state') ?? '');
+    callback.searchParams.set('code', 'code');
+    callback.searchParams.set('client_id', 'oaiapp_fixture');
+
+    return {
+      sessionId,
+      authorizeUrl,
+      answer: await call(token, 'completeChatGptSignIn', [
+        sessionId,
+        callback.href,
+      ]),
+    };
+  };
+
+  const check = async (sessionId: string) =>
+    (await call(token, 'checkSubscriptionSignIn', [sessionId])).value;
+
+  try {
+    const unreachable = await approve();
+    assert.match(unreachable.answer.error ?? '', /reach OpenAI/);
+    assert.deepEqual(await check(unreachable.sessionId), {
+      status: 'failed',
+      error: unreachable.answer.error,
+    });
+
+    openai = () => Response.json({error: 'invalid_grant'}, {status: 400});
+    const {sessionId, authorizeUrl, answer} = await approve();
+    const again = answer.value as {status: string; authorizeUrl: string};
+    assert.equal(again.status, 'retry');
+    assert.notEqual(again.authorizeUrl, authorizeUrl);
+    assert.deepEqual(await check(sessionId), {
+      status: 'waiting',
+      authorizeUrl: again.authorizeUrl,
+    });
+
+    await call(token, 'cancelChatGptSignIn', [sessionId]);
+    assert.deepEqual(await check(sessionId), {status: 'expired'});
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
 
 test('projects are repositories, never folders on the server', async () => {

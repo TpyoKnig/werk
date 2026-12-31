@@ -315,6 +315,8 @@ export function serverEnv(
     ...(foldersRoot && {foldersRoot}),
     // One person's server runs on their own machine; an accounts server's belongs to no one account.
     ownMachine: !accountId,
+    // In the data folder, so a Claude sign-in made from the web client survives a new container.
+    ...(!accountId && {claudeConfigDir: join(config.dataDir, 'claude-code')}),
     accountId,
     mcpOAuthCallback,
     ...(telemetry ? {telemetry} : {}),

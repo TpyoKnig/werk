@@ -1,3 +1,5 @@
+import {randomUUID} from 'node:crypto';
+
 import {
   BIFROST_DOC_URL,
   BIFROST_PROVIDER_ID,
@@ -8,6 +10,7 @@ import {
   chatgptSignIn,
   completeChatGptManualSignIn,
   startChatGptManualSignIn,
+  type ClaudeCliAuth,
   claudeCliAuthSchema,
   ClaudeCliError,
   claudeCliRefresh,
@@ -27,7 +30,12 @@ import {
   testModelConnection,
   updateClaudeCli,
 } from '@n8n-werk/core';
-import type {SettingsRequest, SubscriptionProvider} from '@n8n-werk/protocol';
+import type {SettingsRequest} from '@n8n-werk/protocol';
+import type {
+  AppSettings,
+  ChatGptSignInCompleteResult,
+  ClaudeSignInStart,
+} from '@n8n-werk/protocol/host-api/types';
 
 import type {AppContext} from '../app-context';
 import type {Handlers} from '../dispatcher';
@@ -63,6 +71,9 @@ type SettingsHandlers = Pick<
   | 'startChatGptSignIn'
   | 'completeChatGptSignIn'
   | 'cancelChatGptSignIn'
+  | 'startClaudeSignIn'
+  | 'completeClaudeSignIn'
+  | 'checkSubscriptionSignIn'
   | 'discoverCredentialModels'
   | 'testModelKey'
   | 'addModels'
@@ -73,6 +84,31 @@ type SettingsHandlers = Pick<
 >;
 
 const log = logger('settings');
+
+const SIGN_IN_EXPIRED =
+  'This sign-in request has expired. Start a new connection.';
+
+/** A ChatGPT sign-in waiting for the callback URL its page ends on. */
+interface ManualChatGptSignIn {
+  session: ChatGptManualSignInSession;
+  credentialId?: string;
+  controller: AbortController;
+  /** The pasted callback being exchanged. A call that arrives meanwhile gets its answer. */
+  completing?: Promise<ChatGptSignInCompleteResult>;
+  /** How it ended, kept for a client whose answer was lost on the way. */
+  ended?: {error?: string};
+}
+
+/** A Claude sign-in waiting for the code Claude Code's page shows. */
+interface ClaudeCodeSignIn {
+  sessionId: string;
+  authorizeUrl: string;
+  /** Hands Claude Code the code; absent once it has one. */
+  submit?: (code: string) => void;
+  /** Settles once Claude Code has signed in and the connection is saved, for every call waiting on it. */
+  outcome: Promise<AppSettings>;
+  ended?: {error?: string};
+}
 
 export function settingsHandlers(
   ctx: SettingsDeps &
@@ -87,16 +123,11 @@ export function settingsHandlers(
     Partial<Pick<AppContext, 'mods'>>,
 ): SettingsHandlers {
   const {settings, store} = ctx;
-  const activeSignIns = new Map<SubscriptionProvider, AbortController>();
+  const {activeSignIns} = settings;
   let inFlightClaudeCliUpdate: ReturnType<typeof updateClaudeCli> | undefined;
-  const pendingManualChatGpt = new Map<
-    string,
-    {
-      session: ChatGptManualSignInSession;
-      credentialId?: string;
-      controller: AbortController;
-    }
-  >();
+  const pendingManualChatGpt = new Map<string, ManualChatGptSignIn>();
+  /** One at a time: they share the folder Claude Code keeps the sign-in in. */
+  let claudeCodeSignIn: ClaudeCodeSignIn | undefined;
 
   const pruneManualChatGpt = () => {
     const now = Date.now();
@@ -145,6 +176,100 @@ export function settingsHandlers(
 
     return publicSettings();
   };
+
+  /** Exchanges the pasted callback and saves the connection, leaving how it ended for a client that asks later. */
+  const completeChatGpt = async (
+    entry: ManualChatGptSignIn,
+    callbackUrl: string,
+  ): Promise<ChatGptSignInCompleteResult> => {
+    if (entry.credentialId) {
+      settings.refresh();
+      settings.assertSubscriptionReconnectTarget(
+        entry.credentialId,
+        'openai',
+        'chatgpt-subscription',
+      );
+    }
+
+    try {
+      const result = await completeChatGptManualSignIn({
+        session: entry.session,
+        callbackUrl,
+        signal: entry.controller.signal,
+      });
+
+      if (result.kind === 'retry') {
+        entry.session = result.session;
+
+        return {
+          status: 'retry',
+          sessionId: result.session.sessionId,
+          authorizeUrl: result.session.authorizeUrl,
+        };
+      }
+
+      if (entry.controller.signal.aborted) {
+        throw new Error('ChatGPT sign-in was canceled.');
+      }
+
+      const connected = saveChatGptSubscription(
+        result.auth,
+        entry.credentialId,
+      );
+
+      entry.ended = {};
+
+      return {status: 'connected', settings: connected};
+    } catch (error) {
+      // A mistyped callback leaves the sign-in waiting for the right one.
+      if (!(error instanceof ChatGptCallbackInputError)) {
+        entry.ended = {
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+
+      throw error;
+    }
+  };
+
+  const saveClaudeSubscription = (
+    auth: ClaudeCliAuth,
+    credentialId?: string,
+  ) => {
+    const id = settings.saveSubscriptionCredential({
+      providerId: 'anthropic',
+      authKind: 'claude-subscription',
+      accountEmail: auth.email,
+      accountPlan: auth.plan,
+      secretJson: JSON.stringify(auth),
+      credentialId,
+    });
+
+    if (!credentialId) {
+      ctx.telemetry?.track('provider_connected', {
+        provider: 'anthropic',
+        billing: 'plan',
+        source: 'user',
+      });
+    }
+
+    ctx.threads.invalidateAll();
+    startCredentialCheck(ctx, id);
+    ctx.broadcastSession(false);
+    ctx.broadcastSettings();
+
+    return publicSettings();
+  };
+
+  /** The UI shows a short message when a Claude sign-in fails; what Claude Code printed goes to the log in full. */
+  const loggingFailure = (signIn: Promise<ClaudeCliAuth>) =>
+    signIn.catch((err: unknown) => {
+      if (err instanceof ClaudeCliError)
+        log.warn(
+          `Claude sign-in: ${err.problem}${err.detail ? `\n${err.detail}` : ''}`,
+        );
+      throw err;
+    });
 
   const catalogList = () => {
     const ids = new Set<string>(PRESET_PROVIDERS);
@@ -532,47 +657,21 @@ export function settingsHandlers(
               ).data
             : undefined;
 
-          const auth = await claudeSignIn({
-            signal: controller.signal,
-            previous,
-            // Without a desktop there's no browser here to sign in with, so only a session Claude Code already has counts.
-            login: Boolean(ctx.env.desktop),
-          }).catch((err: unknown) => {
-            // The UI shows a short message; what Claude Code printed goes to the log in full.
-            if (err instanceof ClaudeCliError)
-              log.warn(
-                `Claude sign-in: ${err.problem}${err.detail ? `\n${err.detail}` : ''}`,
-              );
-            throw err;
-          });
+          const auth = await loggingFailure(
+            claudeSignIn({
+              signal: controller.signal,
+              previous,
+              // Without a desktop there's no browser here to sign in with, so only a session Claude Code already has
+              // counts: `startClaudeSignIn` is how a remote client makes one.
+              login: Boolean(ctx.env.desktop),
+            }),
+          );
 
           if (controller.signal.aborted) {
             throw new Error('Claude sign-in was canceled.');
           }
 
-          const id = settings.saveSubscriptionCredential({
-            providerId: 'anthropic',
-            authKind: 'claude-subscription',
-            accountEmail: auth.email,
-            accountPlan: auth.plan,
-            secretJson: JSON.stringify(auth),
-            credentialId,
-          });
-
-          if (!credentialId) {
-            ctx.telemetry?.track('provider_connected', {
-              provider: 'anthropic',
-              billing: 'plan',
-              source: 'user',
-            });
-          }
-
-          ctx.threads.invalidateAll();
-          startCredentialCheck(ctx, id);
-          ctx.broadcastSession(false);
-          ctx.broadcastSettings();
-
-          return publicSettings();
+          return saveClaudeSubscription(auth, credentialId);
         }
 
         const openUrl = ctx.env.desktop?.openExternal;
@@ -648,64 +747,157 @@ export function settingsHandlers(
     async completeChatGptSignIn(sessionId, callbackUrl) {
       pruneManualChatGpt();
       const entry = pendingManualChatGpt.get(sessionId);
+      if (!entry) throw new Error(SIGN_IN_EXPIRED);
 
-      if (!entry) {
-        throw new Error(
-          'This sign-in request has expired. Start a new connection.',
-        );
+      // The answer to an earlier call was lost on the way, and the callback is sent again.
+      if (entry.ended) {
+        if (entry.ended.error !== undefined) throw new Error(entry.ended.error);
+
+        return {status: 'connected', settings: publicSettings()};
       }
 
-      if (entry.credentialId) {
-        settings.refresh();
-        settings.assertSubscriptionReconnectTarget(
-          entry.credentialId,
-          'openai',
-          'chatgpt-subscription',
-        );
-      }
+      entry.completing ??= completeChatGpt(entry, callbackUrl).finally(() => {
+        entry.completing = undefined;
+      });
 
-      let result;
-
-      try {
-        result = await completeChatGptManualSignIn({
-          session: entry.session,
-          callbackUrl,
-          signal: entry.controller.signal,
-        });
-      } catch (error) {
-        if (!(error instanceof ChatGptCallbackInputError)) {
-          pendingManualChatGpt.delete(sessionId);
-        }
-
-        throw error;
-      }
-
-      if (result.kind === 'retry') {
-        entry.session = result.session;
-
-        return {
-          status: 'retry',
-          sessionId: result.session.sessionId,
-          authorizeUrl: result.session.authorizeUrl,
-        };
-      }
-
-      pendingManualChatGpt.delete(sessionId);
-
-      if (entry.controller.signal.aborted) {
-        throw new Error('ChatGPT sign-in was canceled.');
-      }
-
-      return {
-        status: 'connected',
-        settings: saveChatGptSubscription(result.auth, entry.credentialId),
-      };
+      return entry.completing;
     },
     cancelChatGptSignIn(sessionId) {
       const entry = pendingManualChatGpt.get(sessionId);
       if (!entry) return;
       pendingManualChatGpt.delete(sessionId);
       entry.controller.abort();
+    },
+    startClaudeSignIn(credentialId) {
+      // Set only on a host that belongs to one person and has no screen of its own.
+      const configDir = ctx.env.claudeConfigDir;
+
+      if (!configDir) {
+        throw new Error(
+          'Signing in to Claude with a pasted code is only available on a server of your own.',
+        );
+      }
+
+      if (credentialId) {
+        settings.refresh();
+        settings.assertSubscriptionReconnectTarget(
+          credentialId,
+          'anthropic',
+          'claude-subscription',
+        );
+      }
+
+      activeSignIns.get('anthropic')?.abort();
+      const controller = new AbortController();
+      activeSignIns.set('anthropic', controller);
+
+      const previous = credentialId
+        ? claudeCliAuthSchema.safeParse(
+            settings.subscriptionSecret(credentialId),
+          ).data
+        : undefined;
+
+      return new Promise<ClaudeSignInStart>((resolve, reject) => {
+        let signIn: ClaudeCodeSignIn | undefined;
+
+        const outcome = loggingFailure(
+          claudeSignIn({
+            signal: controller.signal,
+            previous,
+            login: false,
+            remote: {
+              configDir,
+              onPrompt: (authorizeUrl, submit) => {
+                const sessionId = randomUUID();
+                signIn = {sessionId, authorizeUrl, submit, outcome};
+                claudeCodeSignIn = signIn;
+                resolve({status: 'code', sessionId, authorizeUrl});
+              },
+            },
+          }),
+        )
+          .then(auth => {
+            if (controller.signal.aborted) {
+              throw new Error('Claude sign-in was canceled.');
+            }
+
+            return saveClaudeSubscription(auth, credentialId);
+          })
+          .finally(() => {
+            if (activeSignIns.get('anthropic') === controller) {
+              activeSignIns.delete('anthropic');
+            }
+
+            // Canceled or failed once Claude Code had signed in: no connection shows that sign-in, so it can't stay.
+            // A newer sign-in may need it.
+            if (!activeSignIns.has('anthropic')) {
+              settings.removeUnusedClaudeSignIn();
+            }
+          });
+
+        outcome.then(
+          connected => {
+            if (signIn) signIn.ended = {};
+            resolve({status: 'connected', settings: connected});
+          },
+          (error: unknown) => {
+            if (signIn) {
+              signIn.ended = {
+                error: error instanceof Error ? error.message : String(error),
+              };
+            }
+
+            reject(error);
+          },
+        );
+      });
+    },
+    async completeClaudeSignIn(sessionId, code) {
+      const signIn =
+        claudeCodeSignIn?.sessionId === sessionId
+          ? claudeCodeSignIn
+          : undefined;
+
+      if (!signIn) throw new Error(SIGN_IN_EXPIRED);
+
+      // Absent when the answer to an earlier call was lost and the code is sent again: then only the outcome is still
+      // to come, and every call waiting gets it.
+      signIn.submit?.(code);
+      signIn.submit = undefined;
+      await signIn.outcome;
+
+      return publicSettings();
+    },
+    checkSubscriptionSignIn(sessionId) {
+      pruneManualChatGpt();
+      const chatGpt = pendingManualChatGpt.get(sessionId);
+      const claude =
+        claudeCodeSignIn?.sessionId === sessionId
+          ? claudeCodeSignIn
+          : undefined;
+
+      const ended = (chatGpt ?? claude)?.ended;
+
+      if (ended) {
+        return ended.error === undefined
+          ? {status: 'connected', settings: publicSettings()}
+          : {status: 'failed', error: ended.error};
+      }
+
+      if (chatGpt) {
+        return chatGpt.completing
+          ? {status: 'completing'}
+          : {status: 'waiting', authorizeUrl: chatGpt.session.authorizeUrl};
+      }
+
+      if (claude) {
+        return claude.submit
+          ? {status: 'waiting', authorizeUrl: claude.authorizeUrl}
+          : {status: 'completing'};
+      }
+
+      // Unknown here: canceled, timed out, or begun before the host restarted.
+      return {status: 'expired'};
     },
     async discoverCredentialModels(credentialId) {
       settings.refresh();
