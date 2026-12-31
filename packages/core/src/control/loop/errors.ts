@@ -1,5 +1,6 @@
-import {APICallError, RetryError} from 'ai';
+import {APICallError, RetryError, StreamProviderError} from 'ai';
 
+import type {ImageSize} from '../../intelligence/attachments.ts';
 import {errorMessage} from '../../shared/errors.ts';
 import {safetyPolicyError} from './safety.ts';
 
@@ -12,6 +13,43 @@ export function errorSource(err: unknown): 'sandbox' | 'safety' | undefined {
   if (safetyPolicyError(err)) return 'safety';
 
   return undefined;
+}
+
+/** What providers call a refused request when they give it no status: "invalid_request_error", "bad_request". */
+const REQUEST_ERROR = /\binvalid_|\bbad_request|\bcontext_length/i;
+/** The same for a refused key or sign-in, some of which also start with "invalid_": "invalid_api_key", "invalid_grant". */
+const SIGN_IN_ERROR = /api_key|auth|credential|_grant\b|_token\b/i;
+
+/** The status an error without one stands for, by what the provider calls it. */
+function statusOf(kind: string): number | undefined {
+  if (SIGN_IN_ERROR.test(kind)) return 401;
+
+  return REQUEST_ERROR.test(kind) ? 400 : undefined;
+}
+
+/**
+ * An error a provider sent inside a reply it had already answered 200, as the error response it stands for, so it's
+ * retried, recovered from and explained like one. Gateways do this for whatever the provider behind them refuses. One
+ * that doesn't say what kind it is stays as it was.
+ */
+export function streamedError(err: unknown): unknown {
+  if (!StreamProviderError.isInstance(err)) return err;
+  const {message, type, code, isRetryable} = err;
+  const statusCode = err.statusCode ?? statusOf(`${type ?? ''} ${code ?? ''}`);
+  if (statusCode === undefined || statusCode < 400) return err;
+  const data = err.data as {error?: unknown; param?: unknown} | undefined;
+  const {param} = (data?.error ?? data ?? {}) as {param?: unknown};
+
+  return new APICallError({
+    message,
+    url: '',
+    requestBodyValues: {},
+    statusCode,
+    responseBody: errorMessage(data),
+    isRetryable,
+    data: {error: {message, type, code, param}},
+    cause: err,
+  });
 }
 
 /**
@@ -32,8 +70,8 @@ export function staleThinking(err: unknown): boolean {
   }
 
   const text = APICallError.isInstance(err)
-    ? `${providerMessage(err)} ${err.responseBody ?? ''}`
-    : errorMessage(err);
+    ? refusalText(err)
+    : errorMessage(err).slice(0, MAX_ERROR_TEXT);
 
   if (
     /thinking/i.test(text) &&
@@ -69,9 +107,7 @@ export function imageDecodeError(err: unknown): boolean {
   const data = err.data as {error?: {code?: unknown}} | undefined;
   if (data?.error?.code === 'image_decode_failed') return true;
 
-  return IMAGE_DECODE_ERROR.test(
-    `${providerMessage(err)} ${err.responseBody ?? ''}`,
-  );
+  return IMAGE_DECODE_ERROR.test(refusalText(err));
 }
 
 export function contextOverflow(err: unknown): boolean {
@@ -84,7 +120,7 @@ export function contextOverflow(err: unknown): boolean {
 
   return (
     (err.statusCode === undefined || err.statusCode < 500) &&
-    OVERFLOW.test(`${providerMessage(err)} ${err.responseBody ?? ''}`)
+    OVERFLOW.test(refusalText(err))
   );
 }
 
@@ -106,15 +142,46 @@ const IMAGES_LIMIT =
   /(?:max(?:imum)?(?: number)?(?: of| is)?:?|at most|up to|limit(?: of| is)?:?|no more than|>)\s*(\d+)\b/i;
 
 /**
- * The limits a provider named when it refused a request for its images, with a tenth taken off the bytes for what its
- * count includes and ours doesn't (headers, encoding). Empty when it named none.
+ * The longest side of an image the provider names as its limit: Anthropic's "image dimensions exceed max allowed size
+ * for many-image requests: 3000 pixels". Every repeat is bounded, so a long error can't make it slow.
  */
-export function refusalLimits(err: unknown): {images?: number; bytes?: number} {
+const EDGE_LIMIT =
+  /(?:\bmax(?:imum)?|\bexceeds?|\blimit|\bat most|\bup to|\bthan|>)[^\d>]{0,80}(\d{1,6})(?:\s{0,2}[x×]\s{0,2}(\d{1,6}))?\s{0,2}(?:px|pixels?)\b/gi;
+
+/** No provider's limit is this low: a number under it was about something else. */
+const MIN_EDGE_LIMIT = 256;
+
+/** Numbers that measure an image, so are never a number of images. */
+const MEASURES =
+  /\b\d{1,12}(?:\s{0,2}[x×]\s{0,2}\d{1,12})?\s{0,2}(?:px|pixels?|bytes)\b/gi;
+
+/** How much of an error is read for what it says: a gateway may answer with a whole page. */
+const MAX_ERROR_TEXT = 8_000;
+
+/** What the provider said, its message first, then the response around it. */
+export function refusalText(err: APICallError): string {
+  return `${providerMessage(err).slice(0, MAX_ERROR_TEXT)} ${(err.responseBody ?? '').slice(0, MAX_ERROR_TEXT)}`;
+}
+
+/**
+ * The limits a provider named when it refused a request for its images, with a tenth taken off the bytes for what its
+ * count includes and ours doesn't (headers, encoding); `edge` is an image's longest side in pixels. Empty when it named
+ * none. `sent` are the sizes of the images sent: some name an image's own, with or without the limit it's over.
+ */
+export function refusalLimits(
+  err: unknown,
+  sent: readonly ImageSize[] = [],
+): {
+  images?: number;
+  bytes?: number;
+  edge?: number;
+} {
   if (err instanceof ModelCallError) err = err.cause;
   if (RetryError.isInstance(err)) err = err.lastError;
   if (!APICallError.isInstance(err)) return {};
-  const said = `${providerMessage(err)} ${err.responseBody ?? ''}`;
-  const limits: {images?: number; bytes?: number} = {};
+  // "8,000 pixels" is one number.
+  const said = refusalText(err).replace(/(\d),(?=\d{3}\b)/g, '$1');
+  const limits: {images?: number; bytes?: number; edge?: number} = {};
   const size = BYTES_LIMIT.exec(said);
   if (size?.[1] && size[2])
     limits.bytes = Math.floor(
@@ -123,10 +190,24 @@ export function refusalLimits(err: unknown): {images?: number; bytes?: number} {
 
   if (/image/i.test(said)) {
     const count = IMAGES_LIMIT.exec(
-      said.replace(new RegExp(BYTES_LIMIT.source, 'gi'), ''),
+      said
+        .replace(new RegExp(BYTES_LIMIT.source, 'gi'), '')
+        .replace(MEASURES, ''),
     );
 
     if (count?.[1] && Number(count[1]) > 0) limits.images = Number(count[1]);
+
+    // The smallest: some name the image's own longest side too ("3220 pixels > 3000 pixels").
+    const edges = [...said.matchAll(EDGE_LIMIT)]
+      .map(([, width, height]) => [Number(width), Number(height ?? width)])
+      .filter(
+        ([w, h]) =>
+          !sent.some(({width, height}) => w === width && h === height),
+      )
+      .flat()
+      .filter(edge => edge >= MIN_EDGE_LIMIT);
+
+    if (edges.length) limits.edge = Math.min(...edges);
   }
 
   return limits;
@@ -324,7 +405,7 @@ function rootDetail(chain: unknown[], known: string): string {
 }
 
 /** The provider's own message from an error response, when the body carries one. */
-function providerMessage(err: APICallError): string {
+export function providerMessage(err: APICallError): string {
   const data = err.data as
     | {error?: {message?: unknown}; message?: unknown}
     | undefined;

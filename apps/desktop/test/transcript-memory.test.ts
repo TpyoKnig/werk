@@ -4,6 +4,10 @@ import {test} from 'node:test';
 import type {CoreEvent, MemoryLearned} from '@n8n-werk/protocol';
 
 import {groupItems} from '../src/renderer/src/features/transcript/group-items.ts';
+import {
+  memoryLabel,
+  resumeReason,
+} from '../src/renderer/src/features/transcript/memory-summary.ts';
 import {learnedByTurn} from '../src/renderer/src/features/transcript/memory-turns.ts';
 import {
   emptyTranscript,
@@ -203,4 +207,24 @@ test('a withdrawn context-full resume turn removes the synthetic prompt and re-o
   assert.equal(reopened?.kind, 'notice');
   assert.equal(reopened.contextFull?.offer, true);
   assert.equal(reopened.text, 'Still too big (10k over).');
+});
+
+test('a refresh after a refusal says so, not that the context was full or the cache expired', () => {
+  const reasons = [{refused: true}, {reason: 'limit'}, {}].map(why => {
+    const {items} = reduce(emptyTranscript, {
+      type: 'load',
+      events: [ev({type: 'memory.updated', phase: 'resumed', ...why})],
+    });
+
+    const item = items.find(i => i.kind === 'memory');
+    assert.equal(item?.kind, 'memory');
+
+    return [resumeReason(item), memoryLabel(item).text];
+  });
+
+  assert.deepEqual(reasons, [
+    ['provider refused it', 'Context refreshed (provider refused it)'],
+    ['context full', 'Context refreshed (context full)'],
+    ['cache expired', 'Context refreshed'],
+  ]);
 });

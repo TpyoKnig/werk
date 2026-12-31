@@ -48,6 +48,13 @@ function fit(image: NativeImage, edge: number): NativeImage {
 export const electronImages: ImageCodec = {
   async downscale(bytes, mediaType, {edge, maxBytes}) {
     const image = nativeImage.createFromBuffer(bytes);
+    // Electron reads only PNG and JPEG everywhere. One of these too large for the model is left out of the request
+    // once its provider says so.
+    if (
+      image.isEmpty() &&
+      (mediaType === 'image/gif' || mediaType === 'image/webp')
+    )
+      return {bytes, mediaType};
     if (image.isEmpty())
       throw new Error(`Could not decode ${mediaType} image.`);
     const {width, height} = image.getSize();
@@ -55,8 +62,9 @@ export const electronImages: ImageCodec = {
     if (longest <= edge && bytes.length <= maxBytes) return {bytes, mediaType};
 
     const small = fit(image, edge);
-    const same = mediaType === 'image/png' ? small.toPNG() : small.toJPEG(85);
-    if (same.length <= maxBytes) return {bytes: same, mediaType};
+    const sameType = mediaType === 'image/jpeg' ? mediaType : 'image/png';
+    const same = sameType === 'image/png' ? small.toPNG() : small.toJPEG(85);
+    if (same.length <= maxBytes) return {bytes: same, mediaType: sameType};
 
     // Too heavy in its own format: a photo or noise saved as PNG. As a JPEG, at lower quality, then one step smaller,
     // until it fits; the last try, the lightest, when nothing does.

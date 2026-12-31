@@ -20,6 +20,7 @@ import {
   installStdioEpipeGuard,
   type HostSocket,
   type ImageCodec,
+  type ImageType,
   type PageInspector,
   type Place,
   plainCipher,
@@ -78,10 +79,12 @@ function buffer(bytes: Uint8Array): Buffer {
 
 const images: ImageCodec = {
   downscale: async (bytes, mediaType, fit) => {
-    const small = await ask<{
-      bytes: Uint8Array;
-      mediaType: 'image/png' | 'image/jpeg';
-    }>('downscale', bytes, mediaType, fit);
+    const small = await ask<{bytes: Uint8Array; mediaType: ImageType}>(
+      'downscale',
+      bytes,
+      mediaType,
+      fit,
+    );
 
     return {bytes: buffer(small.bytes), mediaType: small.mediaType};
   },

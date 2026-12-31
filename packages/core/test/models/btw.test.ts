@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
-import type {ModelMessage} from 'ai';
+import {APICallError, type ModelMessage} from 'ai';
 import {MockLanguageModelV4, simulateReadableStream} from 'ai/test';
 
 import {MAX_SEND_TOOL_RESULT_CHARS} from '../../src/control/loop/history.ts';
@@ -15,6 +15,7 @@ import {
   userContent,
 } from '../../src/intelligence/attachments.ts';
 import {withContextState} from '../../src/intelligence/context/context-block.ts';
+import {textStep} from '../helpers.ts';
 
 test('buildBtwMessages snapshots history without mutating it and closes unanswered tool calls', () => {
   const history: ModelMessage[] = [
@@ -451,4 +452,68 @@ test('streamBtwAnswer caps oversized tool results before sending', async () => {
   const serialized = JSON.stringify(receivedPrompt);
   assert.ok(serialized.includes('characters omitted'));
   assert.ok(serialized.length < huge.length);
+});
+
+test('a side question refused over an image is asked again without images, once', async () => {
+  const PNG = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    'base64',
+  );
+
+  const refused = (message: string) =>
+    new APICallError({
+      message,
+      url: 'https://api.example.com/v1/messages',
+      requestBodyValues: {},
+      statusCode: 400,
+      isRetryable: false,
+    });
+
+  const ask = async (error: Error, always = false) => {
+    const prompts: string[] = [];
+    const answer = streamBtwAnswer({
+      model: new MockLanguageModelV4({
+        doStream: async ({prompt}) => {
+          const sent = JSON.stringify(prompt);
+          prompts.push(sent);
+          if (always || sent.includes('"type":"file"')) throw error;
+
+          return textStep('A login screen.');
+        },
+      }),
+      history: [
+        {
+          role: 'user',
+          content: await userContent(
+            'see',
+            [{id: 'a.png', name: 'a.png', mediaType: 'image/png', size: 1}],
+            async () => PNG,
+            {image: true, pdf: false},
+          ),
+        },
+        {role: 'assistant', content: 'Seen.'},
+      ],
+      question: 'What was it?',
+      readAttachment: async () => PNG,
+      modelInputs: {image: true, pdf: false},
+      onDelta: () => {},
+    });
+
+    return {prompts, result: await answer.catch((e: Error) => e)};
+  };
+
+  const image = refused(
+    'image dimensions exceed max allowed size: 3000 pixels',
+  );
+  const recovered = await ask(image);
+  assert.equal(recovered.result, 'A login screen.');
+  assert.equal(recovered.prompts.length, 2);
+  assert.match(recovered.prompts[1]!, /a\.png\) is left out/);
+
+  assert.equal((await ask(image, true)).prompts.length, 2);
+  assert.equal((await ask(refused('Bad Request'))).prompts.length, 1);
+  assert.equal(
+    (await ask(refused('Request too large'))).result,
+    'A login screen.',
+  );
 });

@@ -3,6 +3,7 @@ import {mkdirSync, mkdtempSync, realpathSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
+import {crc32, deflateSync} from 'node:zlib';
 
 import {readConfig, serverEnv} from '../src/env.ts';
 
@@ -195,4 +196,48 @@ test("readConfig takes N8N_WERK_FOLDERS as a real, existing folder, on one perso
   } finally {
     rmSync(dir, {recursive: true, force: true});
   }
+});
+
+/** A gray PNG of this size, made without the image library the server uses. */
+function grayPng(width: number, height: number): Buffer {
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+    const out = Buffer.alloc(body.length + 8);
+    out.writeUInt32BE(data.length, 0);
+    body.copy(out, 4);
+    out.writeUInt32BE(crc32(body), body.length + 4);
+
+    return out;
+  };
+
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', header),
+    chunk('IDAT', deflateSync(Buffer.alloc((width + 1) * height))),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+test('serverEnv shrinks a large image to what the model takes', async () => {
+  const {images} = serverEnv({
+    dataDir: tmpdir(),
+    secretKey: Buffer.alloc(32).toString('base64'),
+  });
+
+  const out = await images.downscale(grayPng(2080, 3220), 'image/png', {
+    edge: 1568,
+    maxBytes: 400 * 1024,
+  });
+
+  // A PNG's width and height follow its signature and first chunk's header.
+  assert.equal(out.mediaType, 'image/png');
+  assert.deepEqual(
+    [out.bytes.readUInt32BE(16), out.bytes.readUInt32BE(20)],
+    [1013, 1568],
+  );
 });

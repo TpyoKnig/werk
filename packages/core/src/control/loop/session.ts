@@ -17,13 +17,7 @@ import type {ModelMessage, ToolResultPart} from 'ai';
 
 import type {Jobs} from '../../execution/jobs.ts';
 import {SCRIPT_MODE_SECTION} from '../../harness/script-mode.ts';
-import {
-  DEFAULT_IMAGE_BYTES,
-  DEFAULT_MAX_IMAGES,
-  fitImages,
-  type ImageLimits,
-  userContent,
-} from '../../intelligence/attachments.ts';
+import {userContent} from '../../intelligence/attachments.ts';
 import {
   announcedContext,
   buildContext,
@@ -110,13 +104,8 @@ import {
   incompleteReplyFailure,
   sleepAbortable,
 } from './empty-reply.ts';
-import {
-  contextOverflow,
-  errorSource,
-  imageDecodeError,
-  refusalLimits,
-  turnErrorMessage,
-} from './errors.ts';
+import {contextOverflow, errorSource, turnErrorMessage} from './errors.ts';
+import {historyRefusal} from './refusal.ts';
 import {
   detectModelReroute,
   hasSafetyLimitMarker,
@@ -140,6 +129,7 @@ import {MemoryScheduler} from './memory-scheduler.ts';
 import {chain} from './middleware.ts';
 import {type ModelStepResult, runModelStep} from './model-step.ts';
 import {ReadLoopGuard} from './read-loop-guard.ts';
+import {RequestImages} from './request-images.ts';
 import type {SessionOptions, TurnOptions} from './session-options.ts';
 import {type PendingCall, ToolRunner} from './tool-runner.ts';
 import type {ChildOptions, ChildRun, OpenTurn, TurnResult} from './types.ts';
@@ -185,8 +175,7 @@ export class Session {
   private readonly noteSources: readonly NoteSource[];
   /** When the last model call ended, which is when the provider's cache was last refreshed. */
   private lastCallAt: number | undefined;
-  /** Scoped image limits cache (shared per host when provided via `opts.learnedLimits`, never process-global). */
-  private readonly learnedLimits: Map<string, Partial<ImageLimits>>;
+  private readonly images: RequestImages;
   /** n8n Werk's tool names by the names the model sees, for tools the model harness renamed. */
   private modelNames: Record<string, string> = {};
   private readonly budget: ContextBudget;
@@ -195,14 +184,16 @@ export class Session {
   private readonly runner: ToolRunner;
   /** Child runs working right now, with the policy each asked for, so a change of this session's policy reaches them. */
   private readonly children = new Map<Session, ApprovalPolicy>();
-  /**
-   * Limits lowered this turn after the provider refused a request that carried images without saying what it takes:
-   * half of what was sent, so the step made again carries less.
-   */
-  private turnLimits: Partial<ImageLimits> = {};
   private stepBudget?: NoteSource;
-  /** What the last request carried, so a refusal can be met with less. */
-  private lastSent = {images: 0, bytes: 0};
+  /** The last turn ended with the provider refusing what the conversation holds; see `historyRefusal`. */
+  private refusedBefore = false;
+  /**
+   * Takes back continuing from observations after a refusal, until a call goes through with it. Kept across turns: the
+   * one that did it may end first, on a rate limit or because the user stopped it.
+   */
+  private undoRecovery: (() => void) | undefined;
+  /** Continuing from observations didn't get past a refusal, so it isn't tried again until a call goes through. */
+  private recoveryFailed = false;
   /**
    * The last turn ended because the provider found the request too large, whatever it was estimated at: the next turn
    * continues from observations, as one over the window does.
@@ -227,7 +218,6 @@ export class Session {
     ...opts
   }: SessionOptions) {
     this.id = id ?? randomUUID();
-    this.learnedLimits = opts.learnedLimits ?? new Map();
 
     this.opts = {policy: 'ask', maxSteps: 200, ...opts};
     this.tools = opts.tools ?? {
@@ -240,11 +230,17 @@ export class Session {
 
     // The helpers share this session's options object, so a policy changed mid-turn reaches them too.
     const emit = (event: CoreEventInput) => this.emit(event);
+    this.images = new RequestImages({
+      opts: this.opts,
+      harness: () => this.harness,
+      messages: this.messages,
+    });
+
     this.budget = new ContextBudget({
       messages: this.messages,
       systemPrompt: () => this.systemPrompt,
       contextWindow: () => this.opts.contextWindow,
-      maxImages: () => this.imageLimits.images,
+      maxImages: () => this.images.limits.images,
       acceptsImages: () =>
         (this.opts.modelInputs ?? DEFAULT_MODEL_INPUTS).image,
     });
@@ -869,7 +865,7 @@ export class Session {
       ? (turnStarts(this.messages).at(-1) ?? 0)
       : this.messages.length;
 
-    this.turnLimits = {};
+    this.images.startTurn();
     const maxSteps = options?.maxSteps ?? this.opts.maxSteps;
     this.stepBudget = stepBudgetNotes(maxSteps);
     /** Results of the current step's calls, before they join the history as one tool message. */
@@ -1181,12 +1177,38 @@ export class Session {
               }
             }
 
+            // Something in the history the provider won't take: sent again, it would refuse every message from now on.
+            const refusal = historyRefusal(err);
+
+            if (refusal && this.undoRecovery) {
+              // It wasn't in what the observations replaced, so the agent gets the conversation back in full.
+              this.undoRecovery();
+              this.undoRecovery = undefined;
+              this.recoveryFailed = true;
+            } else if (
+              !abort.signal.aborted &&
+              !this.recoveryFailed &&
+              (refusal === 'history' ||
+                (refusal === 'unclear' && this.refusedBefore))
+            ) {
+              this.undoRecovery =
+                await this.memory.recoverFromRefusal(turnStart);
+
+              if (this.undoRecovery) {
+                step--;
+                continue;
+              }
+            }
+
             throw err;
           } finally {
             this.writing = false;
           }
 
           overflowRecovered = false;
+          this.undoRecovery = undefined;
+          this.refusedBefore = false;
+          this.recoveryFailed = false;
           // A reply that was cut short is saved with the end of its turn, so a saved one without calls is always whole.
           if (calls.length || !incompleteReplyFailure(finishReason))
             this.checkpoint();
@@ -1540,12 +1562,17 @@ export class Session {
         return await finish('failed', policy.message, false, 'safety');
       }
 
-      return await finish(
-        'failed',
-        turnErrorMessage(err),
-        false,
-        errorSource(err),
-      );
+      const refused = historyRefusal(err) !== undefined;
+      // Nothing left to try on its own: the user is told what gets a thread past this.
+      const said = turnErrorMessage(err);
+      const error =
+        refused && (this.refusedBefore || this.recoveryFailed)
+          ? `${said}${/[.!?]$/.test(said) ? '' : '.'} If this keeps happening, edit an earlier message to go back to before the problem, or switch models.`
+          : said;
+
+      this.refusedBefore = refused;
+
+      return await finish('failed', error, false, errorSource(err));
     } finally {
       // An unused background summary mustn't hold up the report or write after the child returns.
       if (this.memory.compactionOnly && this.memory.observing) abort.abort();
@@ -1868,15 +1895,7 @@ export class Session {
     let messages = [...view];
 
     if (this.opts.readAttachment) {
-      const fitted = await fitImages(
-        view,
-        this.opts.readAttachment,
-        this.imageLimits,
-        this.opts.modelInputs,
-      );
-
-      messages = fitted.messages;
-      this.lastSent = fitted.sent;
+      messages = await this.images.fit(view, this.opts.readAttachment);
     }
 
     if (partialAssistant) {
@@ -1932,69 +1951,6 @@ export class Session {
     };
   }
 
-  /**
-   * What one request carries at most: the user's setting and the default bytes, as the model's harness allows, lowered
-   * to what the provider said when it refused one.
-   */
-  private get imageLimits(): ImageLimits {
-    const own = this.harness.imageLimits({
-      images: this.opts.maxImages ?? DEFAULT_MAX_IMAGES,
-      bytes: DEFAULT_IMAGE_BYTES,
-    });
-
-    const learned = this.learnedLimits.get(this.modelKey) ?? {};
-
-    return {
-      images: Math.min(
-        own.images,
-        learned.images ?? Infinity,
-        this.turnLimits.images ?? Infinity,
-      ),
-      bytes: Math.min(
-        own.bytes,
-        learned.bytes ?? Infinity,
-        this.turnLimits.bytes ?? Infinity,
-      ),
-    };
-  }
-
-  private get modelKey(): string {
-    return this.opts.modelId ?? '';
-  }
-
-  /**
-   * After the provider refused a request with images for its size: the limits it named are kept for the model, and when
-   * it named none below what was sent, this turn sends half as many images and bytes.
-   */
-  private lowerImageLimits(err: unknown): void {
-    if (imageDecodeError(err)) {
-      this.turnLimits = {images: 0, bytes: 0};
-
-      return;
-    }
-
-    const said = refusalLimits(err);
-    const sent = this.lastSent;
-
-    if (said.images !== undefined || said.bytes !== undefined) {
-      const known = this.learnedLimits.get(this.modelKey) ?? {};
-      this.learnedLimits.set(this.modelKey, {
-        images: Math.min(known.images ?? Infinity, said.images ?? Infinity),
-        bytes: Math.min(known.bytes ?? Infinity, said.bytes ?? Infinity),
-      });
-    }
-
-    const lower =
-      (said.images ?? Infinity) < sent.images ||
-      (said.bytes ?? Infinity) < sent.bytes;
-
-    if (!lower)
-      this.turnLimits = {
-        images: Math.floor(sent.images / 2),
-        bytes: Math.floor(sent.bytes / 2),
-      };
-  }
-
   /** One model call. Streams text to the client and returns the tool calls the model made. */
   private modelStep(
     signal: AbortSignal,
@@ -2012,11 +1968,7 @@ export class Session {
       this.lastCallAt = v;
     };
 
-    const getLastSent = () => this.lastSent;
-
-    const setLastSent = (v: {images: number; bytes: number}) => {
-      this.lastSent = v;
-    };
+    const {images} = this;
 
     const getWriting = () => this.writing;
 
@@ -2035,10 +1987,7 @@ export class Session {
             setLastCallAt(v);
           },
           get lastSent() {
-            return getLastSent();
-          },
-          set lastSent(v) {
-            setLastSent(v);
+            return images.lastSent;
           },
           get writing() {
             return getWriting();
@@ -2055,7 +2004,7 @@ export class Session {
         currentDeferred: () => this.currentDeferred(),
         dropThinking: (from, scope) => this.dropThinking(from, scope),
         changedFrom: index => this.changedFrom(index),
-        lowerImageLimits: err => this.lowerImageLimits(err),
+        leaveOutRefused: (err, retries) => images.leaveOutRefused(err, retries),
       },
       signal,
       usage,

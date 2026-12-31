@@ -1,12 +1,15 @@
 import {type LanguageModel, type ModelMessage, streamText} from 'ai';
 
+import {contextOverflow, streamedError} from '../../control/loop/errors.ts';
 import {
   capToolResultOutputs,
   closeUnansweredCalls,
   dropSignedThinking,
   MAX_SEND_TOOL_RESULT_CHARS,
 } from '../../control/loop/history.ts';
+import {refusedKind} from '../../control/loop/refusal.ts';
 import {ROLE} from '../../shared/constants.ts';
+import {errorMessage} from '../../shared/errors.ts';
 import {withTimeout} from '../../shared/signal.ts';
 import {wellFormedDeep} from '../../shared/text.ts';
 import {
@@ -15,6 +18,7 @@ import {
   DEFAULT_MAX_IMAGES,
   fitImages,
   type ModelInputs,
+  type RefusedFiles,
 } from '../attachments.ts';
 import {modelView} from '../memory/index.ts';
 import type {ModelHarness} from './harness/harness.ts';
@@ -85,17 +89,6 @@ export async function streamBtwAnswer(opts: {
     ? opts.harness.imageLimits(defaultLimits)
     : defaultLimits;
 
-  // Resolve `rokura-attachment:` refs before harness transforms (e.g. moveToolMedia) and SDK serialization.
-  // Without a reader, drop all refs to text notes so raw refs never reach the AI SDK's base64/URL loaders.
-  const {messages: fitted} = opts.readAttachment
-    ? await fitImages(base, opts.readAttachment, limits, opts.modelInputs)
-    : await fitImages(
-        base,
-        UNAVAILABLE_ATTACHMENT,
-        {images: 0, bytes: 0},
-        opts.modelInputs,
-      );
-
   const call = {
     sessionId: opts.cacheKey ?? 'btw',
     cacheKey: opts.cacheKey ?? 'btw',
@@ -103,12 +96,33 @@ export async function streamBtwAnswer(opts: {
     oneShot: true,
   };
 
-  const transformed = wellFormedDeep(
-    capToolResultOutputs(
-      opts.harness ? opts.harness.messages(fitted, call) : fitted,
-      MAX_SEND_TOOL_RESULT_CHARS,
-    ),
-  );
+  // Resolve `rokura-attachment:` refs before harness transforms (e.g. moveToolMedia) and SDK serialization.
+  // Without a reader, drop all refs to text notes so raw refs never reach the AI SDK's base64/URL loaders.
+  const request = async (refused?: RefusedFiles) => {
+    const {messages: fitted, sent} = opts.readAttachment
+      ? await fitImages(
+          base,
+          opts.readAttachment,
+          limits,
+          opts.modelInputs,
+          refused,
+        )
+      : await fitImages(
+          base,
+          UNAVAILABLE_ATTACHMENT,
+          {images: 0, bytes: 0},
+          opts.modelInputs,
+        );
+
+    const messages = wellFormedDeep(
+      capToolResultOutputs(
+        opts.harness ? opts.harness.messages(fitted, call) : fitted,
+        MAX_SEND_TOOL_RESULT_CHARS,
+      ),
+    );
+
+    return {messages, files: sent.images};
+  };
 
   const providerOptions = opts.harness
     ? opts.harness.request({...opts.providerOptions}, call)
@@ -117,29 +131,42 @@ export async function streamBtwAnswer(opts: {
   const timeoutMs =
     subscriptionKindOf(opts.model) === 'claude-cli' ? 180_000 : 60_000;
 
-  return withUsage({feature: 'btw'}, async () => {
+  let written = '';
+
+  const answer = async (messages: ModelMessage[]) => {
     const result = streamText({
       model: opts.model,
       providerOptions,
       system: BTW_SYSTEM,
-      messages: transformed,
+      messages,
       maxOutputTokens: 2048,
       abortSignal: withTimeout(opts.abortSignal, timeoutMs),
     });
-
-    let written = '';
 
     for await (const part of result.fullStream) {
       if (part.type === 'text-delta') {
         written += part.text;
         opts.onDelta(part.text);
       } else if (part.type === 'error') {
-        throw part.error instanceof Error
-          ? part.error
-          : new Error(String(part.error));
+        const error = streamedError(part.error);
+        throw error instanceof Error ? error : new Error(errorMessage(error));
       }
     }
 
     return written;
+  };
+
+  return withUsage({feature: 'btw'}, async () => {
+    const {messages, files} = await request();
+
+    try {
+      return await answer(messages);
+    } catch (err) {
+      // Refused over a file the thread itself may already do without. Not once words were shown: they'd come twice.
+      if (written || !files || !(refusedKind(err) || contextOverflow(err)))
+        throw err;
+
+      return answer((await request({images: true, pdfs: true})).messages);
+    }
   });
 }

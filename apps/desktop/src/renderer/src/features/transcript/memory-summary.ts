@@ -7,6 +7,13 @@ export function kilo(n: number): string {
   return n < 1000 ? String(n) : `${Math.round(n / 100) / 10}K`;
 }
 
+/** Why the agent continued from a summary, in a word or two for a table. */
+export function resumeReason(item: MemoryItem): string {
+  if (item.refused) return 'provider refused it';
+
+  return item.limit ? 'context full' : 'cache expired';
+}
+
 /** What a memory row says: the agent's context is being, or was, replaced by observations. */
 export function memoryLabel(item: MemoryItem): {
   text: string;
@@ -33,6 +40,12 @@ export function memoryLabel(item: MemoryItem): {
     }
 
     case 'resumed':
+      if (item.refused)
+        return {
+          text: 'Context refreshed (provider refused it)',
+          hint: "The model's provider refused something in the conversation, so the agent continued from a summary. Full history is kept.",
+        };
+
       return item.limit
         ? {
             text: 'Context refreshed (context full)',

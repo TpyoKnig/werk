@@ -201,6 +201,8 @@ export type Item =
       phase: 'observing' | 'observed' | 'resumed' | 'failed';
       /** Continued from observations to fit the context window, rather than because the cache expired. */
       limit?: boolean;
+      /** Continued from observations because the provider refused something in the conversation. */
+      refused?: boolean;
       reflected?: boolean;
       tokensBefore?: number;
       tokensAfter?: number;
@@ -893,6 +895,7 @@ function applyEvent(state: Transcript, e: CoreEvent): Transcript {
         id: localId(),
         phase: e.phase,
         ...(e.reason === 'limit' && {limit: true}),
+        ...(e.refused && {refused: true}),
         ...(e.reflected !== undefined && {reflected: e.reflected}),
         ...(e.tokensBefore !== undefined && {tokensBefore: e.tokensBefore}),
         ...(e.tokensAfter !== undefined && {tokensAfter: e.tokensAfter}),

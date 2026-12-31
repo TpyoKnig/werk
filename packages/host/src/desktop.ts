@@ -22,6 +22,7 @@ export {lockDataDir, tryLockDataDir, type DataLock} from './data-lock.ts';
 export {Dispatcher, type Handlers} from './dispatcher.ts';
 export {subscribeBatched} from './event-batcher.ts';
 export {HostEvents} from './events.ts';
+export type {ImageType} from '@n8n-werk/core';
 export type {BrowserControl, DesktopShell, HostEnv, ImageCodec} from './env.ts';
 export type {TerminalHandlers} from './handlers/terminal-handlers.ts';
 export type {PageInspector} from './canvas/canvas-check.ts';

@@ -618,7 +618,8 @@ export const CoreEvent = z.discriminatedUnion('type', [
   /**
    * Observational memory changed what the agent's context is made of: the Observer started or finished writing
    * observations (`reflected` when the Reflector condensed the log), or a turn continued from observations instead of
-   * the earlier messages (`reason: "limit"` when that was to fit the context window, not because the cache expired;
+   * the earlier messages (`reason: "limit"` when that was to fit the context window, `refused` when the
+   * provider wouldn't take something in them, neither when the cache expired;
    * `midTurn` when a running turn continued from observations of its own work so far). Sizes are in tokens.
    * When `observed`, `step` is what the Observer's and Reflector's calls used, so it counts towards the thread's cost
    * (not its context), priced at `model`'s rates: the id of the model they ran on, absent for the thread's own.
@@ -628,6 +629,7 @@ export const CoreEvent = z.discriminatedUnion('type', [
     type: z.literal('memory.updated'),
     phase: z.enum(['observing', 'observed', 'resumed', 'failed']),
     reason: z.literal('limit').optional(),
+    refused: z.boolean().optional(),
     midTurn: z.boolean().optional(),
     reflected: z.boolean().optional(),
     tokensBefore: z.number().optional(),

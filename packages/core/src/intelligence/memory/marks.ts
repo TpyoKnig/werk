@@ -39,6 +39,15 @@ export const withObservation = (
 export const withResume = (message: ModelMessage, resume: Resume) =>
   withMarks(message, {resume});
 
+/** The message without its resume point: the conversation is sent from the one before it again, or in full. */
+export function withoutResume(message: ModelMessage): ModelMessage {
+  const marks = message.providerOptions?.rokura;
+  if (!marks?.resume) return message;
+  const {resume: _, ...rokura} = marks;
+
+  return {...message, providerOptions: {...message.providerOptions, rokura}};
+}
+
 /** A resumable child keeps the original transcript, never a previous run's private summaries or pointers. */
 export function withoutCompaction(message: ModelMessage): ModelMessage {
   const marks = message.providerOptions?.rokura;

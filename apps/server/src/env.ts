@@ -8,8 +8,8 @@ import {
   insideFoldersRoot,
   KeyCipher,
   type OAuthCallback,
-  passthroughImages,
 } from '@n8n-werk/host';
+import {sharpImages} from '@n8n-werk/host/node';
 import {
   type CloudProvider,
   daytonaProvider,
@@ -306,7 +306,7 @@ export function serverEnv(
     dataDir: config.dataDir,
     homeDir: config.dataDir,
     cipher: new KeyCipher(config.secretKey),
-    images: passthroughImages,
+    images: sharpImages,
     sandboxes: foldersRoot
       ? folderSandboxes(config.dataDir, foldersRoot)
       : botOnlySandboxes(config.dataDir),

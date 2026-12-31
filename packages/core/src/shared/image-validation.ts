@@ -1,12 +1,12 @@
 import {inflateSync} from 'node:zlib';
 
-import {imageType} from './file-kind.ts';
+import {type ImageType, imageType} from './file-kind.ts';
 
 const MAX_IMAGE_DIMENSION = 32_768;
 const MAX_PNG_INFLATE_BYTES = 128 * 1024 * 1024;
 
 export type ImageValidationResult =
-  | {ok: true; mediaType: string; width: number; height: number}
+  | {ok: true; mediaType: ImageType; width: number; height: number}
   | {ok: false; reason: string; mediaType?: string};
 
 /**

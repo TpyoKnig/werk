@@ -268,6 +268,7 @@ export {
 export {MEMORY_EVENT, ROLE} from './shared/constants.ts';
 export {rankBM25, searchWords} from './shared/bm25.ts';
 export {writeFileAtomic} from './shared/durable-file.ts';
+export {type ImageType, imageType} from './shared/file-kind.ts';
 export {
   type ImageValidationResult,
   validateImage,

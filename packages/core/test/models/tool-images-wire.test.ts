@@ -240,3 +240,113 @@ test('openai sends a tool image inside the function output as an input_image', a
   assert.doesNotMatch(text, /Image attached in the next message/);
   assert.equal(text.split(B64).length - 1, 1);
 });
+
+/** Answers over HTTP as the provider does: a 400 naming the image at `path` while it's sent, then a 401 to stop. */
+async function refusedImage(
+  adapter: AdapterId,
+  modelId: string,
+  refusal: (body: Record<string, unknown>) => unknown,
+) {
+  const bodies: string[] = [];
+  globalThis.fetch = (async (_url: string, init: RequestInit) => {
+    const raw = String(init.body);
+    bodies.push(raw);
+    const error = raw.includes(B64) ? refusal(JSON.parse(raw)) : undefined;
+
+    return new Response(
+      JSON.stringify(error ?? {error: {type: 'x', message: 'stop here'}}),
+      {
+        status: error ? 400 : 401,
+        headers: {'content-type': 'application/json'},
+      },
+    );
+  }) as typeof fetch;
+
+  const other = new Uint8Array([...PNG, 0]);
+  const session = new Session({
+    model: adapters[adapter].create(modelId, {
+      apiKey: 'k',
+      baseURL:
+        adapter === 'openai-compatible'
+          ? 'https://openrouter.example/api/v1'
+          : undefined,
+      providerName: adapter,
+    }),
+    modelHarness: modelHarnessFor({adapter, providerId: adapter, modelId}),
+    sandbox: tempSandbox().sandbox,
+    history: [
+      {
+        role: 'user',
+        content: [
+          {type: 'text', text: 'compare'},
+          {
+            type: 'file',
+            mediaType: 'image/png',
+            filename: 'other.png',
+            data: 'rokura-attachment:other.png',
+          },
+        ],
+      },
+      {role: 'assistant', content: 'With what?'},
+      ...history,
+    ],
+    memory: false,
+    readAttachment: async id => (id === 'other.png' ? other : PNG),
+    modelInputs: {image: true, pdf: false},
+    onEvent: () => {},
+  });
+
+  await session.handle({type: 'session.message', text: 'go on'});
+
+  return {bodies, other: Buffer.from(other).toString('base64')};
+}
+
+/** Where `needle` is in a request, as the keys that lead to it. */
+function pathTo(value: unknown, needle: string): string[] | undefined {
+  if (typeof value === 'string') return value.endsWith(needle) ? [] : undefined;
+  if (!value || typeof value !== 'object') return undefined;
+
+  for (const [key, inner] of Object.entries(value)) {
+    const rest = pathTo(inner, needle);
+    if (rest) return [key, ...rest];
+  }
+
+  return undefined;
+}
+
+test('the image a provider names in its refusal is found in the request that was sent, and only it is left out', async () => {
+  const cases = [
+    {
+      adapter: 'anthropic',
+      modelId: 'claude-sonnet-5',
+      refusal: (body: unknown) => ({
+        type: 'error',
+        error: {
+          type: 'invalid_request_error',
+          message: `${pathTo(body, B64)!.join('.')}: Unprocessable image`,
+        },
+      }),
+    },
+    {
+      adapter: 'openai-compatible',
+      modelId: 'some/model',
+      refusal: (body: unknown) => ({
+        error: {
+          message: `Invalid image at ${pathTo(body, B64)!
+            .map(k => (/^\d+$/.test(k) ? `[${k}]` : `.${k}`))
+            .join('')
+            .slice(1)}`,
+        },
+      }),
+    },
+  ] as const;
+
+  for (const {adapter, modelId, refusal} of cases) {
+    const {bodies, other} = await refusedImage(adapter, modelId, refusal);
+    assert.equal(bodies.length, 2, adapter);
+    assert.ok(bodies[0]!.includes(B64) && bodies[0]!.includes(other), adapter);
+    assert.ok(!bodies[1]!.includes(B64), adapter);
+    assert.ok(bodies[1]!.includes(other), adapter);
+    assert.match(bodies[1]!, /the model's provider refused it/, adapter);
+  }
+});

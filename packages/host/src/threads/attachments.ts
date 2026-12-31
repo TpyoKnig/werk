@@ -20,6 +20,8 @@ const MAX_IMAGE_EDGE = 1568;
  * 20 MB of images (see `DEFAULT_IMAGE_BYTES` in the core). A screenshot is well under it as a PNG.
  */
 const MAX_IMAGE_BYTES = 400 * 1024;
+/** Heaviest GIF or WebP kept as it is: providers take about 5 MB of base64 per image, which is this many bytes. */
+const MAX_ANIMATION_BYTES = 3_750_000;
 const PREVIEW_EDGE = 320;
 
 const MEDIA_TYPES: Record<string, string> = {
@@ -114,13 +116,26 @@ export async function prepareAttachment(
       throw new Error(`${name} is not a valid image: ${checked.reason}.`);
     }
 
-    mediaType = checked.mediaType;
+    const {mediaType: type} = checked;
+    mediaType = type;
 
-    if (mediaType === 'image/png' || mediaType === 'image/jpeg')
-      ({bytes, mediaType} = await images.downscale(bytes, mediaType, {
-        edge: MAX_IMAGE_EDGE,
-        maxBytes: MAX_IMAGE_BYTES,
-      }));
+    // A GIF or WebP the provider would take is kept as it is: fitting it would stop its animation.
+    if (
+      type === 'image/png' ||
+      type === 'image/jpeg' ||
+      Math.max(checked.width, checked.height) > MAX_IMAGE_EDGE ||
+      bytes.length > MAX_ANIMATION_BYTES
+    )
+      ({bytes, mediaType} = await images
+        .downscale(bytes, type, {
+          edge: MAX_IMAGE_EDGE,
+          maxBytes: MAX_IMAGE_BYTES,
+        })
+        .catch(err => {
+          // One of several attached: which one isn't known where this is shown.
+          const why = err instanceof Error ? err.message : String(err);
+          throw new Error(`${name}: ${why}`, {cause: err});
+        }));
   }
 
   return {

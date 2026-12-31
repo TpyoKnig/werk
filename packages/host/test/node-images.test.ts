@@ -124,3 +124,71 @@ test('dataUrl gives a PNG data URL fitted to the edge, or null for what is not a
   assert.equal(await sharpImages.dataUrl(join(dir, 'notes.txt')), null);
   assert.equal(await sharpImages.dataUrl(join(dir, 'missing.png')), null);
 });
+
+test('an image that would unpack to too much memory is turned down before it is decoded', async () => {
+  // Small as a file: 100 megapixels of one color.
+  const bytes = await solid(10_000, 10_000);
+  assert.ok(bytes.length < 2_000_000, `${bytes.length} bytes`);
+  await assert.rejects(
+    () => sharpImages.downscale(bytes, 'image/png', FIT),
+    /too large to open: 10000x10000 pixels, over 64 megapixels/,
+  );
+
+  const dir = mkdtempSync(join(tmpdir(), 'loop-images-'));
+  writeFileSync(join(dir, 'big.png'), bytes);
+  assert.equal(await sharpImages.dataUrl(join(dir, 'big.png'), 300), null);
+
+  // The one after it is worked on as ever.
+  const next = await sharpImages.downscale(
+    await solid(2000, 1000),
+    'image/png',
+    FIT,
+  );
+
+  assert.equal((await sizeOf(next.bytes)).width, 1568);
+});
+
+test('only the image types models read reach the decoder, whatever the file is called', async () => {
+  const svg = Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40"/></svg>',
+  );
+
+  const dir = mkdtempSync(join(tmpdir(), 'loop-images-'));
+  writeFileSync(join(dir, 'fake.png'), svg);
+  assert.equal(await sharpImages.dataUrl(join(dir, 'fake.png'), 300), null);
+  await assert.rejects(
+    () => sharpImages.downscale(svg, 'image/png', FIT),
+    /Could not decode/,
+  );
+});
+
+test('a transparent image made a JPEG gets a white background, not a black one', async () => {
+  const side = 1600;
+  const raw = Buffer.alloc(side * side * 4);
+  // Noise that can't be seen: heavy as a PNG, blank to look at.
+  for (let i = 0; i < raw.length; i++)
+    raw[i] = i % 4 === 3 ? 0 : (i * 2654435761) >>> 24;
+  // Opaque in one corner, so there is something to keep.
+  for (let i = 0; i < 400 * side; i++) raw[i * 4 + 3] = 255;
+
+  const bytes = await sharp(raw, {
+    raw: {width: side, height: side, channels: 4},
+  })
+    .png({compressionLevel: 0})
+    .toBuffer();
+
+  const out = await sharpImages.downscale(bytes, 'image/png', {
+    edge: 1568,
+    maxBytes: 100_000,
+  });
+
+  assert.equal(out.mediaType, 'image/jpeg');
+  const {data, info} = await sharp(out.bytes)
+    .raw()
+    .toBuffer({resolveWithObject: true});
+
+  assert.ok(
+    data[data.length - info.channels]! > 240,
+    'the last pixel is white',
+  );
+});

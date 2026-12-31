@@ -13,12 +13,7 @@ import {errorMessage} from '../../shared/errors.ts';
 import type {ToolNamespace} from '../capabilities/tools/tool-catalog.ts';
 import type {ContextBudget} from './context-budget.ts';
 import {sleepAbortable} from './empty-reply.ts';
-import {
-  contextOverflow,
-  imageDecodeError,
-  ModelCallError,
-  staleThinking,
-} from './errors.ts';
+import {ModelCallError, staleThinking, streamedError} from './errors.ts';
 import {
   capToolResultOutputs,
   MAX_SDK_TOOL_RESULT_CHARS,
@@ -34,6 +29,7 @@ import {
 } from './model-retry.ts';
 import {modelWait} from './model-wait.ts';
 import {createRepairToolCall} from './repair-tool-call.ts';
+import {MAX_IMAGE_RETRIES} from './request-images.ts';
 import {isSafetyFinishReason} from './safety.ts';
 import type {SessionOptions} from './session-options.ts';
 import type {PendingCall} from './tool-runner.ts';
@@ -54,9 +50,6 @@ const SILENT_PARTS = new Set([
   'error',
   'abort',
 ]);
-
-/** Times one step is made again after the provider refused its images, each time with fewer. */
-const MAX_IMAGE_RETRIES = 2;
 
 /** Consecutive whitespace chars in a single streamed tool-call input before we abort a degenerate loop. */
 const MAX_TOOL_INPUT_WS_RUN = 2_000;
@@ -114,7 +107,7 @@ export interface ModelStepResult {
 
 interface ModelStepState {
   lastCallAt: number | undefined;
-  lastSent: {images: number; bytes: number};
+  readonly lastSent: {images: number; bytes: number};
   writing: boolean;
 }
 
@@ -136,7 +129,8 @@ export interface ModelStepContext {
   currentDeferred: () => readonly ToolNamespace[];
   dropThinking: (from: number, scope?: 'anthropic' | 'all') => boolean;
   changedFrom: (index: number) => void;
-  lowerImageLimits: (err: unknown) => void;
+  /** Works out from the provider's refusal which images to leave out; false when it wasn't about them. */
+  leaveOutRefused: (err: unknown, retries: number) => Promise<boolean>;
 }
 
 /** Appends plain assistant text, merging into a trailing plain-string assistant message to avoid consecutive assistant turns. */
@@ -518,7 +512,7 @@ export async function runModelStep(
         }
 
         case 'error':
-          streamError ??= part.error;
+          streamError ??= streamedError(part.error);
           break;
       }
 
@@ -687,16 +681,15 @@ export async function runModelStep(
       );
     }
 
-    // Too large with images in it: made again with fewer, never unchanged. Without images, it's the conversation
-    // itself, and the turn ends for memory to take it in (see `runTurn`).
+    // Refused over its images: made again without those the refusal was about, never unchanged. Without images, it's the
+    // conversation itself, which memory takes in (see `runTurn`).
     if (
       imageRetries < MAX_IMAGE_RETRIES &&
       !accumulated &&
       calls.length === 0 &&
       ctx.state.lastSent.images > 0 &&
-      (contextOverflow(streamError) || imageDecodeError(streamError))
+      (await ctx.leaveOutRefused(streamError, imageRetries))
     ) {
-      ctx.lowerImageLimits(streamError);
       ctx.budget.unmeasure();
 
       return runModelStep(

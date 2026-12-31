@@ -1,8 +1,11 @@
 /** How many leading bytes are looked at to tell binary files from text, as git and grep do. */
 const SNIFF_BYTES = 8192;
 
+/** The image types models read. */
+export type ImageType = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
+
 /** The image type of `bytes` from their first bytes, for the types models read; undefined for anything else. */
-export function imageType(bytes: Uint8Array): string | undefined {
+export function imageType(bytes: Uint8Array): ImageType | undefined {
   const at = (i: number, ...expected: number[]) =>
     expected.every((b, j) => bytes[i + j] === b);
 

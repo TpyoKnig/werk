@@ -553,6 +553,7 @@ export type CoreEvent =
       sessionId: string;
       seq: number;
       reason?: 'limit';
+      refused?: boolean;
       midTurn?: boolean;
       reflected?: boolean;
       tokensBefore?: number;

@@ -1,6 +1,7 @@
 import {readFile} from 'node:fs/promises';
 import {extname} from 'node:path';
 
+import type {ImageType} from '@n8n-werk/core';
 import type {FeatureFlagId} from '@n8n-werk/protocol';
 import type {CloudProvider, SandboxFactory} from '@n8n-werk/sandbox';
 import type {TelemetryClient} from '@n8n-werk/telemetry';
@@ -111,13 +112,14 @@ export interface ImageCodec {
   /**
    * The image no larger than `edge` on its longest side and, when it can, no heavier than `maxBytes`: in the same format
    * when that's light enough, as a JPEG when not (a photo or noise saved as PNG), a little smaller if it must be, but
-   * never so small its text can't be read: then over `maxBytes`. The bytes as they were when it can't read them.
+   * never so small its text can't be read: then over `maxBytes`. A GIF or WebP that's too large becomes a PNG or JPEG
+   * of its first frame, or stays as it was with a codec that can't read those.
    */
   downscale(
     bytes: Buffer,
-    mediaType: 'image/png' | 'image/jpeg',
+    mediaType: ImageType,
     fit: {edge: number; maxBytes: number},
-  ): Promise<{bytes: Buffer; mediaType: 'image/png' | 'image/jpeg'}>;
+  ): Promise<{bytes: Buffer; mediaType: ImageType}>;
   /** A data URL of the image at a file, fitted within `edge` when given, or null when it isn't an image it can read. */
   dataUrl(file: string, edge?: number): Promise<string | null>;
 }
