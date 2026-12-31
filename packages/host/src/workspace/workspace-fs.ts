@@ -15,6 +15,7 @@ import type {
 import {fileView} from '@n8n-werk/protocol/host-api/preview';
 
 import type {AppContext} from '../app-context';
+import {gitBaseEnv} from '../git/git-host';
 import {locateFile} from '../locate-file';
 import {ripgrepArgs} from '../search-args';
 import {parseWslUncPath} from '../wsl/wsl';
@@ -315,6 +316,7 @@ function gitIgnored(dir: string, names: string[]): Promise<Set<string>> {
         : ['check-ignore', '--stdin'],
       {
         ...(wsl ? {} : {cwd: dir}),
+        env: gitBaseEnv(),
         stdio: ['pipe', 'pipe', 'ignore'],
         windowsHide: true,
       },
