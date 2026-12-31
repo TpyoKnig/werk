@@ -127,6 +127,8 @@ export class CloudSandbox implements Sandbox {
   readonly remote = true;
   readonly git: BoxGit;
   readonly longRunning: boolean;
+  /** Set where the provider runs `run_script` programs on its own side, as a sandbox box does. */
+  readonly scriptWorker?: Sandbox['scriptWorker'];
 
   private boxId: string | undefined;
   private origins: string[] = [];
@@ -150,6 +152,8 @@ export class CloudSandbox implements Sandbox {
     this.parent = view?.parent;
     this.boxId = opts.boxId;
     this.longRunning = opts.provider.longRunning === true;
+    const {provider: scripts} = opts;
+    if (scripts.scriptWorker) this.scriptWorker = o => scripts.scriptWorker!(o);
     this.maxOutputBytes = opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT;
     this.mounts =
       view?.mounts ??

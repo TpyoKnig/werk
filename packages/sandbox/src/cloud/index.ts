@@ -5,6 +5,14 @@ export {
   type BoxProviderOptions,
 } from './box-provider.ts';
 export {
+  BOX_SCRIPT_OPEN_PATH,
+  BOX_SCRIPT_PROTOCOL,
+  BOX_SCRIPT_SEND_PATH,
+  type BoxScriptFrame,
+  scriptWireJson,
+  scriptWireValue,
+} from './box-script.ts';
+export {
   type BoxGit,
   type CloudOrigin,
   type CloudRepo,

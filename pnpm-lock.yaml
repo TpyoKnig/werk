@@ -405,6 +405,9 @@ importers:
 
   apps/server:
     dependencies:
+      '@n8n-werk/core':
+        specifier: workspace:*
+        version: link:../../packages/core
       '@n8n-werk/host':
         specifier: workspace:*
         version: link:../../packages/host
