@@ -56,7 +56,10 @@ function providerDetail(err: APICallError): {message?: string; code?: string} {
   if (!raw) return {code};
 
   let message = raw
-    .replace(/\b(sk|pk|rk|key|xai|gsk|AIza)[-_A-Za-z0-9]{8,}/g, '[key]')
+    .replace(
+      /\b(sk|pk|rk|key|xai|gsk|AIza|AKIA|ASIA|ABSK)[-_A-Za-z0-9]{8,}/g,
+      '[key]',
+    )
     .replace(/\b[A-Za-z0-9_-]{32,}\b/g, '[redacted]')
     .replace(/\s+/g, ' ')
     .trim();
@@ -71,7 +74,7 @@ function providerDetail(err: APICallError): {message?: string; code?: string} {
 export class ModelUnavailableError extends Error {}
 
 const MODEL_UNAVAILABLE_DETAIL =
-  /model.*not found|not supported|does not exist|isn't available/i;
+  /model.*not found|not supported|does not exist|isn't available|model identifier is invalid|on-demand throughput isn't supported|inference profile/i;
 
 const ACTIONABLE_SUBSCRIPTION_ERROR =
   /could not find claude code|claude update|claude auth login|reconnect your (?:claude|chatgpt) subscription|different (?:account|chatgpt account)|not signed in to a claude plan|did not report its sign-in status|allow n8n werk to use your chatgpt plan/i;
@@ -200,6 +203,17 @@ export async function testModelConnection(opts: {
       );
     }
 
+    if (
+      err instanceof Error &&
+      /AWS credential provider failed|Could not load credentials from any providers|AWS SigV4 authentication requires|CredentialsProviderError|Token is expired|SSO session/i.test(
+        err.message,
+      )
+    ) {
+      throw new Error(
+        'Could not load AWS credentials. Run `aws sso login` or check your AWS profile, keys, and region in Settings → Models.',
+      );
+    }
+
     const causeText =
       err instanceof Error && err.cause instanceof Error
         ? ` (cause: ${err.cause.name}: ${err.cause.message})`
@@ -208,7 +222,10 @@ export async function testModelConnection(opts: {
     const safeReason =
       err instanceof Error
         ? `${err.name}: ${err.message}${causeText}`
-            .replace(/\b(sk|pk|rk|key|xai|gsk|AIza)[-_A-Za-z0-9]{8,}/g, '[key]')
+            .replace(
+              /\b(sk|pk|rk|key|xai|gsk|AIza|AKIA|ASIA|ABSK)[-_A-Za-z0-9]{8,}/g,
+              '[key]',
+            )
             .replace(/\b[A-Za-z0-9_-]{32,}\b/g, '[redacted]')
             .slice(0, 500)
         : String(err).slice(0, 300);

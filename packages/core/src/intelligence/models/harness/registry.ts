@@ -6,6 +6,8 @@ import {
   matches,
 } from './harness.ts';
 import {
+  amazonBedrock,
+  amazonBedrockCache,
   anthropic,
   base,
   bifrostOpenaiWorkspace,
@@ -33,6 +35,8 @@ const MODEL_HARNESS_LAYERS: readonly ModelHarnessLayer[] = [
   bifrostOpenaiWorkspace,
   google,
   googleVertex,
+  amazonBedrock,
+  amazonBedrockCache,
   openaiCompatible,
   deepseek,
   openrouter,

@@ -7,6 +7,7 @@ const PRESETS = [
   'openai',
   'google',
   'google-vertex',
+  'amazon-bedrock',
   'openrouter',
 ];
 

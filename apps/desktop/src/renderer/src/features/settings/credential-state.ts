@@ -4,6 +4,7 @@ import type {
 } from '@n8n-werk/protocol/host-api/types';
 
 import type {StatusTone as Tone} from '@/components/status-dot';
+import {local} from '@/lib/host';
 
 export function isSubscriptionCredential(c: CredentialSummary): boolean {
   return (
@@ -66,7 +67,12 @@ export function modelAuthBadge(
     c => c.providerId === cred.providerId,
   ).length;
 
-  if (sameProviderCount > 1) return 'API key';
+  if (sameProviderCount > 1) {
+    if (cred.authKind === 'bedrock-profile') return 'AWS profile';
+    if (cred.authKind === 'bedrock-iam') return 'IAM keys';
+
+    return 'API key';
+  }
 
   return null;
 }
@@ -125,6 +131,10 @@ export function hasCredentialAuth(c: CredentialSummary): boolean {
   return (
     c.hasKey ||
     (c.adapter === 'google-vertex' && Boolean(c.project && c.location)) ||
+    (c.adapter === 'amazon-bedrock' &&
+      c.authKind === 'bedrock-profile' &&
+      Boolean(c.region) &&
+      Boolean(local())) ||
     isKeylessCredential(c)
   );
 }
@@ -140,9 +150,10 @@ export function credentialStatus(c: CredentialSummary): {
       tone: 'warn',
       label: isSubscriptionCredential(c)
         ? 'Reconnect required'
-        : isClaudeCliConfigCredential(c)
+        : isClaudeCliConfigCredential(c) ||
+            (c.authKind === 'bedrock-profile' && !local())
           ? 'Desktop only'
-          : c.adapter === 'google-vertex'
+          : c.adapter === 'google-vertex' || c.adapter === 'amazon-bedrock'
             ? 'Not configured'
             : 'No key',
     };

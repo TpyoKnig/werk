@@ -17,6 +17,10 @@ const ANTHROPIC_MAX_IMAGE_BYTES = 22 * 1024 * 1024;
 const OPENROUTER_MAX_IMAGES = 20;
 const OPENROUTER_MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 
+/** Amazon Bedrock Converse accepts up to 20 images per request. */
+const BEDROCK_MAX_IMAGES = 20;
+const BEDROCK_MAX_IMAGE_BYTES = 22 * 1024 * 1024;
+
 /** Applies to every model. */
 export const base: ModelHarnessLayer = {
   name: 'base',
@@ -169,6 +173,51 @@ export const googleVertex: ModelHarnessLayer = {
 
     return tc ? {...prev, google: {...prev.google, thinkingConfig: tc}} : prev;
   },
+};
+
+export const amazonBedrock: ModelHarnessLayer = {
+  name: 'amazon-bedrock',
+  match: {adapter: 'amazon-bedrock'},
+  providerOptions: (config, prev) => {
+    const rc = bedrockReasoning(config);
+
+    return rc
+      ? {...prev, bedrock: {...prev.bedrock, reasoningConfig: rc}}
+      : prev;
+  },
+  imageLimits: ({images, bytes}) => ({
+    images: Math.min(images, BEDROCK_MAX_IMAGES),
+    bytes: Math.min(bytes, BEDROCK_MAX_IMAGE_BYTES),
+  }),
+};
+
+/**
+ * Bedrock Converse prompt caching is supported by Claude and Amazon Nova models; gating cache points to those
+ * families avoids ValidationException on other Bedrock models (e.g. Llama, Mistral) that reject cachePoint blocks.
+ */
+export const amazonBedrockCache: ModelHarnessLayer = {
+  name: 'amazon-bedrock-cache',
+  match: {
+    adapter: 'amazon-bedrock',
+    model: /anthropic\.claude|amazon\.nova/i,
+  },
+  messages: (messages, {oneShot}) => {
+    const split = splitSteeredTurns(messages);
+
+    return oneShot
+      ? split
+      : markWorkspace(split, {bedrock: {cachePoint: {type: 'default'}}});
+  },
+  systemMessage: message => ({
+    ...message,
+    providerOptions: {
+      ...message.providerOptions,
+      bedrock: {
+        ...message.providerOptions?.bedrock,
+        cachePoint: {type: 'default'},
+      },
+    },
+  }),
 };
 
 export const openaiCompatible: ModelHarnessLayer = {
@@ -431,4 +480,49 @@ function openrouterReasoning({
   }
 
   return {enabled: effort === 'on'};
+}
+
+function bedrockReasoning({
+  modelId,
+  reasoning,
+  effort,
+}: ModelConfig): JSONObject | undefined {
+  if (!reasoning || !effort) return undefined;
+
+  if (reasoning.via === 'effort') {
+    if (effort === 'off' || effort === 'none') {
+      return {type: 'disabled'};
+    }
+
+    const mapped =
+      effort === 'minimal' || effort === 'low'
+        ? 'low'
+        : effort === 'medium' ||
+            effort === 'high' ||
+            effort === 'xhigh' ||
+            effort === 'max'
+          ? effort
+          : undefined;
+
+    if (!mapped) return undefined;
+
+    // Newer Claude models on Bedrock use adaptive thinking; Nova (e.g. Nova 2 Lite) and other models use enabled.
+    const type = /anthropic\.claude/i.test(modelId) ? 'adaptive' : 'enabled';
+
+    return {type, maxReasoningEffort: mapped};
+  }
+
+  if (reasoning.via === 'budget') {
+    const budget = reasoning.budgets?.[reasoning.levels.indexOf(effort)];
+
+    if (budget !== undefined) {
+      return budget > 0
+        ? {type: 'enabled', budgetTokens: budget}
+        : {type: 'disabled'};
+    }
+
+    return undefined;
+  }
+
+  return {type: effort === 'on' ? 'enabled' : 'disabled'};
 }

@@ -4,6 +4,8 @@ import {join} from 'node:path';
 
 import {
   baseURLProblem,
+  type BedrockAuth,
+  bedrockIamAuthSchema,
   BIFROST_PROVIDER_ID,
   bifrostAdapterForModel,
   bifrostEndpointForAdapter,
@@ -18,6 +20,7 @@ import {
   configFromCatalog,
   configFromCatalogModel,
   configFromCustom,
+  DEFAULT_BEDROCK_REGION,
   DEFAULT_MODELS,
   DEFAULT_SMALL_MODELS,
   endpointPrice,
@@ -35,8 +38,11 @@ import {
   type ModelSubscription,
   modelFastMode,
   modelFromSpec,
+  normalizeBedrockRegion,
   normalizeBifrostGatewayURL,
+  parseBedrockIamAuth,
   parseChatGptOAuth,
+  serializeBedrockIamAuth,
   snapshotCatalog,
   validateCustomHeaders,
   validEffort,
@@ -85,6 +91,7 @@ export const PRESET_PROVIDERS = [
   'openai',
   'google',
   'google-vertex',
+  'amazon-bedrock',
 ] as const;
 
 const CHATGPT_SUBSCRIPTION_EXCLUDED_VARIANT =
@@ -148,6 +155,11 @@ interface StoredCredential {
   /** Vertex AI with Application Default Credentials: the GCP project and region. */
   project?: string;
   location?: string;
+  /** Amazon Bedrock: AWS region (e.g. `us-east-1`) and optional named AWS profile for credential-chain auth. */
+  region?: string;
+  awsProfile?: string;
+  /** Optional preferred model ID to probe first during connection checks (e.g. restricted Bedrock accounts). */
+  probeModelId?: string;
   /** How this credential authenticates: API key, Vertex ADC, or a Claude/ChatGPT subscription. */
   authKind?: CredentialAuthKind;
   /** Connected account email for subscription credentials, when available. */
@@ -838,12 +850,21 @@ export class SettingsStore {
 
       if (plain.startsWith('{')) {
         try {
-          const parsed = chatGptOAuthSchema.safeParse(JSON.parse(plain));
+          const obj = JSON.parse(plain) as unknown;
+          const parsed = chatGptOAuthSchema.safeParse(obj);
 
           if (parsed.success) {
             yield parsed.data.access;
             yield parsed.data.refresh;
             yield parsed.data.idToken;
+          } else {
+            const iam = bedrockIamAuthSchema.safeParse(obj);
+
+            if (iam.success) {
+              yield iam.data.accessKeyId;
+              yield iam.data.secretAccessKey;
+              if (iam.data.sessionToken) yield iam.data.sessionToken;
+            }
           }
         } catch {
           // Not JSON; ignore.
@@ -1184,6 +1205,11 @@ export class SettingsStore {
     }
 
     const apiKey = this.decrypt(this.auth.credentials?.[credential.id]);
+    const bedrock =
+      credential.adapter === 'amazon-bedrock'
+        ? this.bedrockAuthFor(credential)
+        : undefined;
+
     const headers = this.credentialHeaders(credential.id);
     const isBifrost = credential.providerId === BIFROST_PROVIDER_ID;
     const adapter = isBifrost
@@ -1198,7 +1224,11 @@ export class SettingsStore {
     return {
       config: {...model, adapter, baseURL},
       keys: {
-        model: apiKey,
+        ...(credential.adapter === 'amazon-bedrock'
+          ? bedrock
+            ? {bedrock}
+            : {}
+          : {model: apiKey}),
         ...(headers ? {headers} : {}),
         ...(credential.adapter === 'google-vertex' && !apiKey
           ? {project: credential.project, location: credential.location}
@@ -1413,7 +1443,71 @@ export class SettingsStore {
         ? input.location?.trim() || undefined
         : undefined;
 
-    if (adapter === 'google-vertex') {
+    let bedrockAuthKind:
+      | 'bedrock-api-key'
+      | 'bedrock-iam'
+      | 'bedrock-profile'
+      | undefined;
+
+    let region: string | undefined;
+    let awsProfile: string | undefined;
+    let storedSecret: string | undefined = apiKey;
+
+    if (
+      adapter !== 'amazon-bedrock' &&
+      (input.authKind === 'bedrock-api-key' ||
+        input.authKind === 'bedrock-iam' ||
+        input.authKind === 'bedrock-profile')
+    ) {
+      throw new Error(
+        'Bedrock authentication modes are only supported for Amazon Bedrock.',
+      );
+    }
+
+    if (adapter === 'amazon-bedrock') {
+      const accessKeyId = input.accessKeyId?.trim();
+      const secretAccessKey = input.secretAccessKey?.trim();
+      const sessionToken = input.sessionToken?.trim() || undefined;
+
+      bedrockAuthKind =
+        input.authKind === 'bedrock-api-key' ||
+        input.authKind === 'bedrock-iam' ||
+        input.authKind === 'bedrock-profile'
+          ? input.authKind
+          : accessKeyId || secretAccessKey
+            ? 'bedrock-iam'
+            : apiKey
+              ? 'bedrock-api-key'
+              : 'bedrock-profile';
+
+      region = normalizeBedrockRegion(input.region);
+
+      if (bedrockAuthKind === 'bedrock-api-key') {
+        if (!apiKey) throw new Error('Enter a Bedrock API key.');
+        storedSecret = apiKey;
+      } else if (bedrockAuthKind === 'bedrock-iam') {
+        if (!accessKeyId || !secretAccessKey) {
+          throw new Error(
+            'Enter both an AWS Access Key ID and Secret Access Key.',
+          );
+        }
+
+        storedSecret = serializeBedrockIamAuth({
+          accessKeyId,
+          secretAccessKey,
+          ...(sessionToken ? {sessionToken} : {}),
+        });
+      } else {
+        if (!this.ownMachine) {
+          throw new Error(
+            'AWS credential chain / profile authentication is only available on a local desktop host. Use a Bedrock API key or AWS access keys on cloud hosts.',
+          );
+        }
+
+        awsProfile = input.awsProfile?.trim() || undefined;
+        storedSecret = undefined;
+      }
+    } else if (adapter === 'google-vertex') {
       if (!apiKey && !(project && location)) {
         throw new Error(
           'Enter an Express Mode API key, or both a Google Cloud project and location for ADC.',
@@ -1461,10 +1555,19 @@ export class SettingsStore {
       baseURL,
       ...(project ? {project} : {}),
       ...(location ? {location} : {}),
+      ...(bedrockAuthKind ? {authKind: bedrockAuthKind} : {}),
+      ...(region ? {region} : {}),
+      ...(awsProfile ? {awsProfile} : {}),
+      ...(input.probeModelId?.trim()
+        ? {probeModelId: input.probeModelId.trim()}
+        : {}),
     };
 
     this.data.credentials.push(credential);
-    if (apiKey) this.setCredentialKey(credential.id, this.encrypt(apiKey));
+
+    if (storedSecret) {
+      this.setCredentialKey(credential.id, this.encrypt(storedSecret));
+    }
 
     if (normalizedHeaders && Object.keys(normalizedHeaders).length > 0) {
       this.setCredentialHeaders(credential.id, normalizedHeaders);
@@ -1880,11 +1983,41 @@ export class SettingsStore {
     return undefined;
   }
 
+  private bedrockAuthFor(c: StoredCredential): BedrockAuth | undefined {
+    if (c.adapter !== 'amazon-bedrock') return undefined;
+    const region = c.region?.trim() || DEFAULT_BEDROCK_REGION;
+
+    if (c.authKind === 'bedrock-profile') {
+      if (!this.ownMachine || !c.region?.trim()) return undefined;
+
+      return {
+        kind: 'profile',
+        region,
+        ...(c.awsProfile?.trim() ? {profile: c.awsProfile.trim()} : {}),
+      };
+    }
+
+    const stored = this.decrypt(this.auth.credentials?.[c.id]);
+    if (!stored) return undefined;
+
+    if (c.authKind === 'bedrock-iam') {
+      const iam = parseBedrockIamAuth(stored);
+
+      return iam ? {kind: 'iam', ...iam, region} : undefined;
+    }
+
+    return {kind: 'api-key', apiKey: stored, region};
+  }
+
   private credentialHasAuth(id: string): boolean {
     const c = this.data.credentials.find(x => x.id === id);
 
     if (this.isSubscriptionCredential(c)) {
       return Boolean(this.subscriptionFor(c));
+    }
+
+    if (c?.adapter === 'amazon-bedrock') {
+      return Boolean(this.bedrockAuthFor(c));
     }
 
     if (this.decrypt(this.auth.credentials?.[id])) return true;
@@ -1906,7 +2039,7 @@ export class SettingsStore {
       }
     }
 
-    return `${c.authKind ?? ''}\n${this.auth.credentials?.[c.id]}\n${this.auth.credentialHeaders?.[c.id] ?? ''}\n${c.baseURL ?? ''}\n${c.configDir ?? ''}\n${c.project ?? ''}\n${c.location ?? ''}`;
+    return `${c.authKind ?? ''}\n${this.auth.credentials?.[c.id]}\n${this.auth.credentialHeaders?.[c.id] ?? ''}\n${c.baseURL ?? ''}\n${c.configDir ?? ''}\n${c.project ?? ''}\n${c.location ?? ''}\n${c.region ?? ''}\n${c.awsProfile ?? ''}`;
   }
 
   updateCredential(id: string, u: CredentialUpdate): void {
@@ -1961,7 +2094,11 @@ export class SettingsStore {
         const problem = normalized ? baseURLProblem(normalized) : null;
         if (problem) throw new Error(problem);
         // Otherwise the stored key could be pointed at a server it was never meant for.
-        if (this.decrypt(this.auth.credentials?.[id]) && !u.apiKey?.trim())
+        const hasReplacementSecret =
+          Boolean(u.apiKey?.trim()) ||
+          Boolean(u.accessKeyId?.trim() && u.secretAccessKey?.trim());
+
+        if (this.decrypt(this.auth.credentials?.[id]) && !hasReplacementSecret)
           throw new Error(
             "Enter the key again when changing a credential's endpoint.",
           );
@@ -2039,8 +2176,105 @@ export class SettingsStore {
       }
     }
 
+    if (credential.adapter === 'amazon-bedrock') {
+      const targetAuthKind = u.authKind ?? credential.authKind;
+
+      if (targetAuthKind === 'bedrock-profile' && !this.ownMachine) {
+        throw new Error(
+          'AWS credential chain / profile authentication is only available on a local desktop host. Use a Bedrock API key or AWS access keys on cloud hosts.',
+        );
+      }
+
+      if (u.region !== undefined) {
+        const next = normalizeBedrockRegion(u.region);
+
+        if (next !== credential.region) {
+          credential.region = next;
+          delete credential.check;
+        }
+      }
+
+      if (u.awsProfile !== undefined) {
+        const next = u.awsProfile.trim() || undefined;
+
+        if (next !== credential.awsProfile) {
+          credential.awsProfile = next;
+          delete credential.check;
+        }
+      }
+
+      const iamFieldProvided =
+        u.accessKeyId !== undefined ||
+        u.secretAccessKey !== undefined ||
+        u.sessionToken !== undefined;
+
+      if (u.authKind === 'bedrock-profile') {
+        credential.authKind = 'bedrock-profile';
+        if (!credential.region) credential.region = DEFAULT_BEDROCK_REGION;
+        this.setCredentialKey(id, undefined);
+        delete credential.check;
+        this.available = undefined;
+      } else if (u.authKind === 'bedrock-iam' || iamFieldProvided) {
+        const existingIam = parseBedrockIamAuth(
+          this.decrypt(this.auth.credentials?.[id]),
+        );
+
+        const accessKeyId =
+          u.accessKeyId !== undefined
+            ? u.accessKeyId.trim()
+            : (existingIam?.accessKeyId ?? '');
+
+        const secretAccessKey =
+          u.secretAccessKey !== undefined
+            ? u.secretAccessKey.trim()
+            : (existingIam?.secretAccessKey ?? '');
+
+        const sessionToken =
+          u.sessionToken !== undefined
+            ? u.sessionToken.trim() || undefined
+            : existingIam?.sessionToken;
+
+        if (!accessKeyId || !secretAccessKey) {
+          throw new Error(
+            'Enter both an AWS Access Key ID and Secret Access Key.',
+          );
+        }
+
+        credential.authKind = 'bedrock-iam';
+        delete credential.awsProfile;
+        if (!credential.region) credential.region = DEFAULT_BEDROCK_REGION;
+        this.setCredentialKey(
+          id,
+          this.encrypt(
+            serializeBedrockIamAuth({
+              accessKeyId,
+              secretAccessKey,
+              ...(sessionToken ? {sessionToken} : {}),
+            }),
+          ),
+        );
+
+        delete credential.check;
+        this.available = undefined;
+      } else if (u.authKind === 'bedrock-api-key') {
+        if (!trimmedApiKey && credential.authKind !== 'bedrock-api-key') {
+          throw new Error('Enter a Bedrock API key.');
+        }
+
+        credential.authKind = 'bedrock-api-key';
+        delete credential.awsProfile;
+        if (!credential.region) credential.region = DEFAULT_BEDROCK_REGION;
+      }
+    }
+
     if (u.apiKey !== undefined) {
       if (trimmedApiKey) {
+        if (credential.adapter === 'amazon-bedrock') {
+          credential.authKind = 'bedrock-api-key';
+          delete credential.awsProfile;
+          if (!credential.region) credential.region = DEFAULT_BEDROCK_REGION;
+        }
+
         this.setCredentialKey(id, this.encrypt(trimmedApiKey));
         delete credential.check;
         delete credential.discoveredModelIds;
@@ -2643,6 +2877,8 @@ export class SettingsStore {
         baseURL: c.baseURL,
         ...(c.project ? {project: c.project} : {}),
         ...(c.location ? {location: c.location} : {}),
+        ...(c.region ? {region: c.region} : {}),
+        ...(c.awsProfile ? {awsProfile: c.awsProfile} : {}),
         ...(headers ? {headers} : {}),
         ...(c.authKind ? {authKind: c.authKind} : {}),
         ...(c.accountEmail ? {accountEmail: c.accountEmail} : {}),
@@ -2690,15 +2926,7 @@ export class SettingsStore {
     const models: ModelSummary[] = available.map(config => {
       const credential = credentials.find(c => c.id === config.credentialId);
       const found = credential
-        ? credential.hasKey ||
-          (credential.adapter === 'google-vertex' &&
-            credential.project &&
-            credential.location) ||
-          (isKeylessOpenAICompatible(
-            credential.providerId,
-            credential.adapter,
-          ) &&
-            Boolean(credential.baseURL))
+        ? this.credentialHasAuth(credential.id)
         : findApiKey(config);
 
       return {
@@ -2832,16 +3060,50 @@ export class SettingsStore {
       credential.adapter === 'google-vertex' &&
       Boolean(credential.project && credential.location);
 
+    const bedrock =
+      credential.adapter === 'amazon-bedrock'
+        ? this.bedrockAuthFor(credential)
+        : undefined;
+
     const isKeylessCustom =
       isKeylessOpenAICompatible(credential.providerId, credential.adapter) &&
       Boolean(credential.baseURL);
 
-    if (!subscription && !apiKey && !hasAdc && !isKeylessCustom)
+    if (!subscription && !apiKey && !hasAdc && !bedrock && !isKeylessCustom)
       return undefined;
     const provider = catalog[credential.providerId];
 
-    const model =
-      this.data.models.find(m => m.credentialId === id) ??
+    const boundModel = this.data.models.find(m => m.credentialId === id);
+
+    const explicitProbeModel =
+      !boundModel && credential.probeModelId
+        ? (configFromCatalog(
+            catalog,
+            credential.providerId,
+            credential.probeModelId,
+          ) ??
+          (provider
+            ? {
+                id: `${credential.providerId}/${credential.probeModelId}`,
+                source: 'catalog' as const,
+                providerId: credential.providerId,
+                providerName: provider.name,
+                modelId: credential.probeModelId,
+                name: credential.probeModelId,
+                adapter: credential.adapter,
+                baseURL: credential.baseURL,
+                envKey: provider.env[0],
+                contextWindow: 200_000,
+                maxOutput: 0,
+                reasoning: null,
+                effort: null,
+              }
+            : undefined))
+        : undefined;
+
+    const resolvedModel =
+      boundModel ??
+      explicitProbeModel ??
       [
         credential.subscriptionModelIds?.[0],
         ...(credential.authKind === 'chatgpt-subscription'
@@ -2863,24 +3125,29 @@ export class SettingsStore {
         )
         .find(m => m?.adapter === credential.adapter);
 
-    if (!model) return undefined;
+    if (!resolvedModel) return undefined;
 
     const headers = this.credentialHeaders(id);
 
     return {
-      config: {...model, baseURL: credential.baseURL},
+      config: {...resolvedModel, baseURL: credential.baseURL},
       keys: subscription
         ? {subscription}
-        : {
-            ...(apiKey
-              ? {model: apiKey}
-              : hasAdc
-                ? {project: credential.project, location: credential.location}
-                : isKeylessCustom
-                  ? {keyless: true}
-                  : {}),
-            ...(headers ? {headers} : {}),
-          },
+        : bedrock
+          ? {
+              bedrock,
+              ...(headers ? {headers} : {}),
+            }
+          : {
+              ...(apiKey
+                ? {model: apiKey}
+                : hasAdc
+                  ? {project: credential.project, location: credential.location}
+                  : isKeylessCustom
+                    ? {keyless: true}
+                    : {}),
+              ...(headers ? {headers} : {}),
+            },
       fingerprint: this.credentialFingerprint(credential),
     };
   }

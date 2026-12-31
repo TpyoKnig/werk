@@ -153,6 +153,7 @@ const ROUTE_NAMES: Record<string, string> = {
   gemini: 'Gemini',
   google: 'Google',
   bedrock: 'Bedrock',
+  'amazon-bedrock': 'Bedrock',
   azure: 'Azure',
   xai: 'xAI',
   deepseek: 'DeepSeek',

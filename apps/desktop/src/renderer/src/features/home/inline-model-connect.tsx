@@ -95,6 +95,10 @@ export function InlineModelConnect({
               onAuthModeChange={mc.handleAuthModeChange}
               apiKey={mc.apiKey}
               baseURL={mc.baseURL}
+              bedrockRegion={mc.bedrockRegion}
+              onBedrockRegionChange={mc.setBedrockRegion}
+              bedrockModelId={mc.bedrockModelId}
+              onBedrockModelIdChange={mc.setBedrockModelId}
               claudeConfigDir={mc.claudeConfigDir}
               connectedConfigDir={mc.connectedConfigDir}
               onClaudeConfigDirChange={mc.handleClaudeConfigDirChange}

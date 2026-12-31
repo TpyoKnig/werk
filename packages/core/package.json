@@ -14,12 +14,14 @@
     "memory:eval": "node --import tsx scripts/memory-classify-eval.ts"
   },
   "dependencies": {
+    "@ai-sdk/amazon-bedrock": "^5.0.173",
     "@ai-sdk/anthropic": "^4.0.108",
     "@ai-sdk/deepseek": "^3.0.105",
     "@ai-sdk/google": "^4.0.126",
     "@ai-sdk/google-vertex": "^5.0.146",
     "@ai-sdk/openai": "^4.0.123",
     "@ai-sdk/openai-compatible": "^3.0.94",
+    "@aws-sdk/credential-providers": "^3.1199.0",
     "@n8n-werk/protocol": "workspace:*",
     "@openrouter/ai-sdk-provider": "^3.1.0",
     "ai": "^7.0.181",

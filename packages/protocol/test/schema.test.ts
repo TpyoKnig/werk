@@ -451,11 +451,13 @@ test('adapter ids are the five supported families', () => {
     'openai',
     'google',
     'google-vertex',
+    'amazon-bedrock',
     'openai-compatible',
   ]);
 
   assert.equal(AdapterId.safeParse('google').success, true);
   assert.equal(AdapterId.safeParse('google-vertex').success, true);
+  assert.equal(AdapterId.safeParse('amazon-bedrock').success, true);
   assert.equal(AdapterId.safeParse('bedrock').success, false);
 });
 

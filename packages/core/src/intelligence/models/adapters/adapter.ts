@@ -1,5 +1,6 @@
 import type {LanguageModel} from 'ai';
 
+import type {BedrockAuth} from '../bedrock-auth.ts';
 import type {ModelSubscription} from '../model-config.ts';
 
 /**
@@ -16,6 +17,8 @@ interface AdapterOptions {
   /** Google Cloud project and region for Vertex AI Application Default Credentials. */
   project?: string;
   location?: string;
+  /** Amazon Bedrock authentication and AWS region. */
+  bedrock?: BedrockAuth;
   /** Subscription transport (e.g. local Claude Code CLI or ChatGPT OAuth). */
   subscription?: ModelSubscription;
   /** Whether the OpenAI-compatible server supports json_schema structured outputs. */

@@ -134,10 +134,16 @@ export function applySettings(
       settings.updateCredential(req.credentialId, req.update);
       if (
         req.update.apiKey !== undefined ||
+        req.update.authKind !== undefined ||
         req.update.baseURL !== undefined ||
         req.update.configDir !== undefined ||
         req.update.project !== undefined ||
         req.update.location !== undefined ||
+        req.update.region !== undefined ||
+        req.update.awsProfile !== undefined ||
+        req.update.accessKeyId !== undefined ||
+        req.update.secretAccessKey !== undefined ||
+        req.update.sessionToken !== undefined ||
         req.update.headers !== undefined
       )
         checkSoon = req.credentialId;

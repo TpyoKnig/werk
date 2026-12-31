@@ -54,6 +54,7 @@ function keyPlaceholder(provider: ProviderId): string {
   if (provider === 'anthropic') return 'sk-ant-…';
   if (provider === 'openrouter') return 'sk-or-…';
   if (provider === 'google') return 'AIza…';
+  if (provider === 'amazon-bedrock') return 'ABSK…';
   if (provider === BIFROST) return 'sk-bf-…';
   if (provider === LOCAL || provider === 'ollama' || provider === 'lmstudio')
     return 'optional';
@@ -89,6 +90,10 @@ export function ConnectStep({
   onAuthModeChange,
   apiKey,
   baseURL,
+  bedrockRegion = 'us-east-1',
+  onBedrockRegionChange,
+  bedrockModelId = '',
+  onBedrockModelIdChange,
   claudeConfigDir,
   connectedConfigDir,
   onClaudeConfigDirChange,
@@ -123,6 +128,10 @@ export function ConnectStep({
   onAuthModeChange: (mode: ConnectAuthMode) => void;
   apiKey: string;
   baseURL: string;
+  bedrockRegion?: string;
+  onBedrockRegionChange?: (value: string) => void;
+  bedrockModelId?: string;
+  onBedrockModelIdChange?: (value: string) => void;
   claudeConfigDir?: string;
   connectedConfigDir?: string | null;
   onClaudeConfigDirChange?: (value: string) => void;
@@ -271,6 +280,9 @@ export function ConnectStep({
     !useClaudeCliConfig &&
     (provider === LOCAL || isLocalProvider || isBifrost);
 
+  const isBedrock =
+    !useSubscription && !useClaudeCliConfig && provider === 'amazon-bedrock';
+
   const effectiveKeyUrl = isBifrost ? bifrostVirtualKeysURL(baseURL) : keyUrl;
 
   let keyLabel = `${providerName} API key`;
@@ -290,7 +302,8 @@ export function ConnectStep({
       ? !busy
       : !busy &&
         (Boolean(apiKey.trim()) || isOptionalKey) &&
-        (!needsBaseURL || Boolean(baseURL.trim()));
+        (!needsBaseURL || Boolean(baseURL.trim())) &&
+        (!isBedrock || Boolean(bedrockRegion.trim()));
 
   return (
     <div
@@ -917,6 +930,73 @@ export function ConnectStep({
                     </a>
                   )}
                 </div>
+
+                {isBedrock && onBedrockRegionChange && (
+                  <div className="mt-3.5 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label
+                        htmlFor="onboarding-bedrock-region"
+                        className="block text-[12px] text-muted-soft"
+                      >
+                        AWS Region
+                      </label>
+                      <input
+                        id="onboarding-bedrock-region"
+                        list="onboarding-bedrock-regions"
+                        type="text"
+                        value={bedrockRegion}
+                        disabled={locked}
+                        spellCheck={false}
+                        autoComplete="off"
+                        placeholder="us-east-1"
+                        onChange={e => onBedrockRegionChange(e.target.value)}
+                        onKeyDown={e => {
+                          if (e.key === 'Enter' && !connected && canSubmit) {
+                            e.preventDefault();
+                            onConnect();
+                          }
+                        }}
+                        className="mt-1.5 h-9 w-full rounded-lg border border-hairline bg-canvas px-3 font-mono text-[13px] text-ink placeholder:text-muted-soft focus:border-ink focus:outline-none disabled:opacity-50"
+                      />
+                      <datalist id="onboarding-bedrock-regions">
+                        <option value="us-east-1" />
+                        <option value="us-east-2" />
+                        <option value="us-west-2" />
+                        <option value="eu-west-1" />
+                        <option value="eu-central-1" />
+                        <option value="ap-northeast-1" />
+                        <option value="ap-southeast-1" />
+                      </datalist>
+                    </div>
+                    {onBedrockModelIdChange && (
+                      <div>
+                        <label
+                          htmlFor="onboarding-bedrock-model"
+                          className="block text-[12px] text-muted-soft"
+                        >
+                          Model ID (optional)
+                        </label>
+                        <input
+                          id="onboarding-bedrock-model"
+                          type="text"
+                          value={bedrockModelId}
+                          disabled={locked}
+                          spellCheck={false}
+                          autoComplete="off"
+                          placeholder="global.anthropic.claude-sonnet-5-6"
+                          onChange={e => onBedrockModelIdChange(e.target.value)}
+                          onKeyDown={e => {
+                            if (e.key === 'Enter' && !connected && canSubmit) {
+                              e.preventDefault();
+                              onConnect();
+                            }
+                          }}
+                          className="mt-1.5 h-9 w-full rounded-lg border border-hairline bg-canvas px-3 font-mono text-[13px] text-ink placeholder:text-muted-soft focus:border-ink focus:outline-none disabled:opacity-50"
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {needsBaseURL && (
                   <div className="mt-3.5">

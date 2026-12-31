@@ -3,6 +3,7 @@ import type {LanguageModel, streamText} from 'ai';
 
 import {DEFAULT_MODEL_INPUTS} from '../../shared/constants.ts';
 import type {ModelInputs} from '../attachments.ts';
+import {type BedrockAuth, DEFAULT_BEDROCK_REGION} from './bedrock-auth.ts';
 import {BIFROST_PROVIDER_ID, bifrostModelLookup} from './bifrost.ts';
 import {
   type AdapterId,
@@ -130,6 +131,8 @@ export interface ModelKeys {
   /** Google Cloud project and region for Vertex AI Application Default Credentials. */
   project?: string;
   location?: string;
+  /** Amazon Bedrock authentication and AWS region. */
+  bedrock?: BedrockAuth;
   /** Subscription transport (Claude Code CLI or ChatGPT OAuth). */
   subscription?: ModelSubscription;
   /** Explicit opt-in for keyless custom OpenAI-compatible endpoints (e.g. local Ollama/LM Studio). */
@@ -172,6 +175,11 @@ export function findApiKey(
     }
   | {
       key?: undefined;
+      bedrock: BedrockAuth;
+      source: 'model' | 'env';
+    }
+  | {
+      key?: undefined;
       subscription: ModelSubscription;
       source: 'model';
     }
@@ -191,6 +199,10 @@ export function findApiKey(
     return {subscription: keys.subscription, source: 'model'};
   }
 
+  if (config.adapter === 'amazon-bedrock' && keys.bedrock) {
+    return {bedrock: keys.bedrock, source: 'model'};
+  }
+
   if (keys.model) return {key: keys.model, source: 'model'};
 
   if (config.adapter === 'google-vertex' && keys.project && keys.location) {
@@ -206,6 +218,42 @@ export function findApiKey(
     const project = env.GOOGLE_VERTEX_PROJECT;
     const location = env.GOOGLE_VERTEX_LOCATION;
     if (project && location) return {project, location, source: 'env'};
+
+    return undefined;
+  }
+
+  if (config.adapter === 'amazon-bedrock') {
+    const region =
+      env.AWS_REGION?.trim() ||
+      env.AWS_DEFAULT_REGION?.trim() ||
+      DEFAULT_BEDROCK_REGION;
+
+    const bearer = env.AWS_BEARER_TOKEN_BEDROCK?.trim();
+
+    if (bearer) {
+      return {
+        bedrock: {kind: 'api-key', apiKey: bearer, region},
+        source: 'env',
+      };
+    }
+
+    const accessKeyId = env.AWS_ACCESS_KEY_ID?.trim();
+    const secretAccessKey = env.AWS_SECRET_ACCESS_KEY?.trim();
+
+    if (accessKeyId && secretAccessKey) {
+      const sessionToken = env.AWS_SESSION_TOKEN?.trim() || undefined;
+
+      return {
+        bedrock: {
+          kind: 'iam',
+          accessKeyId,
+          secretAccessKey,
+          ...(sessionToken ? {sessionToken} : {}),
+          region,
+        },
+        source: 'env',
+      };
+    }
 
     return undefined;
   }
@@ -401,6 +449,7 @@ export const DEFAULT_MODELS: Record<string, string> = {
   openai: 'gpt-5.5',
   google: 'gemini-4-hydrogen',
   'google-vertex': 'gemini-4-hydrogen',
+  'amazon-bedrock': 'global.anthropic.claude-sonnet-5-6',
 };
 
 /**
@@ -412,6 +461,7 @@ export const DEFAULT_SMALL_MODELS: Record<string, string> = {
   openai: 'gpt-6-luna',
   google: 'gemini-3.8-flash',
   'google-vertex': 'gemini-3.8-flash',
+  'amazon-bedrock': 'global.anthropic.claude-haiku-5-5',
 };
 
 /**

@@ -129,6 +129,10 @@ export function Onboarding({
               onAuthModeChange={ob.handleAuthModeChange}
               apiKey={ob.apiKey}
               baseURL={ob.baseURL}
+              bedrockRegion={ob.bedrockRegion}
+              onBedrockRegionChange={ob.setBedrockRegion}
+              bedrockModelId={ob.bedrockModelId}
+              onBedrockModelIdChange={ob.setBedrockModelId}
               claudeConfigDir={ob.claudeConfigDir}
               connectedConfigDir={ob.connectedConfigDir}
               onClaudeConfigDirChange={ob.handleClaudeConfigDirChange}

@@ -1,6 +1,7 @@
 import type {AdapterId} from '@n8n-werk/protocol';
 
 import type {Adapter} from './adapter.ts';
+import {amazonBedrock} from './amazon-bedrock.ts';
 import {anthropic} from './anthropic.ts';
 import {deepseek} from './deepseek.ts';
 import {googleVertex} from './google-vertex.ts';
@@ -14,6 +15,7 @@ export const adapters: Record<AdapterId, Adapter> = {
   openai,
   google,
   'google-vertex': googleVertex,
+  'amazon-bedrock': amazonBedrock,
   'openai-compatible': openaiCompatible,
 };
 

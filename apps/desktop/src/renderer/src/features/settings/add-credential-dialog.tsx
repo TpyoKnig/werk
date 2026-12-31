@@ -61,11 +61,24 @@ const PINNED = [
   'openai',
   'google',
   'google-vertex',
+  'amazon-bedrock',
   'openrouter',
   'bifrost',
   'ollama',
   'lmstudio',
 ];
+
+const BEDROCK_REGIONS = [
+  'us-east-1',
+  'us-east-2',
+  'us-west-2',
+  'eu-west-1',
+  'eu-central-1',
+  'ap-northeast-1',
+  'ap-southeast-1',
+  'ap-southeast-2',
+  'ca-central-1',
+] as const;
 
 const ADAPTERS: {value: AdapterId; label: string}[] = [
   {value: 'openai-compatible', label: 'OpenAI-compatible'},
@@ -73,6 +86,7 @@ const ADAPTERS: {value: AdapterId; label: string}[] = [
   {value: 'anthropic', label: 'Anthropic'},
   {value: 'google', label: 'Google (Gemini API)'},
   {value: 'google-vertex', label: 'Google Vertex AI'},
+  {value: 'amazon-bedrock', label: 'Amazon Bedrock'},
 ];
 
 /**
@@ -111,6 +125,15 @@ export function AddCredentialDialog({
   ]);
 
   const [vertexAuth, setVertexAuth] = useState<'adc' | 'api-key'>('adc');
+  const [bedrockAuth, setBedrockAuth] = useState<
+    'bedrock-api-key' | 'bedrock-iam' | 'bedrock-profile'
+  >('bedrock-api-key');
+
+  const [region, setRegion] = useState('us-east-1');
+  const [awsProfile, setAwsProfile] = useState('');
+  const [accessKeyId, setAccessKeyId] = useState('');
+  const [secretAccessKey, setSecretAccessKey] = useState('');
+  const [sessionToken, setSessionToken] = useState('');
   const [subscriptionAuth, setSubscriptionAuth] = useState<
     'subscription' | 'claude-cli-config' | 'api-key'
   >(initialAuthMode);
@@ -212,6 +235,18 @@ export function AddCredentialDialog({
   const effectiveAdapter = custom ? adapter : (provider?.adapter ?? 'openai');
   const isVertex = effectiveAdapter === 'google-vertex';
   const useAdc = isVertex && vertexAuth === 'adc';
+  const isBedrock = effectiveAdapter === 'amazon-bedrock';
+  const bedrockAuthOptions = useMemo(
+    () => [
+      {value: 'bedrock-api-key', label: 'Bedrock API key'},
+      {value: 'bedrock-iam', label: 'AWS access keys'},
+      ...(local()
+        ? [{value: 'bedrock-profile', label: 'AWS credential chain / profile'}]
+        : []),
+    ],
+    [],
+  );
+
   const needsURL = effectiveAdapter === 'openai-compatible';
   const optionalKey =
     (custom || isLocal) && effectiveAdapter === 'openai-compatible';
@@ -245,6 +280,10 @@ export function AddCredentialDialog({
     setProviderId(id);
     setBaseURL('');
     setConfigDir('');
+    setAccessKeyId('');
+    setSecretAccessKey('');
+    setSessionToken('');
+    setAwsProfile('');
 
     if (id !== 'anthropic' && subscriptionAuth === 'claude-cli-config') {
       setSubscriptionAuth('api-key');
@@ -257,6 +296,14 @@ export function AddCredentialDialog({
   const effectiveBaseURL =
     baseURL.trim() || (isLocal ? (provider?.baseURL ?? '') : '');
 
+  const bedrockValid =
+    Boolean(region.trim()) &&
+    (bedrockAuth === 'bedrock-api-key'
+      ? Boolean(apiKey.trim())
+      : bedrockAuth === 'bedrock-iam'
+        ? Boolean(accessKeyId.trim() && secretAccessKey.trim())
+        : local());
+
   const valid = useManualChatGpt
     ? manual.pending
       ? Boolean(manual.callbackUrl.trim()) && !manual.busy
@@ -265,9 +312,11 @@ export function AddCredentialDialog({
       ? !signingIn
       : useClaudeCliConfig
         ? true
-        : (useAdc
-            ? Boolean(project.trim() && location.trim())
-            : optionalKey || Boolean(apiKey.trim())) &&
+        : (isBedrock
+            ? bedrockValid
+            : useAdc
+              ? Boolean(project.trim() && location.trim())
+              : optionalKey || Boolean(apiKey.trim())) &&
           ((!custom && !isBifrost && !isLocal) ||
             (!needsURL && !isBifrost) ||
             Boolean(effectiveBaseURL)) &&
@@ -392,11 +441,29 @@ export function AddCredentialDialog({
         adapter: custom ? adapter : undefined,
         baseURL: effectiveBaseURL || undefined,
         ...(customHeaders ? {headers: customHeaders} : {}),
-        ...(useAdc
-          ? {project: project.trim(), location: location.trim()}
-          : optionalKey
-            ? {apiKey: apiKey.trim() || undefined}
-            : {apiKey}),
+        ...(isBedrock
+          ? {
+              authKind: bedrockAuth,
+              region: region.trim(),
+              ...(bedrockAuth === 'bedrock-api-key'
+                ? {apiKey: apiKey.trim()}
+                : bedrockAuth === 'bedrock-iam'
+                  ? {
+                      accessKeyId: accessKeyId.trim(),
+                      secretAccessKey: secretAccessKey.trim(),
+                      ...(sessionToken.trim()
+                        ? {sessionToken: sessionToken.trim()}
+                        : {}),
+                    }
+                  : awsProfile.trim()
+                    ? {awsProfile: awsProfile.trim()}
+                    : {}),
+            }
+          : useAdc
+            ? {project: project.trim(), location: location.trim()}
+            : optionalKey
+              ? {apiKey: apiKey.trim() || undefined}
+              : {apiKey}),
       });
 
       onClose();
@@ -679,6 +746,66 @@ export function AddCredentialDialog({
                 </Select>
               </Field>
             )}
+            {isBedrock && (
+              <Field>
+                <div className="flex items-center gap-1.5">
+                  <FieldLabel htmlFor="credential-bedrock-auth">
+                    Authentication
+                  </FieldLabel>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <span
+                          className="text-muted-ink transition-colors hover:text-ink"
+                          aria-label="About this authentication method"
+                        />
+                      }
+                    >
+                      <InfoIcon className="size-3.5" />
+                    </TooltipTrigger>
+                    <TooltipContent
+                      side="right"
+                      className="max-w-64 leading-relaxed"
+                    >
+                      <span>
+                        {bedrockAuth === 'bedrock-api-key'
+                          ? 'Authenticates with a short- or long-term Amazon Bedrock API key (bearer token).'
+                          : bedrockAuth === 'bedrock-iam'
+                            ? 'Signs requests with AWS SigV4 using IAM access keys (and optional STS session token).'
+                            : 'Uses your local AWS credential chain (~/.aws/credentials, ~/.aws/config, or aws sso login).'}
+                      </span>
+                    </TooltipContent>
+                  </Tooltip>
+                </div>
+                <Select
+                  value={bedrockAuth}
+                  onValueChange={value =>
+                    value &&
+                    setBedrockAuth(
+                      value as
+                        | 'bedrock-api-key'
+                        | 'bedrock-iam'
+                        | 'bedrock-profile',
+                    )
+                  }
+                  items={bedrockAuthOptions}
+                >
+                  <SelectTrigger
+                    id="credential-bedrock-auth"
+                    className="w-full"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {bedrockAuthOptions.map(opt => (
+                      <SelectItem key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+            )}
             {isVertex && (
               <Field>
                 <div className="flex items-center gap-1.5">
@@ -848,6 +975,144 @@ export function AddCredentialDialog({
                       />
                     </Field>
                   </>
+                )}
+              </>
+            ) : isBedrock ? (
+              <>
+                <Field>
+                  <FieldLabel htmlFor="credential-bedrock-region">
+                    AWS Region
+                  </FieldLabel>
+                  <Input
+                    id="credential-bedrock-region"
+                    list="bedrock-region-options"
+                    className="h-8 font-mono type-small"
+                    placeholder="us-east-1"
+                    value={region}
+                    onChange={e => setRegion(e.target.value)}
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                  <datalist id="bedrock-region-options">
+                    {BEDROCK_REGIONS.map(r => (
+                      <option key={r} value={r} />
+                    ))}
+                  </datalist>
+                </Field>
+                {bedrockAuth === 'bedrock-api-key' ? (
+                  <Field>
+                    <div className="flex items-center gap-1.5">
+                      <FieldLabel
+                        htmlFor="credential-key"
+                        className="type-small font-medium text-ink"
+                      >
+                        Bedrock API key
+                      </FieldLabel>
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <span
+                              className="text-muted-ink transition-colors hover:text-ink"
+                              aria-label="How your key is stored"
+                            />
+                          }
+                        >
+                          <ShieldCheckIcon className="size-3.5" />
+                        </TooltipTrigger>
+                        <TooltipContent
+                          side="right"
+                          className="max-w-64 leading-relaxed"
+                        >
+                          <span>
+                            {local()
+                              ? 'Encrypted with your OS keychain. Synced encrypted to your Cloud account when signed in.'
+                              : 'Saved encrypted in your account.'}
+                          </span>
+                        </TooltipContent>
+                      </Tooltip>
+                    </div>
+                    <Input
+                      id="credential-key"
+                      type="password"
+                      className="h-8 font-mono type-small"
+                      placeholder="ABSK..."
+                      value={apiKey}
+                      onChange={e => setApiKey(e.target.value)}
+                      autoComplete="off"
+                      spellCheck={false}
+                      autoFocus
+                    />
+                  </Field>
+                ) : bedrockAuth === 'bedrock-iam' ? (
+                  <>
+                    <Field>
+                      <FieldLabel htmlFor="credential-aws-access-key">
+                        AWS Access Key ID
+                      </FieldLabel>
+                      <Input
+                        id="credential-aws-access-key"
+                        className="h-8 font-mono type-small"
+                        placeholder="AKIA..."
+                        value={accessKeyId}
+                        onChange={e => setAccessKeyId(e.target.value)}
+                        autoComplete="off"
+                        spellCheck={false}
+                        autoFocus
+                      />
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="credential-aws-secret-key">
+                        AWS Secret Access Key
+                      </FieldLabel>
+                      <Input
+                        id="credential-aws-secret-key"
+                        type="password"
+                        className="h-8 font-mono type-small"
+                        placeholder="Paste your secret access key"
+                        value={secretAccessKey}
+                        onChange={e => setSecretAccessKey(e.target.value)}
+                        autoComplete="off"
+                        spellCheck={false}
+                      />
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="credential-aws-session-token">
+                        Session token (optional)
+                      </FieldLabel>
+                      <Input
+                        id="credential-aws-session-token"
+                        type="password"
+                        className="h-8 font-mono type-small"
+                        placeholder="Only needed for temporary STS credentials"
+                        value={sessionToken}
+                        onChange={e => setSessionToken(e.target.value)}
+                        autoComplete="off"
+                        spellCheck={false}
+                      />
+                    </Field>
+                  </>
+                ) : (
+                  <Field>
+                    <FieldLabel htmlFor="credential-aws-profile">
+                      AWS profile (optional)
+                    </FieldLabel>
+                    <Input
+                      id="credential-aws-profile"
+                      className="h-8 font-mono type-small"
+                      placeholder="default"
+                      value={awsProfile}
+                      onChange={e => setAwsProfile(e.target.value)}
+                      autoComplete="off"
+                      spellCheck={false}
+                      autoFocus
+                    />
+                    <p className="type-caption text-muted-ink">
+                      Leave blank to use the default AWS credential chain (
+                      <code className="font-mono">~/.aws/credentials</code>,{' '}
+                      <code className="font-mono">aws sso login</code>, or
+                      environment variables).
+                    </p>
+                  </Field>
                 )}
               </>
             ) : useAdc ? (

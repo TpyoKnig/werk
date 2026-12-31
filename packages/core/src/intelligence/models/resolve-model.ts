@@ -44,7 +44,9 @@ export function resolveModel(
     throw new Error(
       config.adapter === 'google-vertex'
         ? `No API key or Google Cloud project/location for ${config.providerName}.`
-        : `No API key for ${config.providerName}.`,
+        : config.adapter === 'amazon-bedrock'
+          ? `No API key or AWS credentials for ${config.providerName}.`
+          : `No API key for ${config.providerName}.`,
     );
   }
 
@@ -136,6 +138,7 @@ export function resolveModel(
       apiKey: found.key,
       project: 'project' in found ? found.project : undefined,
       location: 'location' in found ? found.location : undefined,
+      bedrock: 'bedrock' in found ? found.bedrock : undefined,
       subscription,
       baseURL,
       headers,

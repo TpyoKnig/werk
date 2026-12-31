@@ -53,6 +53,7 @@ export const AdapterId = z.enum([
   'openai',
   'google',
   'google-vertex',
+  'amazon-bedrock',
   'openai-compatible',
 ]);
 export type AdapterId = z.infer<typeof AdapterId>;
@@ -163,6 +164,9 @@ export type CredentialStatus = z.infer<typeof CredentialStatus>;
 export const CredentialAuthKind = z.enum([
   'api-key',
   'vertex-adc',
+  'bedrock-api-key',
+  'bedrock-iam',
+  'bedrock-profile',
   'claude-subscription',
   'claude-cli-config',
   'chatgpt-subscription',
@@ -184,6 +188,9 @@ export const CredentialSummary = z.object({
   /** Vertex AI with Application Default Credentials: the GCP project and location. */
   project: z.string().optional(),
   location: z.string().optional(),
+  /** Amazon Bedrock: the AWS region (e.g. `us-east-1`) and optional named AWS profile for credential-chain auth. */
+  region: z.string().optional(),
+  awsProfile: z.string().optional(),
   /** Custom HTTP headers sent with requests for this credential. Encrypted on disk; editable in Settings. */
   headers: CustomHeaders.optional(),
   /** How this credential authenticates: API key, Vertex ADC, or a Claude/ChatGPT subscription. */
@@ -422,15 +429,32 @@ export const CredentialInput = z.strictObject({
   providerId: Id,
   /** Only used when `providerId` is "custom". */
   adapter: AdapterId.optional(),
-  /** Explicit auth kind for local CLI config credentials; defaults to API key / Vertex ADC. */
-  authKind: z.enum(['api-key', 'claude-cli-config']).optional(),
+  /** Explicit auth kind for Bedrock or local CLI config credentials; defaults to API key / Vertex ADC. */
+  authKind: z
+    .enum([
+      'api-key',
+      'claude-cli-config',
+      'bedrock-api-key',
+      'bedrock-iam',
+      'bedrock-profile',
+    ])
+    .optional(),
   baseURL: url.optional(),
   /** Optional Claude Code configuration directory (`CLAUDE_CONFIG_DIR`) for `claude-cli-config`. */
   configDir: text(1024).optional(),
   /** Vertex AI with Application Default Credentials: the GCP project and location (e.g. `global`, `us-central1`). */
   project: text(200).optional(),
   location: text(100).optional(),
-  /** Required to save (except Vertex AI with ADC or `claude-cli-config`); absent in a proposal whose client asks the user for it. */
+  /** Amazon Bedrock: AWS region (e.g. `us-east-1`) and optional named AWS profile (`bedrock-profile`). */
+  region: text(100).optional(),
+  awsProfile: text(200).optional(),
+  /** Optional catalog/provider model ID to probe first when testing this credential (e.g. restricted Bedrock access). */
+  probeModelId: text(200).optional(),
+  /** Amazon Bedrock IAM credentials (`bedrock-iam`). Never returned in `CredentialSummary`. */
+  accessKeyId: apiKey.optional(),
+  secretAccessKey: apiKey.optional(),
+  sessionToken: apiKey.optional(),
+  /** Required to save (except Vertex AI with ADC, Bedrock IAM/profile, or `claude-cli-config`); absent in a proposal whose client asks the user for it. */
   apiKey: apiKey.optional(),
   /** Custom HTTP headers sent with every request for this credential. */
   headers: CustomHeaders.optional(),
@@ -439,11 +463,22 @@ export type CredentialInput = z.infer<typeof CredentialInput>;
 
 export const CredentialUpdate = z.strictObject({
   name: text(200).optional(),
+  /** Switches Bedrock auth mode on an existing Bedrock credential. */
+  authKind: z
+    .enum(['bedrock-api-key', 'bedrock-iam', 'bedrock-profile'])
+    .optional(),
   baseURL: url.optional(),
   /** Replaces or clears (empty string) the optional `CLAUDE_CONFIG_DIR` for `claude-cli-config`. */
   configDir: text(1024).optional(),
   project: text(200).optional(),
   location: text(100).optional(),
+  region: text(100).optional(),
+  /** Replaces or clears (empty string) the optional named AWS profile for `bedrock-profile`. */
+  awsProfile: text(200).optional(),
+  /** Amazon Bedrock IAM credentials (`bedrock-iam`). Pass empty `sessionToken` to clear a stored session token. */
+  accessKeyId: apiKey.optional(),
+  secretAccessKey: apiKey.optional(),
+  sessionToken: apiKey.optional(),
   /** A non-empty string replaces the key; empty string clears it (e.g. switching Vertex AI to ADC). */
   apiKey: apiKey.optional(),
   /** Replaces the credential's custom HTTP headers; pass `{}` to clear them. */
@@ -601,12 +636,18 @@ export function carriesApiKey(req: SettingsRequest): boolean {
   if (req.type === 'settings.addCredential')
     return Boolean(
       req.credential.apiKey ||
+      req.credential.accessKeyId ||
+      req.credential.secretAccessKey ||
+      req.credential.sessionToken ||
       (req.credential.headers &&
         Object.keys(req.credential.headers).length > 0),
     );
   if (req.type === 'settings.updateCredential')
     return Boolean(
       req.update.apiKey ||
+      req.update.accessKeyId ||
+      req.update.secretAccessKey ||
+      req.update.sessionToken ||
       (req.update.headers && Object.keys(req.update.headers).length > 0),
     );
 
