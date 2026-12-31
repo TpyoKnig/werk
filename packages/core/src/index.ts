@@ -387,6 +387,7 @@ export {
   type RunScriptOptions,
   runScriptTool,
 } from './control/capabilities/tools/run-script.ts';
+export {forbidInProcessScriptWorkers} from './control/capabilities/tools/script/worker-runner.ts';
 export {
   catalogTools,
   type ToolNamespace,

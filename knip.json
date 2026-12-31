@@ -21,7 +21,7 @@
       "entry": ["scripts/*.mjs"]
     },
     "apps/server": {
-      "entry": ["compat/{app,serve}.ts"]
+      "entry": ["compat/{app,serve}.ts", "src/box.ts"]
     },
     "apps/desktop": {
       "entry": ["scripts/*.{cjs,mjs}"],

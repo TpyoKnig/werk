@@ -246,6 +246,7 @@ export function settingsHandlers(
               })()
             : undefined;
 
+        settings.refuseFlags(rest.featureFlags);
         settings.update(rest);
 
         if (rest.telemetryEnabled !== undefined) {

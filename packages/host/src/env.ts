@@ -201,6 +201,12 @@ export interface HostEnv {
    */
   cloudOnly?: boolean;
   /**
+   * Set when commands run in a sandbox apart from this process (the server's box): nothing an agent or the user writes
+   * may run here. `run_script` runs its scripts in the box; Mods, browser scripts and workspace scripts and hooks are
+   * off.
+   */
+  sandboxOnly?: boolean;
+  /**
    * The machine the host runs on belongs to its one user, so sign-ins made there (such as Claude Code's) are theirs to
    * use. Defaults to true unless `cloudOnly`; an accounts server's machine belongs to no one user.
    */

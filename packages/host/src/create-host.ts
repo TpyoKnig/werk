@@ -1,6 +1,10 @@
 import {join} from 'node:path';
 
-import {BIFROST_PROVIDER_ID, isLocalProvider} from '@n8n-werk/core';
+import {
+  BIFROST_PROVIDER_ID,
+  forbidInProcessScriptWorkers,
+  isLocalProvider,
+} from '@n8n-werk/core';
 import {HostError} from '@n8n-werk/protocol/host-api/errors';
 
 import {AppContext} from './app-context';
@@ -325,6 +329,18 @@ export async function createHost({
     processSocket,
   );
 
+  // Workspace scripts and hooks are the user's own commands, run on this process's machine.
+  if (env.sandboxOnly)
+    context.scripts.refusal =
+      'Workspace scripts and hooks run inside the server, so they are off while agents work in a sandbox box.';
+
+  // What an agent writes for `run_script` may not run in this process: whichever tool would start it here fails.
+  const allowScripts = env.sandboxOnly
+    ? forbidInProcessScriptWorkers(
+        'This server runs agents’ code in its sandbox box only, and this script could not be started there.',
+      )
+    : undefined;
+
   context.catalogPolicy = catalogPolicy;
   if (catalogPolicy === 'on-demand') await context.loadCachedCatalog();
   // Cloud may have been turned off since the app last ran with a thread open there.
@@ -586,8 +602,13 @@ export async function createHost({
           1_000,
         );
       } finally {
-        await processSocket?.close();
-        await kept.close();
+        try {
+          await processSocket?.close();
+          await kept.close();
+        } finally {
+          // Whether or not they closed: nothing of this host is left to keep out of the process.
+          allowScripts?.();
+        }
       }
     },
   };
