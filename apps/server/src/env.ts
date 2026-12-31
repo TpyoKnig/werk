@@ -298,17 +298,15 @@ function botOnlySandboxes(dataDir: string): SandboxFactory {
 
 /**
 /**
- * `env` for a server with a sandbox box (`sandbox: 'box'`). Nothing runs in this container, not even a bot's command:
- * whatever asks for a sandbox here is refused, and the host is told that only the sandbox may run what an agent or the
- * user writes.
+ * `env` for a server with a sandbox box (`sandbox: 'box'`). Nothing runs in this container, not even a bot's command
+ * (bots work in the box too): whatever asks for a sandbox here is refused, and the host is told that only the sandbox
+ * may run what an agent or the user writes.
  */
 export function boxedEnv(env: HostEnv): HostEnv {
   return {
     ...env,
     sandboxes: () => {
-      throw new Error(
-        "This server runs commands in its sandbox box only, so bots can't work here yet.",
-      );
+      throw new Error('This server runs commands in its sandbox box only.');
     },
     sandboxOnly: true,
   };

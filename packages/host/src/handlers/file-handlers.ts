@@ -90,13 +90,17 @@ export function fileHandlers(
   const isCloud = (threadId: string | null) =>
     Boolean(ctx.env.cloudOnly) || store.placement(threadId) === 'cloud';
 
+  /** A bot's folder is on this host, unless the sandbox holds it. */
+  const botIsHere = (workspaceId: string) =>
+    !ctx.env.sandboxOnly && Boolean(ctx.bots?.ofWorkspace(workspaceId));
+
   /** Identifies the active checkout `activeWorkspaceFS()` resolves against, matching the renderer's `fileScope`. */
   function activeFileScope(): string | null {
     const workspaceId = store.activeWorkspaceId;
     if (!workspaceId || !store.workspace(workspaceId)) return null;
     const threadId = store.activeThreadId;
 
-    if (!ctx.bots?.ofWorkspace(workspaceId) && isCloud(threadId)) {
+    if (!botIsHere(workspaceId) && isCloud(threadId)) {
       return `cloud:${workspaceId}:${threadId ?? 'main'}`;
     }
 
@@ -111,7 +115,7 @@ export function fileHandlers(
     if (!workspaceId || !store.workspace(workspaceId)) return null;
     const threadId = store.activeThreadId;
 
-    if (!ctx.bots?.ofWorkspace(workspaceId) && isCloud(threadId)) {
+    if (!botIsHere(workspaceId) && isCloud(threadId)) {
       return new CloudWorkspaceFS(
         ctx.cloud.sandbox(workspaceId, threadId),
         ctx.previewStage,

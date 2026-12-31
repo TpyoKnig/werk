@@ -255,6 +255,13 @@ export async function composeBots(ctx: AppContext): Promise<Bots> {
       if (policyChanged) ctx.broadcastSession(false);
     },
     removePlace: (bot: StoredBot) => {
+      // Where the sandbox holds bots, its folder is its workspace's machine there: noted while the workspace still is.
+      const machineBox = store.workspace(bot.workspaceId)?.cloud?.boxId;
+      // A thread from before workspaces had machines keeps a box of its own, which that machine's end leaves behind.
+      const ownBoxes = store.threads.filter(
+        t => t.workspaceId === bot.workspaceId && t.cloudBoxId,
+      );
+
       if (ctx.threads.status(bot.threadId) === 'running')
         ctx.threads.liveSession(bot.threadId)?.cancel();
 
@@ -286,6 +293,20 @@ export async function composeBots(ctx: AppContext): Promise<Bots> {
         });
 
         ctx.mods?.onWorkspaceDeleted(bot.workspaceId);
+      }
+
+      // Its machine in the sandbox goes with it, and its threads' own boxes, now that its threads are stopped.
+      if (env.sandboxOnly) {
+        const left = (err: unknown) =>
+          console.warn(
+            `[bots] Couldn't delete ${bot.name}'s folder in the sandbox:`,
+            err,
+          );
+
+        void ctx.cloud.destroyMachine(bot.workspaceId, machineBox).catch(left);
+
+        for (const thread of ownBoxes)
+          void ctx.cloud.destroy(thread.id, thread.cloudBoxId).catch(left);
       }
 
       ctx.broadcastWorkspace();
