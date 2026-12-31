@@ -118,6 +118,48 @@ test('a thread’s box whose delete fails is retried in the thread’s own folde
   }
 });
 
+test('deleting a bot removes the box one of its threads kept from before workspace machines', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'loop-sandbox-only-'));
+  const host = await sandboxOnlyHost(dir);
+
+  try {
+    const ctx = host.context;
+    const bot = await host.handlers.saveBot(null, {
+      name: 'Mira',
+      job: 'Keep notes.',
+      mcpServers: [],
+      policy: 'yolo',
+      routines: [],
+    });
+
+    const thread = ctx.store.createThread(bot.workspaceId, 'Old').id;
+    ctx.store.updateThread(thread, {cloudBoxId: 'gone', placement: 'cloud'});
+    // A bot's place needs no git token, in a thread's own box either.
+    await ctx.cloud
+      .sandbox(bot.workspaceId, thread)
+      .writeFile('note.txt', 'mine');
+
+    const own = join(dir, 'machines', thread);
+    assert.equal(existsSync(own), true);
+
+    // Deleted behind the call, like the bot's machine: waited for here.
+    const deleting: Promise<void>[] = [];
+    const destroy = ctx.cloud.destroy.bind(ctx.cloud);
+    t.mock.method(ctx.cloud, 'destroy', (id: string, boxId?: string) => {
+      deleting.push(destroy(id, boxId));
+
+      return deleting.at(-1)!;
+    });
+
+    await host.handlers.deleteBot(bot.id);
+    await Promise.all(deleting);
+    assert.equal(existsSync(own), false);
+  } finally {
+    await host.dispose();
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
 test('where only the sandbox may run code, a script is refused, not run in this process', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'loop-sandbox-only-'));
   const host = await sandboxOnlyHost(dir);
