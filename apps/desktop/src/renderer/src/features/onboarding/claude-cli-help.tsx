@@ -35,7 +35,7 @@ function copy(problem: ClaudeCliProblem): {
         title: 'Claude Code isn’t installed',
         description: local()
           ? 'Claude plan sign-in runs through Claude Code on this computer. Run these in a terminal, then try again.'
-          : 'Claude plan sign-in runs through Claude Code where n8n Werk runs. Run these in a terminal on that machine, then try again.',
+          : 'Claude plan sign-in runs through Claude Code where n8n Werk runs. Run this in a terminal on that machine, then try again.',
         steps: [
           {
             label:
@@ -44,7 +44,8 @@ function copy(problem: ClaudeCliProblem): {
                 : 'Install Claude Code',
             command: ui.claudeInstallCommand,
           },
-          SIGN_IN,
+          // Where n8n Werk runs elsewhere, trying again signs in from here with a pasted code.
+          ...(local() ? [SIGN_IN] : []),
         ],
       };
     }

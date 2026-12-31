@@ -20,11 +20,20 @@ const REQUEST_ERROR = /\binvalid_|\bbad_request|\bcontext_length/i;
 /** The same for a refused key or sign-in, some of which also start with "invalid_": "invalid_api_key", "invalid_grant". */
 const SIGN_IN_ERROR = /api_key|auth|credential|_grant\b|_token\b/i;
 
+/** The same for trouble of the provider's own: "overloaded_error", "rate_limit_exceeded", "api_error", "server_error". */
+const PROVIDER_TROUBLE: readonly [RegExp, number][] = [
+  [/rate_limit/i, 429],
+  [/overloaded/i, 529],
+  [/timeout/i, 504],
+  [/(?:api|server)_error/i, 500],
+];
+
 /** The status an error without one stands for, by what the provider calls it. */
 function statusOf(kind: string): number | undefined {
   if (SIGN_IN_ERROR.test(kind)) return 401;
+  if (REQUEST_ERROR.test(kind)) return 400;
 
-  return REQUEST_ERROR.test(kind) ? 400 : undefined;
+  return PROVIDER_TROUBLE.find(([name]) => name.test(kind))?.[1];
 }
 
 /**
@@ -34,9 +43,15 @@ function statusOf(kind: string): number | undefined {
  */
 export function streamedError(err: unknown): unknown {
   if (!StreamProviderError.isInstance(err)) return err;
-  const {message, type, code, isRetryable} = err;
+  const {message, type, code} = err;
   const statusCode = err.statusCode ?? statusOf(`${type ?? ''} ${code ?? ''}`);
   if (statusCode === undefined || statusCode < 400) return err;
+  // An error with no status says it can't be retried only for want of one: the status found for it decides.
+  const isRetryable =
+    err.statusCode === undefined && !err.isRetryable
+      ? undefined
+      : err.isRetryable;
+
   const data = err.data as {error?: unknown; param?: unknown} | undefined;
   const {param} = (data?.error ?? data ?? {}) as {param?: unknown};
 

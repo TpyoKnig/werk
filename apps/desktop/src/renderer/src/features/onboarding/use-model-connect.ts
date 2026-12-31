@@ -13,6 +13,12 @@ import type {ManualChatGptPending} from '@/features/settings/use-chatgpt-manual-
 import {host, local, subscriptionSignIn} from '@/lib/host';
 import {ipcError} from '@/lib/ipc-error';
 import {capitalize} from '@/lib/model-format';
+import {
+  cancelSubscriptionSignIn,
+  completeSignIn,
+  SIGN_IN_ANSWER_LOST,
+  signInSubscription,
+} from '@/lib/subscription-sign-in';
 
 import {
   BIFROST,
@@ -185,6 +191,8 @@ export function useModelConnect({
   const activeSignInRef = useRef<SubscriptionProvider | null>(null);
   const signInCanceledRef = useRef(false);
   const manualSessionIdRef = useRef<string | null>(null);
+  /** Ends the wait for a pasted callback URL's answer when its sign-in is put away. */
+  const manualCompletingRef = useRef<AbortController | null>(null);
   const manualAuthPendingRef = useRef(false);
   const [manualChatGpt, setManualChatGpt] =
     useState<ManualChatGptPending | null>(null);
@@ -204,9 +212,10 @@ export function useModelConnect({
       if (active) {
         signInCanceledRef.current = true;
         activeSignInRef.current = null;
-        void host.cancelSubscriptionSignIn(active);
+        void cancelSubscriptionSignIn(active);
       }
 
+      manualCompletingRef.current?.abort();
       const manualId = manualSessionIdRef.current;
 
       if (manualId) {
@@ -374,6 +383,7 @@ export function useModelConnect({
    * one that never got as far as working is dropped. Without `restore` the target starts empty.
    */
   const clearManualChatGpt = useCallback(() => {
+    manualCompletingRef.current?.abort();
     const manualId = manualSessionIdRef.current;
     manualSessionIdRef.current = null;
     setManualChatGpt(null);
@@ -567,7 +577,7 @@ export function useModelConnect({
     if (active) {
       signInCanceledRef.current = true;
       activeSignInRef.current = null;
-      void host.cancelSubscriptionSignIn(active);
+      void cancelSubscriptionSignIn(active);
     }
 
     clearManualChatGpt();
@@ -722,17 +732,28 @@ export function useModelConnect({
           }
 
           const trimmed = manualCallbackUrl.trim();
-          if (!trimmed) return;
+          if (!trimmed || !manualChatGpt) return;
 
           let result;
-
+          const completing = new AbortController();
+          manualCompletingRef.current = completing;
           manualAuthPendingRef.current = true;
 
           try {
-            result = await host.completeChatGptSignIn(activeManualId, trimmed);
+            result = await completeSignIn(
+              {
+                sessionId: activeManualId,
+                authorizeUrl: manualChatGpt.authorizeUrl,
+              },
+              () => host.completeChatGptSignIn(activeManualId, trimmed),
+              completing.signal,
+            );
           } catch (err) {
+            // Put away while its answer was out: there's nothing left to say about it.
+            if (completing.signal.aborted) return;
             const message = ipcError(err).message;
             const recoverable =
+              message === SIGN_IN_ANSWER_LOST ||
               message.includes('Paste the full callback URL') ||
               message.includes('does not match the current sign-in session');
 
@@ -772,7 +793,7 @@ export function useModelConnect({
           activeSignInRef.current = provider;
 
           try {
-            s = await host.signInSubscription(provider);
+            s = await signInSubscription(provider);
           } catch (err) {
             if (signInCanceledRef.current) return;
             throw err;
@@ -1069,6 +1090,7 @@ export function useModelConnect({
     needsModel,
     enableModel,
     detectedClaudeSession,
+    manualChatGpt,
     manualCallbackUrl,
   ]);
 

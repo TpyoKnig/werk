@@ -128,6 +128,23 @@ test("serverEnv marks one person's server as their own machine, but not an accou
   );
 });
 
+test("serverEnv keeps Claude Code's sign-in in the data folder of one person's server, and offers none to an account", () => {
+  const config = {
+    dataDir: '/tmp/werk-env-test',
+    secretKey: Buffer.alloc(32, 1).toString('base64'),
+  };
+
+  assert.equal(
+    serverEnv(config).claudeConfigDir,
+    join(config.dataDir, 'claude-code'),
+  );
+
+  assert.equal(
+    serverEnv(config, undefined, undefined, 'acct_1').claudeConfigDir,
+    undefined,
+  );
+});
+
 test("readConfig takes N8N_WERK_FOLDERS as a real, existing folder, on one person's server only", () => {
   const dir = mkdtempSync(join(tmpdir(), 'n8n-werk-folders-'));
 

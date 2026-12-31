@@ -119,7 +119,7 @@ const ALLOWED: Record<string, string> = {
     "host: the CLI browser's profile folder on this computer",
   'app-context.ts': "host: learned skills' state folder, opened to the sandbox",
   'stores/settings-store.ts':
-    'host: whether the workspace folder it names exists',
+    'host: whether the workspace folder it names exists, and removing the Claude Code sign-in folder this host made',
   'import-sources.ts': "host: other apps' data, read once on import",
   'handlers/import-handlers.ts': "host: other apps' data, read once on import",
   'handlers/theme-handlers.ts':

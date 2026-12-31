@@ -235,10 +235,11 @@ export const local = (): LocalApi | undefined => {
 };
 
 /**
- * How a provider's subscription signs in from here: `'host'` on the host's machine (the desktop app opens a browser;
- * Claude Code takes the session it has), `'callback-url'` by pasting the URL a browser lands on, or `null` when it
- * can't here. A Claude subscription is one person's, so it signs in only where the host's machine is the user's own: this
- * computer, or one person's server.
+ * How a provider's subscription signs in from here: `'host'` on the host's machine, with `signInSubscription` (the
+ * desktop app opens a browser; on a server Claude Code takes the session it has, or signs in with a code pasted from its
+ * sign-in page), `'callback-url'` by pasting the URL a browser lands on, or `null` when it can't here. A Claude
+ * subscription is one person's, so it signs in only where the host's machine is the user's own: this computer, or one
+ * person's server.
  */
 export const subscriptionSignIn = (
   provider: string,

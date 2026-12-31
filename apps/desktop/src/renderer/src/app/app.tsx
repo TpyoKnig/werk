@@ -341,6 +341,10 @@ import {
   getPinnedWorkspaces,
   orderProjectsWithPins,
 } from '@/lib/rail-workspaces';
+import {
+  cancelSubscriptionSignIn,
+  signInSubscription,
+} from '@/lib/subscription-sign-in';
 import {telemetry} from '@/lib/telemetry';
 import {setThemePreference} from '@/lib/theme';
 import {transcriptLink} from '@/lib/transcript-links';
@@ -3840,7 +3844,7 @@ export function App() {
           threadSubProvider && threadCredential && canReconnect
             ? async () => {
                 setSettings(
-                  await host.signInSubscription(
+                  await signInSubscription(
                     threadSubProvider,
                     threadCredential.id,
                   ),
@@ -3855,7 +3859,7 @@ export function App() {
             : undefined,
         cancelSubscriptionReconnect:
           threadSubProvider && canReconnect
-            ? () => host.cancelSubscriptionSignIn(threadSubProvider)
+            ? () => cancelSubscriptionSignIn(threadSubProvider)
             : undefined,
         openSettings: () => {
           setSettingsTab('models');
@@ -3878,10 +3882,7 @@ export function App() {
       threadSubProvider && threadCredential && canReconnect
         ? async () => {
             setSettings(
-              await host.signInSubscription(
-                threadSubProvider,
-                threadCredential.id,
-              ),
+              await signInSubscription(threadSubProvider, threadCredential.id),
             );
           }
         : undefined,

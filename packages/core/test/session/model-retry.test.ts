@@ -3,7 +3,7 @@ import {test} from 'node:test';
 
 import type {LanguageModelV4StreamPart} from '@ai-sdk/provider';
 import type {CoreEvent} from '@n8n-werk/protocol';
-import {APICallError, simulateReadableStream} from 'ai';
+import {APICallError, simulateReadableStream, StreamProviderError} from 'ai';
 import {MockLanguageModelV4} from 'ai/test';
 import {z} from 'zod';
 
@@ -12,6 +12,7 @@ import {
   ok,
   toolFromDef,
 } from '../../src/control/capabilities/tools/define-tool.ts';
+import {streamedError} from '../../src/control/loop/errors.ts';
 import {
   decideModelRetry as decide,
   FAST_FAILURE_MS,
@@ -41,6 +42,23 @@ const decideModelRetry = (
   err: unknown,
   call: Parameters<typeof decide>[1],
 ): ReturnType<typeof decide> => decide(err, {random: () => 0.5, ...call});
+
+test('an error event for the provider’s own trouble, named only by type or code, is retried', () => {
+  const at = {tries: 1, attemptMs: 500, elapsedMs: 500};
+  const sent = (named: {type?: string; code?: string}) =>
+    decideModelRetry(
+      streamedError(new StreamProviderError({message: 'busy', ...named})),
+      at,
+    );
+
+  assert.equal(sent({type: 'overloaded_error'}).reason, '529 overloaded');
+  assert.equal(sent({code: 'server_is_overloaded'}).retry, true);
+  assert.equal(sent({type: 'api_error'}).reason, '500 server error');
+  assert.equal(sent({code: 'rate_limit_exceeded'}).reason, '429 rate limited');
+  assert.equal(sent({type: 'invalid_request_error'}).retry, false);
+  // Nothing says what this one is.
+  assert.equal(sent({}).retry, false);
+});
 
 test('decideModelRetry retries quick 503s with bounded backoff', () => {
   const err = apiError(503, 'Service Unavailable');
