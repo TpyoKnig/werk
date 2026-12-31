@@ -301,10 +301,14 @@ export async function dispatchCloudProviderRpc(
   }
 }
 
-/** Reads newline-delimited JSON frames from a Fetch Response body. */
-async function readNdjsonStream<T>(
+const frameTooLong = () =>
+  new SandboxError('The sandbox sent more than can be kept.');
+
+/** Reads newline-delimited JSON frames from a Fetch Response body. A frame longer than `maxFrameChars` ends it. */
+export async function readNdjsonStream<T>(
   body: ReadableStream<Uint8Array>,
   onFrame: (frame: T) => void,
+  maxFrameChars = Infinity,
 ): Promise<void> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
@@ -318,10 +322,14 @@ async function readNdjsonStream<T>(
       });
 
       if (value) {
+        // What's already here has no newline, so a long frame isn't searched again with each piece of it.
+        const searched = buf.length;
         buf += decoder.decode(value, {stream: !done});
-        let nl = buf.indexOf('\n');
+        let nl = buf.indexOf('\n', searched);
 
         while (nl !== -1) {
+          // A frame can arrive whole, newline and all, in one piece: it's measured before it's read too.
+          if (nl > maxFrameChars) throw frameTooLong();
           const line = buf.slice(0, nl).trim();
           buf = buf.slice(nl + 1);
 
@@ -331,6 +339,8 @@ async function readNdjsonStream<T>(
 
           nl = buf.indexOf('\n');
         }
+
+        if (buf.length > maxFrameChars) throw frameTooLong();
       }
 
       if (done) {

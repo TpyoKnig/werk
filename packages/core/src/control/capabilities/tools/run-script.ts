@@ -1985,6 +1985,10 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           timeoutControl,
           deadlineMarginMs: isBackground ? 0 : deadlineMargin,
           unref: isBackground,
+          // Where the sandbox runs scripts itself (a server's sandbox box), the program runs there and only there.
+          ...(scriptCtx.sandbox.scriptWorker && {
+            spawnWorker: o => scriptCtx.sandbox.scriptWorker!(o),
+          }),
           ...(workerHooks?.isTimedOut
             ? {isTimedOut: workerHooks.isTimedOut}
             : {}),

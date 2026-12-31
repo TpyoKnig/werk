@@ -1,3 +1,5 @@
+import type {ScriptWorkerPort} from '@n8n-werk/protocol';
+
 import type {DirEntry, FileStat} from '../types.ts';
 
 /** What a command run in a cloud box gave back. */
@@ -136,6 +138,11 @@ export interface CloudProvider {
   previewUrl?(id: string, port: number): Promise<string>;
   /** Opens a shell on a running box, for a terminal; absent when the provider has none. */
   openPty?(id: string, opts: BoxPtyOptions): Promise<BoxPty>;
+  /**
+   * Starts the worker for a `run_script` program on the provider's side, for a provider whose host may run none of an
+   * agent's code itself (a server's sandbox box). Absent, such programs run in a thread of the host.
+   */
+  scriptWorker?(opts: {maxOldGenerationSizeMb?: number}): ScriptWorkerPort;
 }
 
 /** Quotes a value for a POSIX shell. */

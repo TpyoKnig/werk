@@ -12,6 +12,7 @@
     "test:older-app": "node --import tsx --import @n8n-werk/host/raw-loader --test compat/*.test.ts"
   },
   "dependencies": {
+    "@n8n-werk/core": "workspace:*",
     "@n8n-werk/host": "workspace:*",
     "@n8n-werk/protocol": "workspace:*",
     "@n8n-werk/sandbox": "workspace:*",

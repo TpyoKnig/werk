@@ -1,5 +1,6 @@
 import path from 'node:path';
 
+import {boxScriptWorker} from './box-script.ts';
 import {assertWorkspaceId} from './local-boxes.ts';
 import {type CloudProvider, connectionLost, SandboxError} from './provider.ts';
 import {
@@ -95,6 +96,8 @@ export function boxProvider({
       // Daytona's signs of a sleeping box don't apply, and the box forwards no ports.
       isBoxStoppedError: undefined,
       previewUrl: undefined,
+      // A `run_script` program is the agent's own code: its worker starts in the box, never in the server.
+      scriptWorker: opts => boxScriptWorker({url, token, fetch: send, ...opts}),
       async exec(id, command, opts) {
         const long = (opts?.timeoutMs ?? 0) > STREAM_OVER_MS;
 

@@ -71,6 +71,21 @@ export interface Location {
 }
 
 /**
+ * The thread a `run_script` program runs in, as the tool that started it sees it: messages each way, and an end.
+ * `node:worker_threads`' `Worker` is one; a sandbox that runs scripts elsewhere gives its own.
+ */
+export interface ScriptWorkerPort {
+  postMessage(message: unknown): void;
+  on(event: 'message', listener: (message: unknown) => void): unknown;
+  on(event: 'error', listener: (err: unknown) => void): unknown;
+  on(event: 'exit', listener: (code: number) => void): unknown;
+  /** Ends the script at once, wherever it is. */
+  terminate(): Promise<unknown>;
+  ref(): void;
+  unref(): void;
+}
+
+/**
  * The folders an agent may read and write. With one mount, workspace paths are relative to it.
  * With several, they start with a mount name ("api/src/index.ts"), as if the folders sat side by side.
  */
@@ -127,4 +142,9 @@ export interface Sandbox {
   readonly canEscalate?: boolean;
   /** Paths live on a remote machine rather than this host's filesystem (e.g. a cloud sandbox). */
   readonly remote?: boolean;
+  /**
+   * Starts the worker for a `run_script` program where this sandbox's commands run, not in the host's process. Absent
+   * where scripts run in a thread of the host.
+   */
+  scriptWorker?(opts: {maxOldGenerationSizeMb?: number}): ScriptWorkerPort;
 }
