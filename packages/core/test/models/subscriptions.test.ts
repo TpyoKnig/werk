@@ -1014,6 +1014,25 @@ test('startChatGptManualSignIn and completeChatGptManualSignIn validate callback
   }
 });
 
+test('completeChatGptManualSignIn says when OpenAI is out of reach instead of blaming the pasted address', async t => {
+  t.mock.method(globalThis, 'fetch', async () => {
+    throw new TypeError('fetch failed');
+  });
+
+  const session = startChatGptManualSignIn();
+
+  await assert.rejects(
+    completeChatGptManualSignIn({
+      session,
+      callbackUrl: `http://127.0.0.1:1455/auth/callback?code=code&state=${session.state}&client_id=oaiapp_manual`,
+    }),
+    (err: unknown) =>
+      err instanceof Error &&
+      !(err instanceof ChatGptCallbackInputError) &&
+      /reach OpenAI/.test(err.message),
+  );
+});
+
 test('discoverChatGptSubscriptionModels matches /v1/models against catalog and returns undefined on error', async () => {
   const catalog: Catalog = {
     openai: {

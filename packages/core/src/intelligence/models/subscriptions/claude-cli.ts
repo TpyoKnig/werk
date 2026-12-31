@@ -74,6 +74,11 @@ export function claudeInstallHint(
 const LOGIN_HINT =
   'Claude Code is not signed in to a Claude plan. Run `claude auth login`, then connect again.';
 
+// A sign-in kept in a folder of the host's own was made from the app, on a host whose user has no terminal there: this
+// says what they can do instead.
+const RECONNECT_HINT =
+  'Claude Code is not signed in to a Claude plan. Reconnect your Claude subscription in Settings → Models.';
+
 const MINIMUM_VERSION = [2, 1, 280] as const;
 const TOOL_PREFIX = 'mcp__loop__';
 
@@ -1093,6 +1098,8 @@ function planCredential(
   remote = false,
 ): ClaudeCliAuth {
   if (status.loggedIn !== true) {
+    if (configDir) throw new ClaudeCliError('signed-out', RECONNECT_HINT);
+
     throw new ClaudeCliError(
       'signed-out',
       remote
@@ -1104,7 +1111,11 @@ function planCredential(
   if (!isPlanAuthStatus(status)) {
     throw new ClaudeCliError(
       'api-key',
-      'Claude Code is signed in with an API key or cloud backend, which bills API usage instead of a Claude plan. Run `claude auth login` with your Claude account, then connect again.',
+      `Claude Code is signed in with an API key or cloud backend, which bills API usage instead of a Claude plan. ${
+        configDir
+          ? 'Reconnect your Claude subscription in Settings → Models with your Claude account.'
+          : 'Run `claude auth login` with your Claude account, then connect again.'
+      }`,
       `auth method: ${status.authMethod ?? 'unknown'}${status.apiProvider ? `, provider: ${status.apiProvider}` : ''}`,
     );
   }
@@ -1204,17 +1215,52 @@ export async function inspectClaudeCliSession(input?: {
   };
 }
 
+/** The sign-in Claude Code already has in `configDir`, when it's to a plan and still works. */
+async function workingPlanSession(
+  command: string,
+  configDir: string,
+  signal: AbortSignal,
+): Promise<ClaudeCliAuth | undefined> {
+  const status = await readAuthStatus(command, configDir, signal);
+  if (!status || !isPlanAuthStatus(status)) return undefined;
+  const verified = await verifyPlanSession(command, configDir, signal);
+  if (!verified.ok) return undefined;
+  clearAccountCheckCache(command, configDir);
+
+  return planCredential(status, configDir);
+}
+
+/**
+ * What Claude Code prints when Anthropic, not the code, is the trouble: Node's network errors (e.g.
+ * `connect ECONNREFUSED 160.79.104.10:443`), a connection closed on it, or a 429 or 5xx answer.
+ */
+const UNREACHABLE =
+  /\b(?:EAI_AGAIN|ENOTFOUND|ECONN[A-Z]+|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|socket hang up|status code (?:429|5\d\d))\b/;
+
 export async function claudeSignIn(input: {
   signal: AbortSignal;
   previous?: ClaudeCliAuth;
   command?: string;
   /**
    * Whether Claude Code may run `claude auth login`, which opens a browser where the host runs. Default true; a host
-   * with no screen of its own (a server) passes false, and then only takes a session Claude Code already has there.
+   * with no screen of its own (a server) passes false, and then only takes a session Claude Code already has there,
+   * unless it gives `remote`.
    */
   login?: boolean;
+  /**
+   * For a host with no screen of its own, when Claude Code has no session there to take: `onPrompt` gets the sign-in
+   * page Claude Code prints, for the user's own browser, and `submit` for the code that page shows. Claude Code keeps
+   * the new sign-in in `configDir`.
+   */
+  remote?: {
+    configDir: string;
+    onPrompt: (url: string, submit: (code: string) => void) => void;
+  };
 }): Promise<ClaudeCliAuth> {
   const login = input.login ?? true;
+  const remote = login ? undefined : input.remote;
+  /** No way to sign in from here: only a session Claude Code already has counts. */
+  const sessionOnly = !login && !remote;
 
   if (input.signal.aborted) {
     throw new Error('Claude sign-in was canceled.');
@@ -1267,7 +1313,7 @@ export async function claudeSignIn(input: {
       );
     }
 
-    if (!login) {
+    if (sessionOnly) {
       throw new ClaudeCliError(
         'login-failed',
         'Claude Code’s session was rejected. Run `claude auth login` where n8n Werk runs, then connect again.',
@@ -1276,7 +1322,7 @@ export async function claudeSignIn(input: {
     }
   }
 
-  if (!login) {
+  if (sessionOnly) {
     // No browser to sign in with here: say why Claude Code's own session can't be used instead.
     if (status) planCredential(status, configDir, true);
 
@@ -1286,6 +1332,19 @@ export async function claudeSignIn(input: {
     );
   }
 
+  if (remote && remote.configDir !== configDir) {
+    // A sign-in made here before that never got saved (the host stopped first) is still in its folder.
+    const kept = await workingPlanSession(
+      command,
+      remote.configDir,
+      input.signal,
+    );
+
+    if (kept) return kept;
+  }
+
+  const loginDir = remote ? remote.configDir : configDir;
+
   return new Promise<ClaudeCliAuth>((resolve, reject) => {
     if (input.signal.aborted) {
       reject(new Error('Claude sign-in was canceled.'));
@@ -1294,13 +1353,18 @@ export async function claudeSignIn(input: {
     }
 
     const child = claudeSpawn(command, ['auth', 'login', '--claudeai'], {
-      env: claudeChildEnv(configDir),
-      stdio: ['ignore', 'pipe', 'pipe'],
+      env: claudeChildEnv(loginDir),
+      stdio: [remote ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       windowsHide: true,
       detached: process.platform !== 'win32',
     });
 
+    // Claude Code can exit before it reads the code; `close` reports that.
+    child.stdin?.on('error', () => {});
+
     let output = '';
+    let prompted = false;
+    let submitted = false;
     let settled = false;
 
     const finish = (fn: () => void) => {
@@ -1313,6 +1377,15 @@ export async function claudeSignIn(input: {
 
     const watch = (chunk: Buffer) => {
       output = (output + chunk.toString()).slice(-16_000);
+      if (!remote || prompted) return;
+      // Followed by whitespace, so a URL split across chunks isn't taken half-way.
+      const url = /https:\/\/\S+(?=\s)/.exec(output)?.[0];
+      if (!url) return;
+      prompted = true;
+      remote.onPrompt(url, code => {
+        submitted = true;
+        child.stdin?.write(`${code.replace(/\s+/g, '')}\n`);
+      });
     };
 
     child.stdout?.on('data', watch);
@@ -1356,11 +1429,20 @@ export async function claudeSignIn(input: {
       if (input.signal.aborted || settled) return;
 
       if (code !== 0) {
+        let message =
+          'Claude sign-in failed. Claude Code stopped before you finished signing in. Try again.';
+
+        if (submitted) {
+          message = UNREACHABLE.test(output)
+            ? 'Claude Code couldn’t reach Anthropic to check that code. Sign in again.'
+            : 'Claude didn’t accept that code. Sign in again to get a new one.';
+        }
+
         finish(() =>
           reject(
             new ClaudeCliError(
               'login-failed',
-              'Claude sign-in failed. Claude Code stopped before you finished signing in. Try again.',
+              message,
               loginDetail(code, output),
             ),
           ),
@@ -1369,7 +1451,7 @@ export async function claudeSignIn(input: {
         return;
       }
 
-      void readAuthStatus(command, configDir, input.signal).then(
+      void readAuthStatus(command, loginDir, input.signal).then(
         next => {
           if (input.signal.aborted || settled) {
             finish(() => reject(new Error('Claude sign-in was canceled.')));
@@ -1394,16 +1476,16 @@ export async function claudeSignIn(input: {
           let cred: ClaudeCliAuth;
 
           try {
-            cred = planCredential(next, configDir);
+            cred = planCredential(next, loginDir);
           } catch (error) {
             finish(() => reject(error));
 
             return;
           }
 
-          clearAccountCheckCache(command, configDir);
+          clearAccountCheckCache(command, loginDir);
 
-          void verifyPlanSession(command, configDir, input.signal).then(
+          void verifyPlanSession(command, loginDir, input.signal).then(
             verified => {
               if (input.signal.aborted || settled) {
                 finish(() => reject(new Error('Claude sign-in was canceled.')));
@@ -1413,7 +1495,11 @@ export async function claudeSignIn(input: {
 
               if (!verified.ok) {
                 const message = verified.authFailure
-                  ? 'Claude sign-in finished, but the session was rejected. Run `claude auth login` and try again.'
+                  ? `Claude sign-in finished, but the session was rejected. ${
+                      remote
+                        ? 'Sign in again.'
+                        : 'Run `claude auth login` and try again.'
+                    }`
                   : 'Claude sign-in finished, but we could not verify the session. Check your connection and try again.';
 
                 finish(() =>
@@ -2829,6 +2915,7 @@ function startRelay(input: {
             cause: error,
           }),
         );
+
         respondNative(
           res,
           502,

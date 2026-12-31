@@ -75,6 +75,138 @@ if (args[0] === 'auth' && args[1] === 'login') { console.log('Opening browser to
   assert.match(err.detail ?? '', /access_denied/);
 });
 
+/** A sign-in on a host with no screen of its own, which keeps it in `configDir`: `answer` gets each page Claude Code prints. */
+const remoteSignIn = (
+  command: string,
+  configDir: string,
+  answer: (url: string, submit: (code: string) => void) => void,
+) =>
+  claudeSignIn({
+    signal: new AbortController().signal,
+    command,
+    login: false,
+    remote: {configDir, onPrompt: answer},
+  });
+
+test('a sign-in from another machine gets the page to open, and hands Claude Code the pasted code', async () => {
+  const fake = fakeClaude(`
+import {existsSync, mkdirSync, writeFileSync} from 'node:fs';
+const dir = process.env.CLAUDE_CONFIG_DIR;
+if (args[1] === 'status') {
+  console.log(JSON.stringify(dir && existsSync(dir + '/login') ? {loggedIn: true, authMethod: 'claude.ai', email: 'me@example.com'} : {loggedIn: false}));
+  process.exit(0);
+}
+if (args[0] === '-p') { console.log(JSON.stringify({type: 'result', is_error: false})); process.exit(0); }
+process.stdout.write('If the browser didn\\'t open, visit:\\nhttps://claude.example/auth');
+setTimeout(() => process.stdout.write('orize?state=1\\nPaste code here if prompted > '), 50);
+process.stdin.once('data', code => {
+  if (String(code) === 'offline\\n') console.log("Couldn't log in: connect ECONNREFUSED 127.0.0.1:443");
+  if (String(code) === 'dropped\\n') console.log("Couldn't log in: socket hang up");
+  if (String(code) === 'busy\\n') console.log("Couldn't log in: Request failed with status code 503");
+  if (String(code) !== 'good#1\\n') process.exit(1);
+  mkdirSync(dir, {recursive: true});
+  writeFileSync(dir + '/login', '');
+  process.exit(0);
+});
+`);
+
+  const configDir = join(fake.path, '..', 'config');
+  const pages: string[] = [];
+
+  const signIn = (code: string | undefined) =>
+    remoteSignIn(fake.path, configDir, (url, submit) => {
+      pages.push(url);
+      if (code) submit(code);
+    });
+
+  try {
+    await assert.rejects(signIn('bad'), /didn’t accept that code/);
+    for (const code of ['offline', 'dropped', 'busy'])
+      await assert.rejects(signIn(code), /couldn’t reach Anthropic/);
+    const auth = await signIn(' good#1\n');
+    assert.equal(auth.email, 'me@example.com');
+    assert.equal(auth.configDir, configDir);
+    assert.deepEqual(
+      pages,
+      Array(5).fill('https://claude.example/authorize?state=1'),
+    );
+
+    // Asked again, as after a restart that lost the answer: the sign-in it kept is taken, with no new page.
+    assert.equal((await signIn(undefined)).configDir, configDir);
+    assert.equal(pages.length, 5);
+  } finally {
+    fake.done();
+  }
+});
+
+test('a sign-in the host keeps itself never tells its user to run claude in a terminal', async () => {
+  const fake = fakeClaude(`
+if (args[1] === 'status') {
+  console.log(process.env.FAKE_STATUS);
+  process.exit(0);
+}
+if (args[1] === 'login') { console.log('visit: https://claude.example/authorize '); process.stdin.once('data', () => process.exit(0)); }
+else {
+  console.log(JSON.stringify({type: 'result', is_error: true, api_error_status: 401}));
+  process.exit(1);
+}
+`);
+
+  const saved = {...process.env};
+  const configDir = join(fake.path, '..', 'config');
+
+  const message = async (status: object, remote: boolean) => {
+    process.env.FAKE_STATUS = JSON.stringify(status);
+
+    const error = await (
+      remote
+        ? remoteSignIn(fake.path, configDir, (_url, submit) => submit('code'))
+        : claudeSignIn({
+            signal: new AbortController().signal,
+            command: fake.path,
+          })
+    ).catch((err: unknown) => err);
+
+    assert.ok(error instanceof ClaudeCliError, String(error));
+
+    return error.message;
+  };
+
+  const signedOut = {loggedIn: false};
+  const metered = {loggedIn: true, authMethod: 'api_key'};
+  // Signed in to a plan but refused: tried before the login and again after it.
+  const refused = {loggedIn: true, authMethod: 'claude.ai'};
+
+  try {
+    for (const status of [signedOut, metered, refused]) {
+      assert.match(await message(status, false), /`claude auth login`/);
+      const kept = await message(status, true);
+      assert.doesNotMatch(kept, /claude auth/);
+      assert.match(kept, /Settings → Models|Sign in again/);
+    }
+  } finally {
+    process.env = saved;
+    fake.done();
+  }
+});
+
+test('Claude Code going away before a code was pasted is not blamed on the code', async () => {
+  const fake = fakeClaude(`
+if (args[1] === 'status') { console.log(JSON.stringify({loggedIn: false})); process.exit(0); }
+console.log('visit: https://claude.example/authorize ');
+setTimeout(() => process.exit(1), 100);
+`);
+
+  try {
+    await assert.rejects(
+      remoteSignIn(fake.path, join(fake.path, '..', 'config'), () => {}),
+      /stopped before you finished signing in/,
+    );
+  } finally {
+    fake.done();
+  }
+});
+
 test('a login that exits cleanly without a readable status is "incomplete", not a contradiction', async () => {
   const err = await failure(`
 if (args[0] === 'auth' && args[1] === 'status') { console.log('not json'); process.exit(0); }

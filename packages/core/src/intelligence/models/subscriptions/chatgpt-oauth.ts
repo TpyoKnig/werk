@@ -566,7 +566,17 @@ async function exchangeChatGptAuthCode(params: {
       redirect_uri: params.redirectUri,
     },
     params.signal,
-  );
+  ).catch((error: unknown) => {
+    // `fetch` rejects with a TypeError when it can't connect: that's OpenAI out of reach, not what the user pasted.
+    if (error instanceof TypeError) {
+      throw new Error(
+        'Couldn’t reach OpenAI to finish signing in. Try again.',
+        {cause: error},
+      );
+    }
+
+    throw error;
+  });
 
   if (!token.refresh_token) throw new Error('Missing refresh token.');
   if (!token.id_token) throw new Error('Missing ID token.');
