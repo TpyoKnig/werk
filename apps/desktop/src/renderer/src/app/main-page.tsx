@@ -80,6 +80,10 @@ import {
 import {deferred} from '@/lib/deferred';
 import {host} from '@/lib/host';
 import {resolveConflictsRequest} from '@/lib/places';
+import {
+  cancelSubscriptionSignIn,
+  signInSubscription,
+} from '@/lib/subscription-sign-in';
 import {telemetry} from '@/lib/telemetry';
 
 import {LiveTranscriptView} from './live-transcript-view';
@@ -400,13 +404,9 @@ export function MainPage(props: Props): ReactNode {
               void setSettings(await host.removeCredential(id)),
             test: async id => void setSettings(await host.testCredential(id)),
             signInSubscription: async (provider, credentialId) => {
-              setSettings(
-                await host.signInSubscription(provider, credentialId),
-              );
+              setSettings(await signInSubscription(provider, credentialId));
             },
-            cancelSignIn: async provider => {
-              await host.cancelSubscriptionSignIn(provider);
-            },
+            cancelSignIn: cancelSubscriptionSignIn,
             applySettings: next => setSettings(next),
           }}
           onModels={{

@@ -3,6 +3,7 @@ import {useCallback, useEffect, useRef, useState} from 'react';
 
 import {host} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
+import {completeSignIn, SIGN_IN_ANSWER_LOST} from '@/lib/subscription-sign-in';
 
 export interface ManualChatGptPending {
   sessionId: string;
@@ -11,6 +12,7 @@ export interface ManualChatGptPending {
 }
 
 const isRecoverableCallbackError = (message: string) =>
+  message === SIGN_IN_ANSWER_LOST ||
   message.includes('Paste the full callback URL') ||
   message.includes('does not match the current sign-in session');
 
@@ -31,6 +33,8 @@ export function useChatGptManualSignIn({
   const [error, setError] = useState<string | null>(null);
 
   const sessionIdRef = useRef<string | null>(null);
+  /** Ends the wait for a pasted callback URL's answer when its sign-in is put away. */
+  const completingRef = useRef<AbortController | null>(null);
   const attemptRef = useRef(0);
   const mountedRef = useRef(true);
   const onConnectedRef = useRef(onConnected);
@@ -44,6 +48,7 @@ export function useChatGptManualSignIn({
 
     return () => {
       mountedRef.current = false;
+      completingRef.current?.abort();
       const activeId = sessionIdRef.current;
 
       if (activeId) {
@@ -59,6 +64,7 @@ export function useChatGptManualSignIn({
 
   const cancel = useCallback(async () => {
     attemptRef.current += 1;
+    completingRef.current?.abort();
     const activeId = sessionIdRef.current;
     sessionIdRef.current = null;
     setPending(null);
@@ -80,6 +86,7 @@ export function useChatGptManualSignIn({
       const prevId = sessionIdRef.current;
 
       if (prevId) {
+        completingRef.current?.abort();
         sessionIdRef.current = null;
         void host.cancelChatGptSignIn(prevId).catch(() => {});
       }
@@ -117,13 +124,19 @@ export function useChatGptManualSignIn({
   const complete = useCallback(async () => {
     const activeId = sessionIdRef.current;
     const trimmed = callbackUrl.trim();
-    if (!activeId || !trimmed) return false;
+    if (!activeId || !trimmed || !pending) return false;
 
     setBusy(true);
     setError(null);
+    const completing = new AbortController();
+    completingRef.current = completing;
 
     try {
-      const result = await host.completeChatGptSignIn(activeId, trimmed);
+      const result = await completeSignIn(
+        {sessionId: activeId, authorizeUrl: pending.authorizeUrl},
+        () => host.completeChatGptSignIn(activeId, trimmed),
+        completing.signal,
+      );
 
       if (!mountedRef.current || sessionIdRef.current !== activeId) {
         return false;
@@ -150,7 +163,8 @@ export function useChatGptManualSignIn({
 
       return true;
     } catch (err) {
-      if (!mountedRef.current) return false;
+      // Put away while its answer was out: there's nothing left to say about it.
+      if (!mountedRef.current || completing.signal.aborted) return false;
       const message = ipcErrorMessage(err);
       setError(message);
 
@@ -164,7 +178,7 @@ export function useChatGptManualSignIn({
     } finally {
       if (mountedRef.current) setBusy(false);
     }
-  }, [callbackUrl]);
+  }, [callbackUrl, pending]);
 
   return {
     pending,

@@ -715,7 +715,9 @@ export function ConnectStep({
                   <p className="mt-1 max-w-[340px] text-[13px] leading-relaxed text-muted-soft">
                     {detectedClaudeSession
                       ? 'Reused your existing Claude Code sign-in on this device.'
-                      : 'Connected via your local Claude Code CLI.'}
+                      : local()
+                        ? 'Connected via your local Claude Code CLI.'
+                        : 'Connected via Claude Code where n8n Werk runs.'}
                   </p>
 
                   <div className="mt-4 w-full divide-y divide-hairline-soft rounded-lg border border-hairline-soft bg-canvas/70 text-left text-[12.5px]">
@@ -777,26 +779,15 @@ export function ConnectStep({
                   </div>
                   <p className="mt-1 max-w-[340px] text-[13px] leading-relaxed text-muted-soft">
                     {chatGptProblem?.description ??
-                      (provider === 'anthropic' ? (
-                        hasDetectedClaude ? (
-                          'Your local Claude Code CLI is already signed in. No browser sign-in needed.'
-                        ) : local() ? (
-                          'Uses your Claude Pro or Max subscription via your local Claude Code CLI.'
-                        ) : (
-                          <>
-                            Uses your Claude Pro or Max subscription via Claude
-                            Code where n8n Werk runs. Run{' '}
-                            <code className="font-mono text-ink">
-                              claude auth login
-                            </code>{' '}
-                            there first.
-                          </>
-                        )
-                      ) : useManualChatGpt ? (
-                        'Opens OpenAI in a new tab, then lets you paste the callback URL back here.'
-                      ) : (
-                        'Opens OpenAI in your browser to sign in with ChatGPT Plus or Pro.'
-                      ))}
+                      (provider === 'anthropic'
+                        ? hasDetectedClaude
+                          ? 'Your local Claude Code CLI is already signed in. No browser sign-in needed.'
+                          : local()
+                            ? 'Uses your Claude Pro or Max subscription via your local Claude Code CLI.'
+                            : 'Uses your Claude Pro or Max subscription via Claude Code where n8n Werk runs. If it isn’t signed in there, you sign in here and paste back a code.'
+                        : useManualChatGpt
+                          ? 'Opens OpenAI in a new tab, then lets you paste the callback URL back here.'
+                          : 'Opens OpenAI in your browser to sign in with ChatGPT Plus or Pro.')}
                   </p>
 
                   {useManualChatGpt &&
