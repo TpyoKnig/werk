@@ -3,6 +3,13 @@
 #   docker build -f apps/server/Dockerfile -t n8n-werk-server .
 #   docker run -p 4317:4317 -e N8N_WERK_SECRET_KEY=... -v n8n-werk-data:/data n8n-werk-server
 # Plain HTTP: put it behind Tailscale, or a proxy/platform that adds TLS.
+# With N8N_WERK_SANDBOX=box, a second container of this image runs agents' commands, away from the server's secrets.
+# It exits if it fails, so give it a restart policy:
+#   docker network create werk
+#   docker run -d --init --restart unless-stopped --name box --network werk -e N8N_WERK_BOX_TOKEN=... \
+#     -v n8n-werk-box:/data n8n-werk-server node --import tsx src/box.ts
+# and add to the server's `docker run`:
+#   --network werk -e N8N_WERK_SANDBOX=box -e N8N_WERK_BOX_URL=http://box:4318 -e N8N_WERK_BOX_TOKEN=...
 
 # Stage 1: build the static web bundle on the build machine's native architecture (avoids QEMU emulation).
 FROM --platform=$BUILDPLATFORM node:24-slim AS web-builder
@@ -72,7 +79,8 @@ ENV N8N_LOOP_DATA_DIR=/data \
     N8N_LOOP_WEB_DIR=/app/apps/desktop/out/web \
     N8N_LOOP_HOST=0.0.0.0
 VOLUME /data
-EXPOSE 4317
+# 4317 is the server's port and 4318 the box's (src/box.ts); each container listens on one of them.
+EXPOSE 4317 4318
 USER node
 WORKDIR /app/apps/server
 CMD ["node", "--import", "tsx", "--import", "@n8n-werk/host/raw-loader", "src/main.ts"]

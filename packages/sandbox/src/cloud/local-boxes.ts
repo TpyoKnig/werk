@@ -181,6 +181,12 @@ export function localBoxes(root: string): CloudProvider & {
   };
 }
 
+/** A workspace's id names a folder that is later deleted whole, so it can't reach outside its parent. */
+export function assertWorkspaceId(workspaceId: string): void {
+  if (!/^[\w-]+$/.test(workspaceId))
+    throw new Error(`Can't make a folder for workspace ${workspaceId}.`);
+}
+
 /**
  * `localBoxes` for a server with several workspaces: each gets a folder of its own under `root`, so deleting one leaves
  * the others' checkouts alone, and repositories of the same name don't share one.
@@ -200,9 +206,7 @@ export function localMachines(root: string): CloudProvider {
     forWorkspace(workspaceId) {
       const known = workspaces.get(workspaceId);
       if (known) return known;
-      // It names a folder that is later deleted whole.
-      if (!/^[\w-]+$/.test(workspaceId))
-        throw new Error(`Can't make a folder for workspace ${workspaceId}.`);
+      assertWorkspaceId(workspaceId);
       const dir = path.join(root, workspaceId);
       const boxes = localBoxes(dir);
       const provider: CloudProvider = {
