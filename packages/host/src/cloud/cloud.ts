@@ -230,6 +230,16 @@ export class CloudThreads {
     }
   }
 
+  /**
+   * For a thread's own box, from before workspace machines. A sandbox box keeps folders by id, so it gets one by the
+   * thread's: without it they'd share one, and deleting one thread would delete them all.
+   */
+  private threadProvider(threadId: string): CloudProvider {
+    return this.env.sandboxOnly
+      ? this.workspaceProvider(threadId)
+      : this.provider();
+  }
+
   /** The project's machine, made or woken on first use. */
   machine(workspaceId: string): CloudSandbox {
     this.requireSetup();
@@ -397,9 +407,14 @@ export class CloudThreads {
     this.boxes.delete(threadId);
     const id = box?.box ?? boxId;
 
-    await this.recorded(id ? {boxId: id} : undefined, async () => {
+    // In a sandbox box the folder goes by the thread's id, so a retry needs that too.
+    const entry = id
+      ? {boxId: id, ...(this.env.sandboxOnly && {workspaceId: threadId})}
+      : undefined;
+
+    await this.recorded(entry, async () => {
       if (box) return box.destroy();
-      if (boxId) await this.provider().delete(boxId);
+      if (boxId) await this.threadProvider(threadId).delete(boxId);
     });
   }
 
@@ -541,7 +556,7 @@ export class CloudThreads {
     const known = this.boxes.get(threadId);
     if (known) return known;
     const box = new CloudSandbox({
-      provider: this.provider(),
+      provider: this.threadProvider(threadId),
       repos: this.requireRepos(this.requireProject(workspaceId)),
       branch: cloudBranch(threadId),
       boxId,

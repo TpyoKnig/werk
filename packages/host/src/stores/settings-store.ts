@@ -301,6 +301,12 @@ const DEFAULTS: StoredSettings = {
   defaultModelId: null,
 };
 
+/**
+ * Flags for features that run what an agent or the user writes inside the host's own process, and have no way to run
+ * it elsewhere. (`run_script` is not a flag: with a sandbox box its scripts run in the box.)
+ */
+const IN_PROCESS_CODE_FLAGS: ReadonlySet<FeatureFlagId> = new Set(['mods']);
+
 /** The documents settings are kept in. */
 const SETTINGS = 'settings.json';
 const AUTH = 'auth.json';
@@ -312,6 +318,7 @@ export class SettingsStore {
   private readonly cloudEnv: Pick<HostEnv, 'cloudProvider' | 'cloudOnly'>;
   private readonly cloudOnly: boolean;
   private readonly ownMachine: boolean;
+  private readonly sandboxOnly: boolean;
 
   private get cloudManaged(): boolean {
     return Boolean(this.cloudEnv.cloudProvider || this.cloudEnv.cloudOnly);
@@ -339,6 +346,7 @@ export class SettingsStore {
       | 'featureFlags'
       | 'cloudProvider'
       | 'cloudOnly'
+      | 'sandboxOnly'
       | 'ownMachine'
     >,
     docs?: DocumentStore,
@@ -349,6 +357,7 @@ export class SettingsStore {
     this.cloudEnv = env;
     this.cloudOnly = Boolean(env.cloudOnly);
     this.ownMachine = onOwnMachine(env);
+    this.sandboxOnly = Boolean(env.sandboxOnly);
     this.dataDir = env.dataDir;
     this.installHostId = hostId(env.dataDir);
     this.data = {...DEFAULTS, credentials: [], models: []};
@@ -362,6 +371,7 @@ export class SettingsStore {
       | 'featureFlags'
       | 'cloudProvider'
       | 'cloudOnly'
+      | 'sandboxOnly'
       | 'ownMachine'
     >,
     docs?: DocumentStore,
@@ -812,6 +822,8 @@ export class SettingsStore {
 
   /** Whether a feature still being built is on: the user's choice, else the environment's default, else off. */
   featureFlag(id: FeatureFlagId): boolean {
+    if (this.sandboxOnly && IN_PROCESS_CODE_FLAGS.has(id)) return false;
+
     return this.data.featureFlags?.[id] ?? this.flagDefaults?.[id] ?? false;
   }
 
@@ -819,6 +831,17 @@ export class SettingsStore {
     return Object.fromEntries(
       FeatureFlagId.options.map(id => [id, this.featureFlag(id)]),
     ) as FeatureFlags;
+  }
+
+  /**
+   * Throws for a flag being turned on that `featureFlag` keeps off here, so whoever flips it is told why it stays off
+   * rather than seeing it saved and do nothing.
+   */
+  refuseFlags(flags: SettingsUpdate['featureFlags']): void {
+    if (this.sandboxOnly && [...IN_PROCESS_CODE_FLAGS].some(id => flags?.[id]))
+      throw new Error(
+        'Mods run code inside the server, so they stay off while agents work in a sandbox box.',
+      );
   }
 
   get archiveRetentionDays(): number {

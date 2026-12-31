@@ -1251,6 +1251,34 @@ function sanitizeHostValue(value: unknown, seen?: WeakSet<object>): unknown {
   return out;
 }
 
+/** Why script workers may not start in this process, while anything holds a refusal. */
+let inProcessRefusal: string | undefined;
+let inProcessRefusals = 0;
+
+/**
+ * Stops script workers starting in this process until the returned function is called: for a host whose agents' code
+ * may only run elsewhere (a server with a sandbox box). A script that would start one fails with `reason` instead. It
+ * covers every `run_script`, a subagent's too, since they all start their worker here.
+ */
+export function forbidInProcessScriptWorkers(reason: string): () => void {
+  inProcessRefusal = reason;
+  inProcessRefusals++;
+
+  // The idle spare is a worker of this process too.
+  const spare = spareWorker;
+  spareWorker = undefined;
+  clearSpareTimer();
+  void spare?.terminate();
+
+  let released = false;
+
+  return () => {
+    if (released) return;
+    released = true;
+    if (--inProcessRefusals === 0) inProcessRefusal = undefined;
+  };
+}
+
 function clearSpareTimer(): void {
   if (spareIdleTimer) {
     clearTimeout(spareIdleTimer);
@@ -1261,6 +1289,8 @@ function clearSpareTimer(): void {
 function spawnVirginWorker(
   maxOldGenerationSizeMb = DEFAULT_MAX_OLD_GENERATION_MB,
 ): Worker {
+  if (inProcessRefusal !== undefined) throw new Error(inProcessRefusal);
+
   return new Worker(WORKER_BOOTSTRAP, {
     eval: true,
     execArgv: [],
@@ -1275,7 +1305,7 @@ function spawnVirginWorker(
 }
 
 function warmSpare(): void {
-  if (spareWorker) return;
+  if (spareWorker || inProcessRefusal !== undefined) return;
 
   let w: Worker;
 
@@ -1435,10 +1465,22 @@ export function runInIsolatedWorker(
     let startMs: number | undefined;
     let metricsEmitted = false;
 
-    const {worker, warm} = acquireWorker(
-      Boolean(opts.unref),
-      opts.maxOldGenerationSizeMb,
-    );
+    let acquired: ReturnType<typeof acquireWorker>;
+
+    try {
+      acquired = acquireWorker(
+        Boolean(opts.unref),
+        opts.maxOldGenerationSizeMb,
+      );
+    } catch (err) {
+      // No worker may start here (see `forbidInProcessScriptWorkers`): nothing ran.
+      unsubscribeClock?.();
+      reject(err instanceof Error ? err : new Error(safeHostString(err)));
+
+      return;
+    }
+
+    const {worker, warm} = acquired;
 
     const emitMetrics = (
       exitReason: ScriptWorkerExitReason,
