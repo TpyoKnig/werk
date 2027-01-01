@@ -16,6 +16,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test, type TestContext} from 'node:test';
 
+import {fileTreeScope} from '@n8n-werk/protocol/host-api/file-tree';
 import {type CloudProvider, CloudSandbox, localBoxes} from '@n8n-werk/sandbox';
 
 import type {AppContext} from '../src/app-context.ts';
@@ -49,6 +50,13 @@ async function setup(
   const here = join(dir, 'here', 'app');
   mkdirSync(here, {recursive: true});
   const trashed: string[] = [];
+  // The checkout the tree shows.
+  const scope = fileTreeScope({
+    placement: where.cloudOnly ? 'cloud' : (where.placement ?? 'local'),
+    workspaceId: 'w1',
+    worktreeId: null,
+    threadId: 't1',
+  });
 
   const all = fileHandlers({
     store: {
@@ -87,14 +95,12 @@ async function setup(
 
   // Handlers may answer synchronously; these always do it as a promise, for assert.rejects.
   const handlers = {
-    createEntry: async (...args: Parameters<typeof all.createEntry>) =>
-      all.createEntry(...args),
-    renamePath: async (...args: Parameters<typeof all.renamePath>) =>
-      all.renamePath(...args),
-    duplicatePath: async (...args: Parameters<typeof all.duplicatePath>) =>
-      all.duplicatePath(...args),
-    deletePath: async (...args: Parameters<typeof all.deletePath>) =>
-      all.deletePath(...args),
+    createEntry: async (path: string, kind: 'file' | 'folder') =>
+      all.createEntry(path, kind, scope),
+    renamePath: async (path: string, name: string) =>
+      all.renamePath(path, name, scope),
+    duplicatePath: async (path: string) => all.duplicatePath(path, scope),
+    deletePath: async (path: string) => all.deletePath(path, scope),
     listDir: all.listDir,
     searchFiles: all.searchFiles,
     saveFile: all.saveFile,

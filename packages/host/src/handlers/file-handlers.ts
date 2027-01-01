@@ -8,8 +8,10 @@ import type {
   DirEntry,
   FileArtifact,
 } from '@n8n-werk/protocol/host-api/artifacts';
+import {fileTreeScope} from '@n8n-werk/protocol/host-api/file-tree';
 import type {ListDirOptions} from '@n8n-werk/protocol/host-api/inputs';
 import {previewKey} from '@n8n-werk/protocol/host-api/preview';
+import {OUTDATED_CLIENT_MESSAGE} from '@n8n-werk/protocol/host-api/wire';
 
 import type {AppContext} from '../app-context';
 import {editComments, readComments} from '../canvas/comments';
@@ -188,6 +190,36 @@ export function fileHandlers(
     return cur;
   }
 
+  /** The open checkout's files, for a change to `path` by hand; throws when `scope` names another checkout. */
+  function treeFS(path: string, scope: string | undefined): WorkspaceFS {
+    const workspaceId = store.activeWorkspaceId;
+    const threadId = store.activeThreadId;
+    const cloud = isCloud(threadId);
+
+    if (scope === undefined) {
+      // An app from before scopes. Nothing on a cloud machine could be changed by hand then, and a delete there is for
+      // good, so that stays refused; on this computer its changes go on working.
+      if (cloud) throw new Error(OUTDATED_CLIENT_MESSAGE);
+    } else if (
+      !workspaceId ||
+      scope !==
+        fileTreeScope({
+          placement: cloud ? 'cloud' : 'local',
+          workspaceId,
+          worktreeId: store.worktreeOf(workspaceId, threadId)?.id ?? null,
+          threadId,
+        })
+    )
+      throw new Error(
+        'Another thread or checkout was opened meanwhile, so nothing was changed. Look at the files shown now and try again.',
+      );
+
+    const fs = activeWorkspaceFS();
+    if (!fs) throw new Error(`${path} isn't in this project.`);
+
+    return fs;
+  }
+
   return {
     async findFile(path) {
       const fs = activeWorkspaceFS();
@@ -331,31 +363,22 @@ export function fileHandlers(
       await shell.openInBrowser(file.absolute);
     },
 
-    async createEntry(path, kind) {
-      const fs = activeWorkspaceFS();
-      if (!fs) throw new Error(`${path} isn't in this project.`);
-      await fs.createEntry(path, kind);
+    async createEntry(path, kind, scope) {
+      await treeFS(path, scope).createEntry(path, kind);
     },
 
-    async renamePath(path, name) {
+    async renamePath(path, name, scope) {
       if (name.includes('\\'))
         throw new Error("A name can't contain a backslash.");
-      const fs = activeWorkspaceFS();
-      if (!fs) throw new Error(`${path} isn't in this project.`);
-      await fs.renamePath(path, name);
+      await treeFS(path, scope).renamePath(path, name);
     },
 
-    async duplicatePath(path) {
-      const fs = activeWorkspaceFS();
-      if (!fs) throw new Error(`${path} isn't in this project.`);
-
-      return fs.duplicatePath(path);
+    async duplicatePath(path, scope) {
+      return treeFS(path, scope).duplicatePath(path);
     },
 
-    async deletePath(path) {
-      const fs = activeWorkspaceFS();
-      if (!fs) throw new Error(`${path} isn't in this project.`);
-      await fs.deletePath(path);
+    async deletePath(path, scope) {
+      await treeFS(path, scope).deletePath(path);
     },
 
     pagePath(threadId, callId, page) {
