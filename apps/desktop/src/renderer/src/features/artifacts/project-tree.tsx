@@ -334,7 +334,7 @@ export function ProjectTree({
   };
 
   // Opening a search (Cmd+Shift+F) swaps the tree for a search panel; focusSignal re-focuses it on each repeat press.
-  const {canSplit} = useArtifacts();
+  const {canSplit, fileScope} = useArtifacts();
   const [searching, setSearching] = useState(false);
   const [focusSignal, setFocusSignal] = useState(0);
   useEffect(() => {
@@ -612,7 +612,9 @@ export function ProjectTree({
   };
 
   const deleteRow = async (path: string) => {
-    if (!local() && !confirm("Delete this? This can't be undone.")) return;
+    // Only this computer's own files go to its trash: on a cloud machine, as on a remote host, a delete is for good.
+    const forGood = !local() || fileScope?.startsWith('cloud:');
+    if (forGood && !confirm("Delete this? This can't be undone.")) return;
 
     try {
       await host.deletePath(path);
