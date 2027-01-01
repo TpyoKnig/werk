@@ -10,6 +10,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
 } from 'node:fs';
 import {
   createServer,
@@ -23,6 +24,7 @@ import {join} from 'node:path';
 import {after, before, test, type TestContext} from 'node:test';
 
 import {runScriptTool} from '@n8n-werk/core';
+import {fileTreeScope} from '@n8n-werk/protocol/host-api/file-tree';
 import {
   BOX_SCRIPT_OPEN_PATH,
   BOX_SCRIPT_PROTOCOL,
@@ -1865,3 +1867,177 @@ test('bots in box mode each work in a folder of their own on the box, and need n
     await until('its folder is gone', () => !existsSync(folder));
     assert.equal(await other.readFile('mine'), 'theirs\n');
   }));
+
+test('the file tree’s changes by hand are made in the box, for a workspace and for a bot, and never on the server’s disk', async t => {
+  // A box that is a process of its own, as a container is. The two still share this computer's disk, so what is on it
+  // doesn't say who made a change: what the server asks the box for does.
+  const box = await spawnBox(t, 'tree-box');
+  const fetched = t.mock.method(globalThis, 'fetch');
+  /** The file tree's changes the box was sent since the last time this was asked. */
+  const sentToBox = () => {
+    const ops = fetched.mock.calls.flatMap(({arguments: [to, init]}) =>
+      String(to).startsWith(`${box.at}/`)
+        ? [...String(init?.body).matchAll(/"TREE_OP":"(\w+)"/g)].map(m => m[1])
+        : [],
+    );
+
+    fetched.mock.resetCalls();
+
+    return ops;
+  };
+
+  const machines = join(box.dataDir, 'machines');
+  const odd = `it's "$(touch pwned)"\n-x.md`;
+  const named = (under: string, name: string) =>
+    execFileSync('find', [under, '-name', name], {encoding: 'utf8'});
+
+  await withBoxServer(
+    'tree-server-data',
+    async (server, {serverData}) => {
+      const {handlers, context: ctx} = server.host!;
+      ctx.settings.update({gitToken: 'unused'});
+      await handlers.createWorkspace({
+        name: 'App',
+        sources: [{kind: 'repo', url: `file://${repository('tree-app')}`}],
+      });
+
+      const workspaceId = ctx.store.activeWorkspaceId!;
+      const threadId = ctx.store.createThread(workspaceId, 'Files').id;
+      const bot = await handlers.saveBot(null, {
+        name: 'Mira',
+        job: 'Keep notes.',
+        mcpServers: [],
+        policy: 'yolo',
+        routines: [],
+      });
+
+      // Bots too are in the cloud to the app here, whichever disk their folder is on.
+      const scope = () =>
+        fileTreeScope({
+          placement: 'cloud',
+          workspaceId: ctx.store.activeWorkspaceId!,
+          worktreeId: null,
+          threadId: ctx.store.activeThreadId,
+        });
+
+      /** Makes each of the four changes in the folder the tree shows, and returns that folder's name. */
+      const changeAll = async () => {
+        const top = (await handlers.listDir(''))[0]!.name;
+        await handlers.createEntry(`${top}/notes/${odd}`, 'file', scope());
+        await handlers.createEntry(`${top}/drafts`, 'folder', scope());
+        await handlers.renamePath(
+          `${top}/notes/${odd}`,
+          `${top}/drafts/${odd}`,
+          scope(),
+        );
+
+        assert.equal(
+          await handlers.duplicatePath(`${top}/drafts/${odd}`, scope()),
+          `${top}/drafts/it's "$(touch pwned)"\n-x copy.md`,
+        );
+
+        await handlers.deletePath(`${top}/notes`, scope());
+        await assert.rejects(
+          async () => handlers.createEntry(`${top}/drafts`, 'folder', scope()),
+          /already exists/,
+        );
+
+        assert.deepEqual(sentToBox(), [
+          'create',
+          'create',
+          'rename',
+          'duplicate',
+          'delete',
+          'create',
+        ]);
+
+        assert.deepEqual(
+          (await handlers.listDir(`${top}/drafts`)).map(e => e.name).sort(),
+          [`it's "$(touch pwned)"\n-x copy.md`, odd].sort(),
+        );
+
+        // A new file saved from the editor is made there by a command too.
+        assert.deepEqual(
+          await handlers.saveFile(`${top}/saved.md`, 'saved', null),
+          {saved: true},
+        );
+
+        return top;
+      };
+
+      const onBox = (folder: string) => {
+        assert.equal(readFileSync(join(folder, 'saved.md'), 'utf8'), 'saved');
+        assert.deepEqual(
+          readdirSync(join(folder, 'drafts')).sort(),
+          [`it's "$(touch pwned)"\n-x copy.md`, odd].sort(),
+        );
+
+        assert.equal(existsSync(join(folder, 'notes')), false);
+      };
+
+      ctx.activate(workspaceId, threadId);
+      const app = join(machines, workspaceId, 'workspace', await changeAll());
+      onBox(app);
+
+      // The same for a bot, whose folder the box holds too.
+      ctx.activate(bot.workspaceId, bot.threadId);
+      const top = await changeAll();
+      assert.equal(top, bot.id);
+      const botFolder = join(machines, bot.workspaceId, 'workspace', bot.id);
+      onBox(botFolder);
+
+      // The box holds every workspace's folder: a link in the bot's to the other workspace's, or to the box's own
+      // data, lets a client change nothing there.
+      symlinkSync(app, join(botFolder, 'theirs'));
+      symlinkSync(box.dataDir, join(botFolder, 'box'));
+
+      for (const link of ['theirs', 'box']) {
+        await assert.rejects(
+          async () =>
+            handlers.createEntry(`${top}/${link}/new.txt`, 'file', scope()),
+          /isn't in this project/,
+        );
+
+        await assert.rejects(
+          async () =>
+            handlers.renamePath(
+              `${top}/drafts/${odd}`,
+              `${top}/${link}/x`,
+              scope(),
+            ),
+          /isn't in this project/,
+        );
+
+        await assert.rejects(
+          async () => handlers.deletePath(`${top}/${link}/drafts`, scope()),
+          /isn't in this project/,
+        );
+
+        // It is the box that follows the links and refuses.
+        assert.deepEqual(sentToBox(), ['create', 'rename', 'delete']);
+      }
+
+      await assert.rejects(
+        async () => handlers.deletePath(`${top}/../../${workspaceId}`, scope()),
+        /isn't in this project/,
+      );
+
+      onBox(app);
+      onBox(botFolder);
+      assert.equal(named(box.dataDir, 'new.txt'), '');
+
+      // None of it was done by the server, or on its disk; and nothing a name said was run on either side.
+      assert.equal(named(serverData, 'drafts'), '');
+      assert.equal(named(serverData, 'saved.md'), '');
+      assert.equal(existsSync(join(serverData, 'machines')), false);
+      assert.equal(
+        existsSync(join(serverData, 'bots', bot.id, 'drafts')),
+        false,
+      );
+
+      assert.equal(named(dir, 'pwned'), '');
+    },
+    undefined,
+    {url: box.at, dataDir: box.dataDir},
+  );
+});
