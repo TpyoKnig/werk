@@ -1,3 +1,8 @@
+/** The last `max` characters of a command's output, or all of it when `max` is 0. */
+export function keepTail(text: string, max: number): string {
+  return max > 0 && text.length > max ? text.slice(-max) : text;
+}
+
 /** Keeps the head and tail of a long stream, dropping the middle. */
 export class CappedBuffer {
   private head = '';

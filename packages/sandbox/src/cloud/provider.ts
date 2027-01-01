@@ -9,6 +9,9 @@ export interface BoxExecResult {
   timedOut?: boolean;
 }
 
+/** What a streamed command's result keeps unless `maxOutputBytes` says otherwise: its caller has had all of it. */
+export const STREAMED_OUTPUT_KEPT = 256 * 1024;
+
 export interface BoxExecOptions {
   /** Absolute directory inside the box. */
   cwd?: string;
