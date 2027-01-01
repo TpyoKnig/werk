@@ -10,6 +10,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
 } from 'node:fs';
 import {
   createServer,
@@ -168,6 +169,7 @@ test('commands stream, keep their exit code and stderr, time out and can be stop
   // Real time is required here: fake JS timers cannot advance the shell process or HTTP socket.
   fetched.mock.restore();
   const realFetch = globalThis.fetch;
+
   const untilHeaders: typeof fetch = async (input, init) => {
     const deadline = new AbortController();
     const timer = setTimeout(() => deadline.abort(), 200);
@@ -285,12 +287,14 @@ test('only the workspace that opened a terminal can type into it, resize it or e
     (await post('other', CLOUD_PROVIDER_PTY_RESIZE_PATH, size)).status,
     404,
   );
+
   await post('other', CLOUD_PROVIDER_PTY_KILL_PATH, {ptyId});
   assert.equal(await type('owner'), 200);
   assert.equal(
     (await post('owner', CLOUD_PROVIDER_PTY_RESIZE_PATH, size)).status,
     200,
   );
+
   await post('owner', CLOUD_PROVIDER_PTY_KILL_PATH, {ptyId});
   assert.equal(await type('owner'), 404);
   await stream.cancel();
@@ -336,6 +340,7 @@ test(
       await new Promise<void>(resolve =>
         server.http.listen(0, '127.0.0.1', resolve),
       );
+
       const {directory} = server.accounts!;
       const account = await directory.signIn({
         issuer: 'test',
@@ -343,6 +348,7 @@ test(
         email: 'box-routes@example.com',
         name: 'Box',
       });
+
       const {token} = await directory.newSession(account.id, 'Test');
       const desktop = remoteCloudProvider({
         serverUrl: `http://127.0.0.1:${(server.http.address() as AddressInfo).port}`,
@@ -365,6 +371,7 @@ test(
         onData: d => (output += d),
         onExit: () => {},
       });
+
       pty.resize(90, 20);
       pty.write('echo sum-$((40+2))\n');
       await until('the terminal answers', () => /sum-42/.test(output));
@@ -620,6 +627,7 @@ test('a stream that ends without a result is a lost connection, and the command 
       sandbox.exec('touch x', {onChunk: () => {}}),
       /connection to the sandbox was lost/,
     );
+
     assert.equal(runs, 1);
   } finally {
     short.close();
@@ -758,24 +766,29 @@ test('box mode needs the address and a long enough token, one person and no fold
     () => readConfig({...full, N8N_WERK_BOX_URL: 'http://'}),
     /needs N8N_WERK_BOX_URL/,
   );
+
   assert.throws(
     () => readConfig({...full, N8N_WERK_BOX_TOKEN: 'short'}),
     /at least 32 characters/,
   );
+
   assert.throws(
     () => readConfig({...full, N8N_WERK_DATABASE_URL: 'postgres://x'}),
     /one person/,
   );
+
   // A folder root would run threads in the server's own container.
   assert.throws(
     () => readConfig({...full, N8N_WERK_FOLDERS: dir}),
     /N8N_WERK_FOLDERS runs them in this container/,
   );
+
   assert.deepEqual(readConfig({...full, N8N_WERK_DATA_DIR: '/data'}).box, {
     url: 'http://box:4318',
     token: TOKEN,
     dataDir: '/data',
   });
+
   assert.equal(
     readConfig({
       N8N_LOOP_SECRET_KEY: 's',
@@ -984,6 +997,7 @@ test(
 
     // Times and sizes differ from run to run.
     const text = (out: string) => out.replace(/\d+(\.\d+)?/g, 'N');
+
     const both = async (
       input: Parameters<typeof boxed>[0],
       signals: () => AbortSignal | undefined = () => undefined,
@@ -1019,6 +1033,7 @@ test(
       result(worked.there.output).result,
       result(worked.same.output).result,
     );
+
     assert.deepEqual(result(worked.there.output).result, {
       read: 'one\ntwo\n',
       ran: 'sh-42',
@@ -1027,6 +1042,7 @@ test(
       // The script's clock is kept in the box, by what the server tells it.
       timed: true,
     });
+
     assert.deepEqual(result(worked.there.output).logs, ['logged {"a":1}']);
     assert.ok(
       existsSync(join(box.dataDir, 'machines/parity/workspace/app/a.txt')),
@@ -1043,6 +1059,7 @@ test(
       bytes: [1, 2, 255],
       isBuffer: true,
     });
+
     assert.deepEqual(
       result(kept.there.output).result,
       result(kept.same.output).result,
@@ -1063,6 +1080,7 @@ test(
       result(cleared.there.output).result,
       result(cleared.same.output).result,
     );
+
     assert.deepEqual(result(cleared.there.output).result, {
       has: true,
       type: 'undefined',
@@ -1334,6 +1352,7 @@ test(
     await until('the script has started on the box', () =>
       existsSync(join(box.dataDir, 'machines/dying/workspace/app/up')),
     );
+
     box.started.kill('SIGKILL');
     const died = await dying;
 
@@ -1386,6 +1405,7 @@ test('a script’s messages reach only the script, and only from the workspace t
 
   const stream = opened.body!.pipeThrough(new TextDecoderStream()).getReader();
   let seen = '';
+
   const read = async (what: RegExp) => {
     while (!what.test(seen)) seen += (await stream.read()).value ?? '';
 
@@ -1411,6 +1431,7 @@ test('a script’s messages reach only the script, and only from the workspace t
     await send('owner', {type: 'rpc-ok', id: 1, value: unreadable}),
     400,
   );
+
   assert.equal(
     (
       await post('owner', BOX_SCRIPT_OPEN_PATH, {
@@ -1420,6 +1441,7 @@ test('a script’s messages reach only the script, and only from the workspace t
     ).status,
     400,
   );
+
   assert.equal(await send('owner', answer), 200);
   await read(/"type":"done","result":"answered"/);
   await read(/"type":"exit","code":0/);
@@ -1464,7 +1486,9 @@ test(
   {timeout: 10_000},
   async t => {
     const scripts = boxScripts(1024 * 1024);
+
     let dropped = () => {};
+
     const drops = new Promise<void>(resolve => (dropped = resolve));
     const slow = createServer((req, res) => {
       res.on('close', dropped);
@@ -1634,6 +1658,7 @@ test(
         await until('the script’s result is back with the model', () =>
           Boolean(model.results.length),
         );
+
         await until(
           'the turn is over',
           () => ctx.threads.status(threadId) === 'idle',
@@ -1662,6 +1687,7 @@ test(
           readFileSync(join(mount!.path, 'note.txt'), 'utf8'),
           'from the box',
         );
+
         // The server's key is in this process's environment (see `withBoxServer`), and not in the one the program saw.
         assert.equal(process.env.N8N_WERK_SECRET_KEY, secretKey);
         assert.ok(!result.env.includes(secretKey.slice(0, 20)));
@@ -1808,6 +1834,7 @@ test('after Cloud is reset, a thread that already ran works on a new machine', a
         existsSync(join(box.dataDir, 'machines', workspaceId)),
         false,
       );
+
       await handlers.sendMessage({text: 'Again', attachments: []});
       await until('the command ran again', ran);
     },
@@ -1841,6 +1868,7 @@ test('bots in box mode each work in a folder of their own on the box, and need n
       'origin',
       `file://${repository('bot-before')}`,
     );
+
     const sandbox = ctx.runtime(mira.workspaceId, mira.threadId).sandbox;
     const other = ctx.runtime(theo.workspaceId, theo.threadId).sandbox;
     const seen = await sandbox.exec('pwd; env; echo note > mine');
@@ -1865,3 +1893,127 @@ test('bots in box mode each work in a folder of their own on the box, and need n
     await until('its folder is gone', () => !existsSync(folder));
     assert.equal(await other.readFile('mine'), 'theirs\n');
   }));
+
+test('the file tree’s changes by hand are made in the box, for a workspace and for a bot, and never on the server’s disk', async t => {
+  // A box that is a process of its own, as a container is: what it changes, the server's process didn't.
+  const box = await spawnBox(t, 'tree-box');
+  const machines = join(box.dataDir, 'machines');
+  const odd = `it's "$(touch pwned)"\n-x.md`;
+  const named = (under: string, name: string) =>
+    execFileSync('find', [under, '-name', name], {encoding: 'utf8'});
+
+  await withBoxServer(
+    'tree-server-data',
+    async (server, {serverData}) => {
+      const {handlers, context: ctx} = server.host!;
+      ctx.settings.update({gitToken: 'unused'});
+      await handlers.createWorkspace({
+        name: 'App',
+        sources: [{kind: 'repo', url: `file://${repository('tree-app')}`}],
+      });
+
+      const workspaceId = ctx.store.activeWorkspaceId!;
+      const threadId = ctx.store.createThread(workspaceId, 'Files').id;
+      const bot = await handlers.saveBot(null, {
+        name: 'Mira',
+        job: 'Keep notes.',
+        mcpServers: [],
+        policy: 'yolo',
+        routines: [],
+      });
+
+      /** Makes each of the four changes in the folder the tree shows, and returns that folder's name. */
+      const changeAll = async () => {
+        const top = (await handlers.listDir(''))[0]!.name;
+        await handlers.createEntry(`${top}/notes/${odd}`, 'file');
+        await handlers.createEntry(`${top}/drafts`, 'folder');
+        await handlers.renamePath(
+          `${top}/notes/${odd}`,
+          `${top}/drafts/${odd}`,
+        );
+
+        assert.equal(
+          await handlers.duplicatePath(`${top}/drafts/${odd}`),
+          `${top}/drafts/it's "$(touch pwned)"\n-x copy.md`,
+        );
+
+        await handlers.deletePath(`${top}/notes`);
+        await assert.rejects(
+          async () => handlers.createEntry(`${top}/drafts`, 'folder'),
+          /already exists/,
+        );
+
+        assert.deepEqual(
+          (await handlers.listDir(`${top}/drafts`)).map(e => e.name).sort(),
+          [`it's "$(touch pwned)"\n-x copy.md`, odd].sort(),
+        );
+
+        return top;
+      };
+
+      const onBox = (folder: string) => {
+        assert.deepEqual(
+          readdirSync(join(folder, 'drafts')).sort(),
+          [`it's "$(touch pwned)"\n-x copy.md`, odd].sort(),
+        );
+
+        assert.equal(existsSync(join(folder, 'notes')), false);
+      };
+
+      ctx.activate(workspaceId, threadId);
+      const app = join(machines, workspaceId, 'workspace', await changeAll());
+      onBox(app);
+
+      // The same for a bot, whose folder the box holds too.
+      ctx.activate(bot.workspaceId, bot.threadId);
+      const top = await changeAll();
+      assert.equal(top, bot.id);
+      const botFolder = join(machines, bot.workspaceId, 'workspace', bot.id);
+      onBox(botFolder);
+
+      // The box holds every workspace's folder: a link in the bot's to the other workspace's, or to the box's own
+      // data, lets a client change nothing there.
+      symlinkSync(app, join(botFolder, 'theirs'));
+      symlinkSync(box.dataDir, join(botFolder, 'box'));
+
+      for (const link of ['theirs', 'box']) {
+        await assert.rejects(
+          async () => handlers.createEntry(`${top}/${link}/new.txt`, 'file'),
+          /isn't in this project/,
+        );
+
+        await assert.rejects(
+          async () =>
+            handlers.renamePath(`${top}/drafts/${odd}`, `${top}/${link}/x`),
+          /isn't in this project/,
+        );
+
+        await assert.rejects(
+          async () => handlers.deletePath(`${top}/${link}/drafts`),
+          /isn't in this project/,
+        );
+      }
+
+      await assert.rejects(
+        async () => handlers.deletePath(`${top}/../../${workspaceId}`),
+        /isn't in this project/,
+      );
+
+      onBox(app);
+      onBox(botFolder);
+      assert.equal(named(box.dataDir, 'new.txt'), '');
+
+      // None of it was done by the server, or on its disk; and nothing a name said was run on either side.
+      assert.equal(named(serverData, 'drafts'), '');
+      assert.equal(existsSync(join(serverData, 'machines')), false);
+      assert.equal(
+        existsSync(join(serverData, 'bots', bot.id, 'drafts')),
+        false,
+      );
+
+      assert.equal(named(dir, 'pwned'), '');
+    },
+    undefined,
+    {url: box.at, dataDir: box.dataDir},
+  );
+});
