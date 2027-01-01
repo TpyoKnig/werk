@@ -285,6 +285,12 @@ test('a link inside the project to a folder elsewhere lets nothing be created, m
     /isn't in this project/,
   );
 
+  // Nor is anything taken from there into the project.
+  await assert.rejects(
+    async () => host.handlers.renamePath('app/link/keep.txt', 'app/moved.txt'),
+    /isn't in this project/,
+  );
+
   await assert.rejects(
     async () => host.handlers.duplicatePath('app/link/keep.txt'),
     /isn't in this project/,

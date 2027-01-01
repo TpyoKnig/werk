@@ -1,7 +1,25 @@
 import {spawn} from 'node:child_process';
-import {existsSync, statSync} from 'node:fs';
-import {mkdir, readdir, readFile, stat, writeFile} from 'node:fs/promises';
-import {dirname, extname, join, posix, relative} from 'node:path';
+import {existsSync, realpathSync, statSync} from 'node:fs';
+import {
+  cp,
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
+import {
+  basename,
+  dirname,
+  extname,
+  isAbsolute,
+  join,
+  posix,
+  relative,
+  sep,
+} from 'node:path';
 
 import type {
   CodeMatch,
@@ -13,6 +31,7 @@ import type {
   SearchOptions,
 } from '@n8n-werk/protocol/host-api/inputs';
 import {fileView} from '@n8n-werk/protocol/host-api/preview';
+import type {FileTreeEdit} from '@n8n-werk/sandbox';
 
 import type {AppContext} from '../app-context';
 import {locateFile} from '../locate-file';
@@ -68,7 +87,7 @@ export type WorkspaceSaveResult =
 
 /**
  * Placement-agnostic workspace file operations. Both local mounts and cloud sandboxes implement this contract so
- * handlers don't branch on placement for reading, saving, listing, or searching project files.
+ * handlers don't branch on placement for reading, saving, listing, searching, or changing project files by hand.
  */
 export interface WorkspaceFS {
   readonly kind: 'local' | 'cloud';
@@ -93,6 +112,16 @@ export interface WorkspaceFS {
     signal?: AbortSignal,
   ): Promise<string[]>;
   warmFiles?(path: string): void;
+  /**
+   * The file tree's changes by hand. Each refuses a path that, once links are followed, is outside the workspace's
+   * folders, so a link in them to somewhere else lets nothing be changed there.
+   */
+  createEntry(path: string, kind: 'file' | 'folder'): Promise<void>;
+  /** A plain `name` keeps the entry in its folder; one with a slash, given as a path is, moves it there. */
+  renamePath(path: string, name: string): Promise<void>;
+  /** Copies an entry beside itself as "name copy", "name copy 2", …, and returns the copy's path. */
+  duplicatePath(path: string): Promise<string>;
+  deletePath(path: string): Promise<void>;
 }
 
 /** Scores a single path without an index (fallback when no WorkspaceFileIndex is wired). */
@@ -329,6 +358,21 @@ function gitIgnored(dir: string, names: string[]): Promise<Set<string>> {
   });
 }
 
+/** Whether two paths are the same file on disk, as one file under two spellings of its name is. */
+function sameFile(a: string, b: string) {
+  const [x, y] = [statSync(a), statSync(b)];
+
+  return x.dev === y.dev && x.ino === y.ino;
+}
+
+/** The path with links resolved as far as it exists; a new file's folders may not exist yet. */
+function realPath(p: string): string {
+  if (existsSync(p)) return realpathSync(p);
+  const parent = dirname(p);
+
+  return parent === p ? p : join(realPath(parent), basename(p));
+}
+
 export class LocalWorkspaceFS implements WorkspaceFS {
   readonly kind = 'local' as const;
 
@@ -336,6 +380,8 @@ export class LocalWorkspaceFS implements WorkspaceFS {
     private readonly mounts: WorkspaceMount[],
     private readonly previewStage: AppContext['previewStage'],
     private readonly fileIndex?: WorkspaceFileIndex,
+    /** Moves a deleted file to the trash, where the host has one; without it, a delete is for good. */
+    private readonly trash?: (abs: string) => Promise<void>,
   ) {}
 
   get folderCount(): number {
@@ -581,9 +627,97 @@ export class LocalWorkspaceFS implements WorkspaceFS {
 
     return signal?.aborted ? [] : topK.toSortedPaths();
   }
+
+  /**
+   * Refuses a change whose folder, once links are followed, is outside the workspace's folders: a link inside the
+   * workspace to a folder elsewhere would otherwise let the file tree create, move or delete files there.
+   */
+  private assertInWorkspace(abs: string, path: string) {
+    const real = realPath(dirname(abs));
+
+    const inside = this.mounts.some(m => {
+      const rel = relative(realPath(m.path), real);
+
+      return (
+        rel === '' ||
+        (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+      );
+    });
+
+    if (!inside) throw new Error(`${path} isn't in this project.`);
+  }
+
+  async createEntry(path: string, kind: 'file' | 'folder'): Promise<void> {
+    const abs = this.folderPath(path);
+    this.assertInWorkspace(abs, path);
+    if (existsSync(abs)) throw new Error(`${path} already exists.`);
+
+    if (kind === 'folder') await mkdir(abs, {recursive: true});
+    else {
+      await mkdir(dirname(abs), {recursive: true});
+      await writeFile(abs, '', {flag: 'wx'});
+    }
+
+    this.fileIndex?.notifyLocalChange(abs);
+  }
+
+  async renamePath(path: string, name: string): Promise<void> {
+    const file = this.find(path);
+    if (!file) throw new Error(`${path} isn't in this project.`);
+
+    const dest = name.includes('/')
+      ? this.folderPath(name)
+      : join(dirname(file.absolute), name);
+
+    this.assertInWorkspace(file.absolute, path);
+    this.assertInWorkspace(dest, name);
+    if (dest === file.absolute || dest.startsWith(file.absolute + sep))
+      throw new Error("Can't move a folder into itself.");
+    if (existsSync(dest) && !sameFile(dest, file.absolute))
+      throw new Error(`${name} already exists.`);
+    await rename(file.absolute, dest);
+    this.fileIndex?.notifyLocalRename(file.absolute, dest);
+  }
+
+  async duplicatePath(path: string): Promise<string> {
+    const file = this.find(path);
+    if (!file) throw new Error(`${path} isn't in this project.`);
+    this.assertInWorkspace(file.absolute, path);
+    const info = await stat(file.absolute);
+    const dir = dirname(file.absolute);
+    const ext = info.isDirectory() ? '' : extname(file.absolute);
+    const base = basename(file.absolute, ext);
+
+    let destName = `${base} copy${ext}`;
+    for (let n = 2; existsSync(join(dir, destName)); n++)
+      destName = `${base} copy ${n}${ext}`;
+
+    const destAbs = join(dir, destName);
+    await cp(file.absolute, destAbs, {recursive: true});
+    this.fileIndex?.notifyLocalChange(destAbs);
+
+    const slash = path.lastIndexOf('/');
+
+    return slash < 0 ? destName : `${path.slice(0, slash + 1)}${destName}`;
+  }
+
+  async deletePath(path: string): Promise<void> {
+    const file = this.find(path);
+    if (!file) throw new Error(`${path} isn't in this project.`);
+    this.assertInWorkspace(file.absolute, path);
+
+    if (this.trash) await this.trash(file.absolute);
+    else await rm(file.absolute, {recursive: true});
+    this.fileIndex?.notifyLocalChange(file.absolute);
+  }
 }
 
 type CloudSandbox = ReturnType<AppContext['cloud']['sandbox']>;
+
+/** What the command that writes a new file ends with when something already has its name. */
+const NAME_TAKEN = 12;
+
+const shq = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
 
 export class CloudWorkspaceFS implements WorkspaceFS {
   readonly kind = 'cloud' as const;
@@ -697,15 +831,52 @@ export class CloudWorkspaceFS implements WorkspaceFS {
     const found = await this.resolve(path, creating);
     if (!found) throw new Error(`${path} isn't in this thread.`);
 
-    if (!creating || found.info) {
+    if (found.info || !creating) {
       const now = await this.box.readAbsolute(found.abs);
       if (now !== expected) return {saved: false, text: now};
+      await this.box.writeFile(found.abs, text);
+    } else if (!(await this.writeNew(found.abs, text))) {
+      // Something has the name by now. This very text is the file made here, by a command sent again because its
+      // answer was lost.
+      const now = await this.box.readAbsolute(found.abs);
+      if (now !== text) return {saved: false, text: now};
     }
 
-    await this.box.writeFile(found.abs, text);
     if (this.cacheScope) this.fileIndex?.invalidateCloud(this.cacheScope);
 
     return {saved: true, where: found.where};
+  }
+
+  /**
+   * Writes a file that isn't there yet. False, with nothing written, when something has its name by the time it's made:
+   * the file tree may have just moved an entry there. The text goes to the machine first, to be put in the file by the
+   * command that makes it.
+   */
+  private async writeNew(abs: string, text: string): Promise<boolean> {
+    const tmp = this.box.git.tempPath();
+
+    try {
+      await this.box.git.writeFile(tmp, text);
+
+      const res = await this.box.exec(
+        [
+          `mkdir -p ${shq(posix.dirname(abs))}`,
+          // `set -C` makes the file only if nothing has the name; 3 is for a file made and then not filled.
+          `(set -C; { cat ${shq(tmp)} >&3 || exit 3; } 3>${shq(abs)})`,
+          'made=$?',
+          `[ $made != 0 ] || exit 0`,
+          `if [ $made = 3 ]; then rm -f ${shq(abs)}; exit 1; fi`,
+          `if [ -e ${shq(abs)} ] || [ -L ${shq(abs)} ]; then exit ${NAME_TAKEN}; fi`,
+          'exit 1',
+        ].join('\n'),
+      );
+
+      if (res.exitCode === 0) return true;
+      if (res.exitCode === NAME_TAKEN) return false;
+      throw new Error(res.output.trim() || `Couldn't save ${abs}.`);
+    } finally {
+      await this.box.git.remove(tmp).catch(() => {});
+    }
   }
 
   async saveFileAsset(
@@ -741,13 +912,12 @@ export class CloudWorkspaceFS implements WorkspaceFS {
 
     const tmp = `${chosen.abs}.b64.tmp`;
     await this.box.writeFile(tmp, base64);
-    const sq = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
     const res = await this.box.exec(
-      `mkdir -p ${sq(posix.dirname(chosen.abs))} && base64 -d ${sq(tmp)} > ${sq(chosen.abs)} && rm -f ${sq(tmp)}`,
+      `mkdir -p ${shq(posix.dirname(chosen.abs))} && base64 -d ${shq(tmp)} > ${shq(chosen.abs)} && rm -f ${shq(tmp)}`,
     );
 
     if (res.exitCode !== 0) {
-      await this.box.exec(`rm -f ${sq(tmp)}`).catch(() => {});
+      await this.box.exec(`rm -f ${shq(tmp)}`).catch(() => {});
       throw new Error(res.output || 'Failed to save image asset.');
     }
 
@@ -838,5 +1008,60 @@ export class CloudWorkspaceFS implements WorkspaceFS {
     }
 
     return signal?.aborted ? [] : topK.toSortedPaths();
+  }
+
+  /**
+   * Has the machine make a change, and says why it wouldn't in LocalWorkspaceFS's words. Whether a path is in the
+   * workspace once links are followed is the machine's to say, in the command that makes the change: the paths here are
+   * only kept to the workspace's folders by their text. `name` is what the change's destination was called.
+   */
+  private async edit(
+    edit: FileTreeEdit,
+    path: string,
+    name = path,
+  ): Promise<string> {
+    // The cached file list is stale after a change that failed too: one cut off part way has still changed files.
+    const res = await this.box.editFileTree(edit).finally(() => {
+      if (this.cacheScope) this.fileIndex?.invalidateCloud(this.cacheScope);
+    });
+
+    if (!res.done)
+      throw new Error(
+        res.why === 'exists'
+          ? `${name} already exists.`
+          : `${res.why === 'source' ? path : name} isn't in this project.`,
+      );
+
+    return res.copy;
+  }
+
+  async createEntry(path: string, kind: 'file' | 'folder'): Promise<void> {
+    await this.edit({op: 'create', path: this.folderPath(path), kind}, path);
+  }
+
+  async renamePath(path: string, name: string): Promise<void> {
+    const from = this.folderPath(path);
+    const to = name.includes('/')
+      ? this.folderPath(name)
+      : posix.join(posix.dirname(from), name);
+
+    if (to === from || to.startsWith(`${from}/`))
+      throw new Error("Can't move a folder into itself.");
+    await this.edit({op: 'rename', from, to}, path, name);
+  }
+
+  async duplicatePath(path: string): Promise<string> {
+    const copy = await this.edit(
+      {op: 'duplicate', path: this.folderPath(path)},
+      path,
+    );
+
+    const slash = path.lastIndexOf('/');
+
+    return slash < 0 ? copy : `${path.slice(0, slash + 1)}${copy}`;
+  }
+
+  async deletePath(path: string): Promise<void> {
+    await this.edit({op: 'delete', path: this.folderPath(path)}, path);
   }
 }
