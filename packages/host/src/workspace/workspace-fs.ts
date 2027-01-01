@@ -1,5 +1,5 @@
 import {spawn} from 'node:child_process';
-import {existsSync, realpathSync, statSync} from 'node:fs';
+import {existsSync, lstatSync, realpathSync, statSync} from 'node:fs';
 import {
   cp,
   mkdir,
@@ -358,9 +358,16 @@ function gitIgnored(dir: string, names: string[]): Promise<Set<string>> {
   });
 }
 
-/** Whether two paths are the same file on disk, as one file under two spellings of its name is. */
+/** Whether something has this name: a link counts even when what it points to is gone. */
+const there = (p: string) =>
+  lstatSync(p, {throwIfNoEntry: false}) !== undefined;
+
+/**
+ * Whether two paths are the same file on disk, as one file under two spellings of its name is. A link to a file is
+ * another entry than the file: moving one onto the other would leave only the link.
+ */
 function sameFile(a: string, b: string) {
-  const [x, y] = [statSync(a), statSync(b)];
+  const [x, y] = [lstatSync(a), lstatSync(b)];
 
   return x.dev === y.dev && x.ino === y.ino;
 }
@@ -647,10 +654,17 @@ export class LocalWorkspaceFS implements WorkspaceFS {
     if (!inside) throw new Error(`${path} isn't in this project.`);
   }
 
+  /** The entry a change by hand is about, which a link is even when what it points to is gone. */
+  private entry(path: string) {
+    const file = this.find(path, true);
+
+    return file && there(file.absolute) ? file : null;
+  }
+
   async createEntry(path: string, kind: 'file' | 'folder'): Promise<void> {
     const abs = this.folderPath(path);
     this.assertInWorkspace(abs, path);
-    if (existsSync(abs)) throw new Error(`${path} already exists.`);
+    if (there(abs)) throw new Error(`${path} already exists.`);
 
     if (kind === 'folder') await mkdir(abs, {recursive: true});
     else {
@@ -662,7 +676,7 @@ export class LocalWorkspaceFS implements WorkspaceFS {
   }
 
   async renamePath(path: string, name: string): Promise<void> {
-    const file = this.find(path);
+    const file = this.entry(path);
     if (!file) throw new Error(`${path} isn't in this project.`);
 
     const dest = name.includes('/')
@@ -673,23 +687,26 @@ export class LocalWorkspaceFS implements WorkspaceFS {
     this.assertInWorkspace(dest, name);
     if (dest === file.absolute || dest.startsWith(file.absolute + sep))
       throw new Error("Can't move a folder into itself.");
-    if (existsSync(dest) && !sameFile(dest, file.absolute))
+    if (there(dest) && !sameFile(dest, file.absolute))
       throw new Error(`${name} already exists.`);
     await rename(file.absolute, dest);
     this.fileIndex?.notifyLocalRename(file.absolute, dest);
   }
 
   async duplicatePath(path: string): Promise<string> {
-    const file = this.find(path);
+    const file = this.entry(path);
     if (!file) throw new Error(`${path} isn't in this project.`);
     this.assertInWorkspace(file.absolute, path);
-    const info = await stat(file.absolute);
     const dir = dirname(file.absolute);
-    const ext = info.isDirectory() ? '' : extname(file.absolute);
+    const isDir = statSync(file.absolute, {
+      throwIfNoEntry: false,
+    })?.isDirectory();
+
+    const ext = isDir ? '' : extname(file.absolute);
     const base = basename(file.absolute, ext);
 
     let destName = `${base} copy${ext}`;
-    for (let n = 2; existsSync(join(dir, destName)); n++)
+    for (let n = 2; there(join(dir, destName)); n++)
       destName = `${base} copy ${n}${ext}`;
 
     const destAbs = join(dir, destName);
@@ -702,7 +719,7 @@ export class LocalWorkspaceFS implements WorkspaceFS {
   }
 
   async deletePath(path: string): Promise<void> {
-    const file = this.find(path);
+    const file = this.entry(path);
     if (!file) throw new Error(`${path} isn't in this project.`);
     this.assertInWorkspace(file.absolute, path);
 
