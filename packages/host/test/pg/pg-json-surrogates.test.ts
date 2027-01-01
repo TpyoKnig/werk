@@ -52,6 +52,12 @@ test('sanitizePgJson and bodyJson replace lone UTF-16 surrogates and NUL without
   // Literal \ud83d in raw JSON is preserved untouched (same string reference)
   const rawLiteral = '{"note":"literal \\\\ud83d stays intact"}';
   assert.equal(sanitizePgJson(rawLiteral), rawLiteral);
+
+  // A `__proto__` key is kept when the strings around it are changed
+  assert.equal(
+    sanitizePgJson('{"a":"\\u0000","__proto__":{"b":"\\u0000"}}'),
+    '{"a":"\uFFFD","__proto__":{"b":"\uFFFD"}}',
+  );
 });
 
 test('PgThreadLog recovers a stuck WERK-87/WERK-88 journal containing lone UTF-16 surrogates and accepts new writes with lone surrogates', async () => {

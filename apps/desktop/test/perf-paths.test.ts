@@ -211,6 +211,21 @@ test('shareStructure keeps unchanged parts and returns prev when equal', () => {
   assert.equal(next.threads[0]!.status, 'running');
 });
 
+test('shareStructure keeps a __proto__ key as a key', () => {
+  const parse = (json: string) => JSON.parse(json) as Record<string, unknown>;
+  const json = '{"a":1,"__proto__":{"b":2}}';
+  const prev = parse(json);
+  assert.equal(shareStructure(prev, parse(json)), prev);
+
+  const next = shareStructure(prev, parse('{"a":2,"__proto__":{"b":2}}'));
+  assert.equal(JSON.stringify(next), '{"a":2,"__proto__":{"b":2}}');
+  assert.equal(Object.getPrototypeOf(next), Object.prototype);
+
+  // One the last state didn't have is new, not the prototype it inherits.
+  const added = shareStructure(parse('{"a":1}'), parse('{"__proto__":{}}'));
+  assert.equal(JSON.stringify(added), '{"__proto__":{}}');
+});
+
 test('endsInOpenFence', () => {
   assert.equal(endsInOpenFence('text\n```js\nconst a'), true);
   assert.equal(endsInOpenFence('```js\nconst a\n```'), false);

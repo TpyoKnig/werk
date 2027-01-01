@@ -71,6 +71,25 @@ const fromBase64 = (text: string): Uint8Array => {
   return bytes;
 };
 
+/**
+ * Sets a key that came from JSON on a plain object. Assigning `__proto__` would replace the object's prototype instead of
+ * adding the key. Only that key is defined the slow way: this runs for every key of every call.
+ */
+export function setOwn(
+  out: Record<string, unknown>,
+  key: string,
+  value: unknown,
+): void {
+  if (key === '__proto__')
+    Object.defineProperty(out, key, {
+      value,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  else out[key] = value;
+}
+
 /** A value made safe for JSON: byte arrays (and Buffers) become `{$bytes: base64}`. Everything else is kept as is. */
 export function encodeWire(value: unknown): unknown {
   if (value instanceof Uint8Array) return {[BYTES]: toBase64(value)};
@@ -78,7 +97,7 @@ export function encodeWire(value: unknown): unknown {
 
   if (value && typeof value === 'object' && isPlain(value)) {
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) out[k] = encodeWire(v);
+    for (const [k, v] of Object.entries(value)) setOwn(out, k, encodeWire(v));
 
     return out;
   }
@@ -100,7 +119,7 @@ export function decodeWire(value: unknown): unknown {
     )
       return fromBase64(record[BYTES]);
     const out: Record<string, unknown> = {};
-    for (const k of keys) out[k] = decodeWire(record[k]);
+    for (const k of keys) setOwn(out, k, decodeWire(record[k]));
 
     return out;
   }

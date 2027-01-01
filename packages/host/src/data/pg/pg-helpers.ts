@@ -1,3 +1,5 @@
+import {setOwn} from '@n8n-werk/protocol/host-api/wire';
+
 import type {Sql, SqlValue} from './sql';
 
 /** Rows per multi-row VALUES insert statement; well under Postgres' 65,535 parameters. */
@@ -87,7 +89,7 @@ function sanitizePgValue(value: unknown, changed: {value: boolean}): unknown {
 
     for (const [k, v] of Object.entries(value)) {
       const nextKey = sanitizePgString(k, changed);
-      out[nextKey] = sanitizePgValue(v, changed);
+      setOwn(out, nextKey, sanitizePgValue(v, changed));
     }
 
     return out;
