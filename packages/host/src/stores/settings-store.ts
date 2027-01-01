@@ -80,6 +80,7 @@ import {
 } from '@n8n-werk/protocol/host-api/types';
 import {isTelemetryDisabledByEnv} from '@n8n-werk/telemetry';
 
+import {readableGitTokenHost} from '../data/doc-sync-meta';
 import {FileDocuments} from '../data/file-documents';
 import type {DocumentStore} from '../data/storage';
 import {type HostEnv, onOwnMachine} from '../env';
@@ -274,6 +275,19 @@ interface StoredSettings {
   providerKeys?: Record<string, string>;
 }
 
+/** A host as a repository's URL names it (`URL.host`), from what was typed: `git.example.com`, or a whole address. */
+function gitHostName(typed: string): string {
+  const value = typed.trim();
+  const address = value.includes('://') ? value : `https://${value}`;
+  const host = URL.canParse(address) ? new URL(address).host : '';
+  if (!host)
+    throw new Error(
+      `"${value}" isn't a host name. Enter one like git.example.com.`,
+    );
+
+  return host;
+}
+
 /**
  * Every secret, in `auth.json` next to the settings, readable only by the user (0600). Values go through the host's
  * cipher: stored as they are on desktop, encrypted with a given key on a headless host.
@@ -283,8 +297,8 @@ interface StoredAuth {
   credentials?: Record<string, string>;
   /** Custom HTTP headers (encrypted JSON), by credential id. */
   credentialHeaders?: Record<string, string>;
-  /** Daytona's API key and the git token its sandboxes use. */
-  daytona?: {apiKey?: string; gitToken?: string};
+  /** Daytona's API key, the git token its sandboxes use, and the one host that token is for (absent: GitHub). */
+  daytona?: {apiKey?: string; gitToken?: string; gitTokenHost?: string};
   /** Values for `${NAME}` in MCP server configs. */
   mcpSecrets?: Record<string, string>;
   /** OAuth registrations and tokens for MCP servers, by server URL. */
@@ -893,24 +907,42 @@ export class SettingsStore {
   }
 
   /** Daytona's connection, decrypted, or undefined when no API key is saved. */
-  get daytona():
-    | {apiKey: string; apiUrl?: string; gitToken?: string}
-    | undefined {
+  get daytona(): {apiKey: string; apiUrl?: string} | undefined {
     const d = this.data.daytona;
     const apiKey = this.decrypt(this.auth.daytona?.apiKey);
     if (!apiKey) return undefined;
-    const gitToken = this.decrypt(this.auth.daytona?.gitToken);
 
-    return {
-      apiKey,
-      ...(d?.apiUrl && {apiUrl: d.apiUrl}),
-      ...(gitToken && {gitToken}),
-    };
+    return {apiKey, ...(d?.apiUrl && {apiUrl: d.apiUrl})};
   }
 
-  /** The GitHub token cloud machines clone and push with, decrypted; saved apart from the Daytona key. */
-  get gitToken(): string | undefined {
-    return this.decrypt(this.auth.daytona?.gitToken) || undefined;
+  /**
+   * The saved git token, and none when the host saved with it isn't text, as `auth.json` copied whole from an account
+   * or edited by hand can have it. That token's host can't be read, and it isn't GitHub's, so it's sent nowhere.
+   */
+  private get gitToken(): string | undefined {
+    const saved = this.auth.daytona;
+    if (!readableGitTokenHost(saved?.gitTokenHost)) return undefined;
+
+    return this.decrypt(saved?.gitToken) || undefined;
+  }
+
+  /** The one host the git token is for: the one saved with it, else (none, or empty) GitHub, as for `gh auth token`. */
+  get gitTokenHost(): string {
+    const host: unknown = this.auth.daytona?.gitTokenHost;
+
+    return (readableGitTokenHost(host) && host) || 'github.com';
+  }
+
+  get hasGitToken(): boolean {
+    return Boolean(this.gitToken);
+  }
+
+  /**
+   * The git token cloud machines clone and push with, if `host` (`URL.host`) is the one it's for. It's only read
+   * through here, so it can't be sent anywhere else.
+   */
+  gitTokenFor(host: string): string | undefined {
+    return host === this.gitTokenHost ? this.gitToken : undefined;
   }
 
   /** Account-wide default for where new threads run (`cloud` on cloud-only hosts, `local` by default on desktop). */
@@ -1256,6 +1288,19 @@ export class SettingsStore {
   }
 
   update(u: SettingsUpdate): void {
+    // Read before anything changes: a host that isn't one, or has no token to be for, refuses the whole update.
+    const gitTokenHost = u.gitTokenHost?.trim()
+      ? gitHostName(u.gitTokenHost)
+      : undefined;
+
+    const keepsToken =
+      u.gitToken === undefined ? this.hasGitToken : Boolean(u.gitToken?.trim());
+
+    // The host is part of its token. Kept alone, it would be taken over by whichever token came next.
+    if (gitTokenHost && !keepsToken)
+      throw new Error(
+        'A host is saved with its git token. Add the token first.',
+      );
     if (u.policy !== undefined) this.data.policy = u.policy;
     if (u.sandbox !== undefined) this.data.sandbox = u.sandbox;
     if (u.network !== undefined) this.data.network = u.network;
@@ -1308,6 +1353,7 @@ export class SettingsStore {
       u.daytonaApiKey !== undefined ||
       u.daytonaApiUrl !== undefined ||
       u.gitToken !== undefined ||
+      u.gitTokenHost !== undefined ||
       u.defaultPlacement !== undefined ||
       u.machineSize !== undefined
     ) {
@@ -1321,6 +1367,16 @@ export class SettingsStore {
 
       if (u.daytonaApiKey !== undefined) set('apiKey', u.daytonaApiKey);
       if (u.gitToken !== undefined) set('gitToken', u.gitToken);
+
+      // A token saved without a host is GitHub's: it never takes over the host of the one it replaces. With no token
+      // in use the host stays as it is: cleared, it would make GitHub's a token kept for a host that couldn't be read.
+      if (
+        u.gitToken !== undefined ||
+        (u.gitTokenHost !== undefined && keepsToken)
+      ) {
+        if (gitTokenHost) secrets.gitTokenHost = gitTokenHost;
+        else delete secrets.gitTokenHost;
+      }
 
       if (u.daytonaApiUrl !== undefined) {
         if (u.daytonaApiUrl?.trim()) d.apiUrl = u.daytonaApiUrl.trim();
@@ -3025,7 +3081,8 @@ export class SettingsStore {
         hasApiKey: Boolean(this.decrypt(this.auth.daytona?.apiKey)),
         apiUrl: this.data.daytona?.apiUrl ?? null,
         managed: this.cloudManaged,
-        hasGitToken: Boolean(this.decrypt(this.auth.daytona?.gitToken)),
+        hasGitToken: this.hasGitToken,
+        gitTokenHost: this.gitTokenHost,
         defaultPlacement: this.defaultPlacement,
         machineSize: this.machineSize,
       },

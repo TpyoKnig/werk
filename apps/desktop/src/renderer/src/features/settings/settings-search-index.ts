@@ -833,10 +833,19 @@ export const SETTINGS_INDEX: readonly SettingsIndexEntry[] = [
     id: 'cloud-github-token',
     tab: 'cloud',
     section: 'Git',
-    title: 'GitHub token',
+    title: 'Git token',
     description:
       'Paste a personal access token or sync from your local gh CLI for cloud sandboxes.',
-    keywords: ['github', 'pat', 'git', 'gh cli', 'clone', 'push', 'token'],
+    keywords: [
+      'github',
+      'pat',
+      'git',
+      'gh cli',
+      'clone',
+      'push',
+      'token',
+      'host',
+    ],
     availability: {requiresSignedIn: true},
   },
 

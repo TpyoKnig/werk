@@ -94,7 +94,7 @@ export class CloudThreads {
   setupProblem(): string | null {
     if (!this.enabled) return new CloudOffError().message;
     const machines = Boolean(this.env.cloudProvider || this.settings.daytona);
-    const token = Boolean(this.settings.gitToken);
+    const token = this.settings.hasGitToken;
     if (!machines && !token)
       return this.env.cloudOnly
         ? 'Cloud sandboxes are not configured on this server yet, and your account needs a GitHub token.'
@@ -154,7 +154,7 @@ export class CloudThreads {
       provider,
       repos,
       boxId: project.cloud?.boxId,
-      gitToken: () => this.settings.gitToken,
+      gitToken: host => this.settings.gitTokenFor(host),
       labels: {
         app: 'rokura',
         project: workspaceId,
@@ -255,9 +255,13 @@ export class CloudThreads {
     return machine.view(worktreeMounts(worktree, machine));
   }
 
-  /** The GitHub token git in a cloud terminal signs in with, read each time it's asked for. */
-  get gitToken(): string | undefined {
-    return this.settings.gitToken;
+  /** The git token if `host` is the one it's for, read each time it's asked for. */
+  gitToken(host: string): string | undefined {
+    return this.settings.gitTokenFor(host);
+  }
+
+  get gitTokenHost(): string {
+    return this.settings.gitTokenHost;
   }
 
   /** The repositories a cloud thread works in, with git run on its machine. Scratch folders without `.git` are skipped. */
@@ -449,7 +453,7 @@ export class CloudThreads {
       repos: this.requireRepos(this.requireProject(workspaceId)),
       branch: cloudBranch(threadId),
       boxId,
-      gitToken: () => this.settings.gitToken,
+      gitToken: host => this.settings.gitTokenFor(host),
       labels: {app: 'rokura', thread: threadId},
       onBox: id => this.store.updateThread(threadId, {cloudBoxId: id}),
       onProgress: progress => this.emitProgress(threadId, progress),

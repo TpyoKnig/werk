@@ -271,6 +271,16 @@ export function mergeDocSyncMeta(
 }
 
 /**
+ * Whether the host saved with a git token in `auth.json` can be read: text, or none (absent or null), which is GitHub.
+ * A token whose host can't be read is neither copied nor used. Taken for one with no host, it would be GitHub's.
+ */
+export function readableGitTokenHost(
+  host: unknown,
+): host is string | null | undefined {
+  return host == null || typeof host === 'string';
+}
+
+/**
  * Extracts canonical `key -> serializedValue` units for a tracked document so writes can be diffed
  * without storing any secret values in `doc-sync-meta.json`.
  */
@@ -341,7 +351,15 @@ export function extractDocumentUnits(
           const sv = v[field];
 
           if (typeof sv === 'string' && sv.length > 0) {
-            units.set(`daytona.${field}`, sv);
+            // The host a git token is for is part of it, so saving another host alone is a change to sync. The two
+            // are kept apart, so no token reads as another token and its host.
+            const host =
+              typeof v.gitTokenHost === 'string' ? v.gitTokenHost : null;
+
+            units.set(
+              `daytona.${field}`,
+              field === 'gitToken' ? JSON.stringify([sv, host]) : sv,
+            );
           }
         }
       } else {

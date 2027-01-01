@@ -258,13 +258,19 @@ export async function composeBots(ctx: AppContext): Promise<Bots> {
       if (ctx.threads.status(bot.threadId) === 'running')
         ctx.threads.liveSession(bot.threadId)?.cancel();
 
-      if (store.workspace(bot.workspaceId)) {
+      const place = store.workspace(bot.workspaceId);
+      if (place) {
         void ctx.mcp?.closeWorkspace?.(bot.workspaceId);
-        for (const threadId of store.deleteWorkspace(bot.workspaceId))
-          ctx.threads.discard(threadId);
+
+        // Their commands are stopped first, so none is left writing in the folder.
+        for (const thread of store.threads)
+          if (thread.workspaceId === bot.workspaceId)
+            ctx.threads.discard(thread.id);
       }
 
+      // Before its threads are deleted: that starts git in their folders, which would write here while it's removed.
       rmSync(botFolder(env.dataDir, bot.id), {recursive: true, force: true});
+      if (place) store.deleteWorkspace(bot.workspaceId);
       // Its own threads would have nowhere left to open from: they go back in the user's lists.
       const released = store.threads
         .filter(t => t.privateTo === bot.id)
