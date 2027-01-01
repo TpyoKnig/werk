@@ -15,6 +15,8 @@ import {tmpdir} from 'node:os';
 import {dirname, join, posix} from 'node:path';
 import {promisify} from 'node:util';
 
+import {machineEnv} from '@n8n-werk/sandbox';
+
 import {osPlatform} from '../platform';
 import {parseWslUncPath, toWslUncPath} from '../wsl/wsl';
 import {getWslGitHost} from '../wsl/wsl-git-host';
@@ -27,6 +29,26 @@ const gitArgs = (args: readonly string[]): string[] => [
 ];
 
 /**
+ * A server's git runs in folders its bots write, and a folder's git config can name programs for git to start. Set for
+ * the whole process and never switched back: a process is one kind of host, and one host must not undo it for another.
+ */
+let machineGit: Record<string, string> | undefined;
+
+/**
+ * For a server: from now on git starts from `machineEnv`, not this process's environment, plus the variables its
+ * operator lets through (`HostEnv.commandEnv`).
+ */
+export function startGitFromMachineEnv(
+  extraEnv: Record<string, string> = {},
+): void {
+  machineGit = extraEnv;
+}
+
+/** The environment git starts from, before a call's own variables. */
+export const gitBaseEnv = (): NodeJS.ProcessEnv =>
+  machineGit ? machineEnv(process.env, machineGit) : process.env;
+
+/**
  * Prevents read-only git commands (diff, ls-files, log, rev-parse, etc.) from taking optional locks or rewriting
  * `.git/index`. Calls that opt into git's untracked cache (`core.untrackedCache=true`, i.e. `CACHED_STATUS`) are
  * allowed optional locks so git can persist the untracked cache in `.git/index` and avoid full directory walks.
@@ -36,8 +58,8 @@ const gitEnv = (
   env?: Record<string, string>,
 ): NodeJS.ProcessEnv =>
   args.includes('core.untrackedCache=true')
-    ? osPlatform.mergeEnv(process.env, env)
-    : osPlatform.mergeEnv(process.env, {GIT_OPTIONAL_LOCKS: '0', ...env});
+    ? osPlatform.mergeEnv(gitBaseEnv(), env)
+    : osPlatform.mergeEnv(gitBaseEnv(), {GIT_OPTIONAL_LOCKS: '0', ...env});
 
 /** Caps concurrent local `git` child processes so a multi-hook refresh burst cannot saturate CPU/I/O on large repos. */
 export const MAX_CONCURRENT_GIT = 8;

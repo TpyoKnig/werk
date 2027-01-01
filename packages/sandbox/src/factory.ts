@@ -23,6 +23,10 @@ export type SandboxFactory = (req: SandboxRequest) => Sandbox;
 /** Sandboxes on this machine. `auto` selects Seatbelt on macOS and unisolated on Linux; `bubblewrap` requires Bubblewrap on Linux; `none` runs commands unisolated. */
 export function localSandboxes(
   defaultIsolation: IsolationMode = 'auto',
+  {
+    machineEnvOnly,
+    extraEnv,
+  }: Pick<LocalSandboxOptions, 'machineEnvOnly' | 'extraEnv'> = {},
 ): SandboxFactory {
   return ({mounts, allowNetwork, isolation, readOnly, toolOutputFiles}) =>
     new LocalSandbox({
@@ -36,5 +40,7 @@ export function localSandboxes(
             : isolation,
       readOnly,
       toolOutputFiles,
+      machineEnvOnly,
+      extraEnv,
     });
 }

@@ -171,6 +171,7 @@ export class AccountHosts {
           | 'hostIdleMs'
           | 'dataSchema'
           | 'dbPoolMax'
+          | 'commandEnv'
         >
       >,
     private readonly options: {
@@ -371,7 +372,11 @@ export class AccountHosts {
 
     const host = await bootHost({
       env: serverEnv(
-        {dataDir, secretKey: this.config.secretKey},
+        {
+          dataDir,
+          secretKey: this.config.secretKey,
+          commandEnv: this.config.commandEnv,
+        },
         this.getCloudProviderOptional(accountId),
         this.options.mcpOAuthCallback,
         accountId,

@@ -23,6 +23,40 @@ test('an unisolated factory gives sandboxes on the requested folders, on any OS'
   );
 });
 
+test("a desktop sandbox's commands keep the user's environment, without model keys", async () => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'loop-fac-')));
+  const vars = {
+    WERK_TEST_SHELL_VAR: 'from-the-shell',
+    WERK_TEST_API_KEY: 'model-key',
+  };
+
+  const before = {...process.env};
+  Object.assign(process.env, vars);
+
+  try {
+    const sandbox = localSandboxes('none')({
+      mounts: [{name: 'p', path: root}],
+      allowNetwork: false,
+    });
+
+    // Not `env`: Windows has none, and the rest of this file runs there.
+    const {output} = await sandbox.exec('node -p process.env');
+    assert.match(output, /from-the-shell/);
+    assert.doesNotMatch(output, /model-key/);
+    const {stdout} = await sandbox.run('node', ['-p', 'process.env'], {
+      cwd: root,
+    });
+
+    // A program started directly, such as git, can be told by its folder to start others: no model keys either.
+    assert.match(stdout, /from-the-shell/);
+    assert.doesNotMatch(stdout, /model-key/);
+  } finally {
+    for (const name of Object.keys(vars))
+      if (before[name] === undefined) delete process.env[name];
+      else process.env[name] = before[name];
+  }
+});
+
 test('per-request isolation: none disables OS isolation even on an auto factory', () => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'loop-fac-')));
   const sandbox = localSandboxes('auto')({

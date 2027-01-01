@@ -5,6 +5,7 @@ import type {
   HookTrigger,
   ScriptRunState,
 } from '@n8n-werk/protocol/host-api/scripts';
+import {machineEnv} from '@n8n-werk/sandbox';
 
 import {osPlatform} from '../platform';
 import type {WorkspaceStore} from '../stores/workspace-store';
@@ -79,10 +80,23 @@ export class ScriptRunner {
   >();
   private readonly store: WorkspaceStore;
   private readonly onChanged: (workspaceId: string) => void;
+  /** A server's scripts get `machineEnv`; on the user's computer they keep the whole environment. */
+  private readonly machineEnvOnly: boolean;
+  /** Added to a server's `machineEnv`: the variables its operator lets through (`HostEnv.commandEnv`). */
+  private readonly extraEnv?: Record<string, string>;
 
-  constructor(store: WorkspaceStore, onChanged: (workspaceId: string) => void) {
+  constructor(
+    store: WorkspaceStore,
+    onChanged: (workspaceId: string) => void,
+    {
+      machineEnvOnly = false,
+      extraEnv,
+    }: {machineEnvOnly?: boolean; extraEnv?: Record<string, string>} = {},
+  ) {
     this.store = store;
     this.onChanged = onChanged;
+    this.machineEnvOnly = machineEnvOnly;
+    this.extraEnv = extraEnv;
   }
 
   /** All known run states for a checkout, keyed by script or hook id. */
@@ -382,9 +396,13 @@ export class ScriptRunner {
       existing.child = null;
     }
 
+    const base = this.machineEnvOnly
+      ? machineEnv(process.env, this.extraEnv)
+      : process.env;
+
     const child = osPlatform.spawnShell(command, {
       cwd,
-      env: osPlatform.mergeEnv(process.env, {
+      env: osPlatform.mergeEnv(base, {
         WERK_WORKSPACE_PATH: cwd,
         LOOP_WORKSPACE_PATH: cwd,
         ...(rootFolder && {
