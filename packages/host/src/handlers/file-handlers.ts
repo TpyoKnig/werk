@@ -1,16 +1,7 @@
-import {existsSync, realpathSync, statSync} from 'node:fs';
-import {cp, mkdir, rename, rm, stat, writeFile} from 'node:fs/promises';
+import {existsSync} from 'node:fs';
+import {mkdir, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {
-  basename,
-  dirname,
-  extname,
-  isAbsolute,
-  join,
-  normalize,
-  relative,
-  sep,
-} from 'node:path';
+import {basename, dirname, join, normalize} from 'node:path';
 
 import type {
   CodeMatch,
@@ -34,21 +25,6 @@ import {
   LocalWorkspaceFS,
   type WorkspaceFS,
 } from '../workspace/workspace-fs';
-
-/** Whether two paths are the same file on disk, as one file under two spellings of its name is. */
-function sameFile(a: string, b: string) {
-  const [x, y] = [statSync(a), statSync(b)];
-
-  return x.dev === y.dev && x.ino === y.ino;
-}
-
-/** The path with links resolved as far as it exists; a new file's folders may not exist yet. */
-function realPath(p: string): string {
-  if (existsSync(p)) return realpathSync(p);
-  const parent = dirname(p);
-
-  return parent === p ? p : join(realPath(parent), basename(p));
-}
 
 /**
  * Files the agent mentions in its replies, opened from the transcript, plus workspace browsing and editing.
@@ -124,6 +100,7 @@ export function fileHandlers(
       store.mounts(workspaceId, threadId),
       ctx.previewStage,
       ctx.fileIndex,
+      ctx.env.desktop?.trashItem,
     );
   }
 
@@ -139,30 +116,6 @@ export function fileHandlers(
     if (!abs) throw new Error(`${path} isn't in this project.`);
 
     return abs;
-  }
-
-  /**
-   * Refuses a change whose folder, once links are followed, is outside the open project's folders: a link inside the
-   * project to a folder elsewhere would otherwise let the file tree create, move or delete files there.
-   */
-  function assertInProject(abs: string, path: string) {
-    const workspaceId = store.activeWorkspaceId;
-    const mounts = workspaceId
-      ? store.mounts(workspaceId, store.activeThreadId)
-      : [];
-
-    const real = realPath(dirname(abs));
-
-    const inside = mounts.some(m => {
-      const rel = relative(realPath(m.path), real);
-
-      return (
-        rel === '' ||
-        (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
-      );
-    });
-
-    if (!inside) throw new Error(`${path} isn't in this project.`);
   }
 
   /** The folders a local watch covers: one given as for listDir, or (for "") every folder of the open project. */
@@ -379,72 +332,30 @@ export function fileHandlers(
     },
 
     async createEntry(path, kind) {
-      const abs = folderPath(path);
-      if (!abs) throw new Error(`${path} isn't in this project.`);
-      assertInProject(abs, path);
-      if (existsSync(abs)) throw new Error(`${path} already exists.`);
-
-      if (kind === 'folder') await mkdir(abs, {recursive: true});
-      else {
-        await mkdir(dirname(abs), {recursive: true});
-        await writeFile(abs, '', {flag: 'wx'});
-      }
-
-      ctx.fileIndex?.notifyLocalChange(abs);
+      const fs = activeWorkspaceFS();
+      if (!fs) throw new Error(`${path} isn't in this project.`);
+      await fs.createEntry(path, kind);
     },
 
     async renamePath(path, name) {
       if (name.includes('\\'))
         throw new Error("A name can't contain a backslash.");
-      const file = findLocal(path);
-      if (!file) throw new Error(`${path} isn't in this project.`);
-
-      const dest = name.includes('/')
-        ? folderPath(name)
-        : join(dirname(file.absolute), name);
-
-      if (!dest) throw new Error(`${name} isn't in this project.`);
-      assertInProject(file.absolute, path);
-      assertInProject(dest, name);
-      if (dest === file.absolute || dest.startsWith(file.absolute + sep))
-        throw new Error("Can't move a folder into itself.");
-      if (existsSync(dest) && !sameFile(dest, file.absolute))
-        throw new Error(`${name} already exists.`);
-      await rename(file.absolute, dest);
-      ctx.fileIndex?.notifyLocalRename(file.absolute, dest);
+      const fs = activeWorkspaceFS();
+      if (!fs) throw new Error(`${path} isn't in this project.`);
+      await fs.renamePath(path, name);
     },
 
     async duplicatePath(path) {
-      const file = findLocal(path);
-      if (!file) throw new Error(`${path} isn't in this project.`);
-      assertInProject(file.absolute, path);
-      const info = await stat(file.absolute);
-      const dir = dirname(file.absolute);
-      const ext = info.isDirectory() ? '' : extname(file.absolute);
-      const base = basename(file.absolute, ext);
+      const fs = activeWorkspaceFS();
+      if (!fs) throw new Error(`${path} isn't in this project.`);
 
-      let destName = `${base} copy${ext}`;
-      for (let n = 2; existsSync(join(dir, destName)); n++)
-        destName = `${base} copy ${n}${ext}`;
-
-      const destAbs = join(dir, destName);
-      await cp(file.absolute, destAbs, {recursive: true});
-      ctx.fileIndex?.notifyLocalChange(destAbs);
-
-      const slash = path.lastIndexOf('/');
-
-      return slash < 0 ? destName : `${path.slice(0, slash + 1)}${destName}`;
+      return fs.duplicatePath(path);
     },
 
     async deletePath(path) {
-      const file = findLocal(path);
-      if (!file) throw new Error(`${path} isn't in this project.`);
-      assertInProject(file.absolute, path);
-      const trash = ctx.env.desktop?.trashItem;
-
-      if (trash) await trash(file.absolute);
-      else await rm(file.absolute, {recursive: true});
-      ctx.fileIndex?.notifyLocalChange(file.absolute);
+      const fs = activeWorkspaceFS();
+      if (!fs) throw new Error(`${path} isn't in this project.`);
+      await fs.deletePath(path);
     },
 
     pagePath(threadId, callId, page) {
