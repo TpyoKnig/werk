@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -308,6 +309,61 @@ test('a link inside the project to a folder elsewhere lets nothing be created, m
   await host.handlers.deletePath('app/link');
   assert.ok(!existsSync(join(app, 'link')));
   assert.ok(existsSync(join(outside, 'keep.txt')));
+
+  await host.dispose(0);
+});
+
+test('a link whose target is gone is still an entry: its name is taken, and it can be renamed, copied and deleted', async () => {
+  const {host, app} = await setup();
+  const outside = mkdtempSync(join(tmpdir(), 'loop-outside-'));
+  await host.handlers.createEntry('app/a.txt', 'file');
+  symlinkSync(join(outside, 'gone.txt'), join(app, 'dangling'));
+  symlinkSync(join(outside, 'gone.txt'), join(app, 'a copy.txt'));
+
+  for (const kind of ['file', 'folder'] as const)
+    await assert.rejects(
+      async () => host.handlers.createEntry('app/dangling', kind),
+      /^Error: app\/dangling already exists\.$/,
+    );
+
+  await assert.rejects(
+    async () => host.handlers.renamePath('app/a.txt', 'dangling'),
+    /^Error: dangling already exists\.$/,
+  );
+
+  // A copy doesn't take the link's name, or write where it points.
+  assert.equal(
+    await host.handlers.duplicatePath('app/a.txt'),
+    'app/a copy 2.txt',
+  );
+
+  assert.ok(lstatSync(join(app, 'a copy.txt')).isSymbolicLink());
+
+  await host.handlers.renamePath('app/dangling', 'moved');
+  assert.equal(
+    await host.handlers.duplicatePath('app/moved'),
+    'app/moved copy',
+  );
+
+  assert.ok(lstatSync(join(app, 'moved copy')).isSymbolicLink());
+  for (const link of ['moved', 'moved copy', 'a copy.txt'])
+    await host.handlers.deletePath(`app/${link}`);
+  assert.deepEqual(readdirSync(app).sort(), ['a copy 2.txt', 'a.txt']);
+  assert.deepEqual(readdirSync(outside), []);
+
+  // A link to a file isn't that file under another name: moved onto it, only the link would be left.
+  writeFileSync(join(app, 'a.txt'), 'kept');
+  symlinkSync('a.txt', join(app, 'to-a'));
+  for (const [from, to] of [
+    ['app/to-a', 'a.txt'],
+    ['app/a.txt', 'to-a'],
+  ] as const)
+    await assert.rejects(
+      async () => host.handlers.renamePath(from, to),
+      /already exists/,
+    );
+  assert.ok(lstatSync(join(app, 'a.txt')).isFile());
+  assert.ok(lstatSync(join(app, 'to-a')).isSymbolicLink());
 
   await host.dispose(0);
 });
