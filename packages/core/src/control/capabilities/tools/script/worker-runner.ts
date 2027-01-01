@@ -4,6 +4,7 @@ import {Worker} from 'node:worker_threads';
 import type {
   ScriptWorkerExitReason,
   ScriptWorkerMetrics,
+  ScriptWorkerPort,
 } from '@n8n-werk/protocol';
 
 import type {PausableTimeout, PausableTimeoutSnapshot} from './vm-helpers.ts';
@@ -60,10 +61,30 @@ interface WorkerStartPayload {
   clockEpoch: number;
   deadlineMarginMs: number;
   maxMessageBytes: number;
+  /** For a worker in another process, which can't share `clockSab`: the script's time left, to keep a clock by there. */
+  clock?: ScriptClock;
 }
+
+/**
+ * A script's time left as it's told to a worker in another process, whose clock may not agree with this one's: how
+ * long the timeout has been running, not when it started.
+ */
+export interface ScriptClock {
+  /** Null for no limit. */
+  remaining: number | null;
+  elapsedMs: number;
+  status: PausableTimeoutSnapshot['status'];
+}
+
+/** What starts a script in a worker of another process: the start payload, less what only one process can hold. */
+export type RemoteScriptStart = Omit<
+  WorkerStartPayload,
+  'clockSab' | 'clockEpoch'
+>;
 
 type HostToWorkerMessage =
   | {type: 'start'; payload: WorkerStartPayload}
+  | {type: 'clock'; clock: ScriptClock}
   | {type: 'state-sync'; version: number; state: Record<string, unknown>}
   | {type: 'rpc-ok'; id: number; value: unknown}
   | {type: 'rpc-err'; id: number; error: SerializedError};
@@ -113,6 +134,11 @@ interface RunInIsolatedWorkerOptions {
   isTimedOut?: () => boolean;
   /** Receives worker heap, startup latency, warm-spare hit, and exit reason once settled. */
   onMetrics?: (metrics: ScriptWorkerMetrics) => void;
+  /**
+   * Starts the script's worker somewhere other than this process (see `Sandbox.scriptWorker`). When given, no worker
+   * is started here, whatever goes wrong there.
+   */
+  spawnWorker?: (opts: {maxOldGenerationSizeMb?: number}) => ScriptWorkerPort;
 }
 
 /**
@@ -1251,6 +1277,34 @@ function sanitizeHostValue(value: unknown, seen?: WeakSet<object>): unknown {
   return out;
 }
 
+/** Why script workers may not start in this process, while anything holds a refusal. */
+let inProcessRefusal: string | undefined;
+let inProcessRefusals = 0;
+
+/**
+ * Stops script workers starting in this process until the returned function is called: for a host whose agents' code
+ * may only run elsewhere (a server with a sandbox box). A script that would start one fails with `reason` instead. It
+ * covers every `run_script`, a subagent's too, since they all start their worker here.
+ */
+export function forbidInProcessScriptWorkers(reason: string): () => void {
+  inProcessRefusal = reason;
+  inProcessRefusals++;
+
+  // The idle spare is a worker of this process too.
+  const spare = spareWorker;
+  spareWorker = undefined;
+  clearSpareTimer();
+  void spare?.terminate();
+
+  let released = false;
+
+  return () => {
+    if (released) return;
+    released = true;
+    if (--inProcessRefusals === 0) inProcessRefusal = undefined;
+  };
+}
+
 function clearSpareTimer(): void {
   if (spareIdleTimer) {
     clearTimeout(spareIdleTimer);
@@ -1258,9 +1312,79 @@ function clearSpareTimer(): void {
   }
 }
 
+/** Writes the script's time left where its worker reads it (`remainingMs()`), as one consistent update. */
+function writeClockView(
+  clockView: Int32Array,
+  clockEpoch: number,
+  snap: PausableTimeoutSnapshot,
+): void {
+  const seq = Atomics.load(clockView, 0);
+  Atomics.store(clockView, 0, seq + 1);
+  Atomics.store(
+    clockView,
+    1,
+    Number.isFinite(snap.remaining)
+      ? Math.max(0, Math.min(0x7fffffff, Math.floor(snap.remaining)))
+      : -1,
+  );
+
+  Atomics.store(
+    clockView,
+    2,
+    Math.max(
+      -0x7fffffff,
+      Math.min(0x7fffffff, Math.floor(snap.startedAt - clockEpoch)),
+    ),
+  );
+
+  const statusCode =
+    snap.status === 'stopped' ? 2 : Number(snap.status === 'paused');
+
+  Atomics.store(clockView, 3, statusCode);
+
+  Atomics.store(clockView, 0, seq + 2);
+}
+
+/**
+ * Starts a script in a worker of this process for a host in another one, as a sandbox box does for its server. The
+ * caller passes the worker's messages on to that host, and the host's to the worker, except `clock`, which goes to
+ * `setClock`. Nothing here reads the host's settings or secrets: a script's file, shell, history and tool calls are
+ * messages the host answers.
+ */
+export function startScriptWorker(
+  start: RemoteScriptStart,
+  maxOldGenerationSizeMb?: number,
+): {worker: Worker; setClock: (clock: ScriptClock) => void} {
+  const worker = spawnVirginWorker(maxOldGenerationSizeMb);
+  const clockEpoch = Date.now();
+  const clockSab = start.clock ? new SharedArrayBuffer(16) : null;
+  const clockView = clockSab ? new Int32Array(clockSab) : null;
+
+  const setClock = (clock: ScriptClock) => {
+    if (!clockView) return;
+    writeClockView(clockView, clockEpoch, {
+      remaining: clock.remaining ?? Infinity,
+      startedAt: Date.now() - clock.elapsedMs,
+      status: clock.status,
+    });
+  };
+
+  if (start.clock) setClock(start.clock);
+  const {clock: _clock, ...payload} = start;
+
+  worker.postMessage({
+    type: 'start',
+    payload: {...payload, clockSab, clockEpoch},
+  } satisfies HostToWorkerMessage);
+
+  return {worker, setClock};
+}
+
 function spawnVirginWorker(
   maxOldGenerationSizeMb = DEFAULT_MAX_OLD_GENERATION_MB,
 ): Worker {
+  if (inProcessRefusal !== undefined) throw new Error(inProcessRefusal);
+
   return new Worker(WORKER_BOOTSTRAP, {
     eval: true,
     execArgv: [],
@@ -1275,7 +1399,7 @@ function spawnVirginWorker(
 }
 
 function warmSpare(): void {
-  if (spareWorker) return;
+  if (spareWorker || inProcessRefusal !== undefined) return;
 
   let w: Worker;
 
@@ -1387,37 +1511,24 @@ export function runInIsolatedWorker(
 
   const deferredBgWaitReplies: Array<{id: number; value: unknown}> = [];
 
+  // A worker in another process can't share memory with this one: its clock is sent to it.
+  const remote = opts.spawnWorker !== undefined;
   const clockEpoch = Date.now();
-  const clockSab = opts.timeoutControl ? new SharedArrayBuffer(16) : null;
+  const clockSab =
+    opts.timeoutControl && !remote ? new SharedArrayBuffer(16) : null;
+
   const clockView = clockSab ? new Int32Array(clockSab) : null;
+  let postClock: ((clock: ScriptClock) => void) | undefined;
+
+  const remoteClock = (snap: PausableTimeoutSnapshot): ScriptClock => ({
+    remaining: Number.isFinite(snap.remaining) ? snap.remaining : null,
+    elapsedMs: Date.now() - snap.startedAt,
+    status: snap.status,
+  });
 
   const writeClock = (snap: PausableTimeoutSnapshot) => {
-    if (!clockView) return;
-    const seq = Atomics.load(clockView, 0);
-    Atomics.store(clockView, 0, seq + 1);
-    Atomics.store(
-      clockView,
-      1,
-      Number.isFinite(snap.remaining)
-        ? Math.max(0, Math.min(0x7fffffff, Math.floor(snap.remaining)))
-        : -1,
-    );
-
-    Atomics.store(
-      clockView,
-      2,
-      Math.max(
-        -0x7fffffff,
-        Math.min(0x7fffffff, Math.floor(snap.startedAt - clockEpoch)),
-      ),
-    );
-
-    const statusCode =
-      snap.status === 'stopped' ? 2 : Number(snap.status === 'paused');
-
-    Atomics.store(clockView, 3, statusCode);
-
-    Atomics.store(clockView, 0, seq + 2);
+    if (remote) postClock?.(remoteClock(snap));
+    else if (clockView) writeClockView(clockView, clockEpoch, snap);
   };
 
   let unsubscribeClock: (() => void) | undefined;
@@ -1435,10 +1546,29 @@ export function runInIsolatedWorker(
     let startMs: number | undefined;
     let metricsEmitted = false;
 
-    const {worker, warm} = acquireWorker(
-      Boolean(opts.unref),
-      opts.maxOldGenerationSizeMb,
-    );
+    let worker: ScriptWorkerPort;
+    let warm = false;
+
+    try {
+      if (opts.spawnWorker) {
+        worker = opts.spawnWorker({
+          ...(opts.maxOldGenerationSizeMb !== undefined && {
+            maxOldGenerationSizeMb: opts.maxOldGenerationSizeMb,
+          }),
+        });
+      } else {
+        ({worker, warm} = acquireWorker(
+          Boolean(opts.unref),
+          opts.maxOldGenerationSizeMb,
+        ));
+      }
+    } catch (err) {
+      // No worker may start here (see `forbidInProcessScriptWorkers`), or none could be started elsewhere: nothing ran.
+      unsubscribeClock?.();
+      reject(err instanceof Error ? err : new Error(safeHostString(err)));
+
+      return;
+    }
 
     const emitMetrics = (
       exitReason: ScriptWorkerExitReason,
@@ -1473,7 +1603,7 @@ export function runInIsolatedWorker(
         void worker.terminate();
       }
 
-      scheduleWarmSpare();
+      if (!remote) scheduleWarmSpare();
     };
 
     const finishResolve = (value: unknown, heap?: WorkerHeapSnapshot) => {
@@ -1629,7 +1759,11 @@ export function runInIsolatedWorker(
         group = opts.handlers.history;
       }
 
-      const fn = method && group ? group[method] : undefined;
+      // Its own methods only: the name comes from the script's side.
+      const fn =
+        method && group && Object.hasOwn(group, method)
+          ? group[method]
+          : undefined;
 
       if (typeof fn !== 'function') {
         throw new Error(`Unknown RPC method ${target}.${String(method)}`);
@@ -1638,8 +1772,11 @@ export function runInIsolatedWorker(
       return fn(...(args as never[]));
     };
 
-    worker.on('message', (msg: WorkerToHostMessage) => {
+    worker.on('message', message => {
       if (settled || terminated) return;
+      // From the script's side, wherever that is: read as what a worker sends, and trusted no further.
+      const msg = message as WorkerToHostMessage;
+      if (!msg || typeof msg !== 'object') return;
 
       if (msg.type === 'state-sync-ack') {
         if (msg.version > lastAckedVersion) {
@@ -1816,7 +1953,14 @@ export function runInIsolatedWorker(
         clockEpoch,
         deadlineMarginMs: opts.deadlineMarginMs ?? 0,
         maxMessageBytes,
+        ...(remote &&
+          opts.timeoutControl && {
+            clock: remoteClock(opts.timeoutControl.snapshot()),
+          }),
       },
     });
+
+    // From here on the timeout's pauses and resumes follow the worker there.
+    if (remote) postClock = clock => postToWorker({type: 'clock', clock});
   });
 }

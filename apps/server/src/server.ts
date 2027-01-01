@@ -24,7 +24,12 @@ import {AccountHosts} from './account-hosts';
 import {AccountDirectory} from './accounts';
 import {deviceGate} from './device-gate';
 import {DeviceStore} from './devices';
-import {type ServerConfig, serverCloudProvider, serverEnv} from './env';
+import {
+  boxedEnv,
+  type ServerConfig,
+  serverCloudProvider,
+  serverEnv,
+} from './env';
 import {createHttpServer} from './http';
 import {createMcpOAuthProxy} from './mcp-oauth-proxy';
 import {noAppHandlers} from './no-app';
@@ -55,6 +60,7 @@ type Config = Pick<ServerConfig, 'dataDir' | 'secretKey' | 'webDir'> &
       | 'dataSchema'
       | 'dbPoolMax'
       | 'sandbox'
+      | 'box'
       | 'mcpOAuthClients'
     >
   >;
@@ -98,14 +104,17 @@ export async function createCloudServer(
       })
     : undefined;
 
+  const env = serverEnv(
+    config,
+    options.cloudProvider ?? serverCloudProvider(config, config.dataDir),
+    mcpOAuth,
+    undefined,
+    options.telemetry,
+  );
+
   const host = await bootHost({
-    env: serverEnv(
-      config,
-      options.cloudProvider ?? serverCloudProvider(config, config.dataDir),
-      mcpOAuth,
-      undefined,
-      options.telemetry,
-    ),
+    // With a sandbox box, nothing an agent or the user writes runs in this process.
+    env: config.sandbox === 'box' ? boxedEnv(env) : env,
     loadCatalog: options.loadCatalog,
     picksUpThreads: true,
   });

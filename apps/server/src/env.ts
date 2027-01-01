@@ -1,5 +1,4 @@
-import {existsSync, realpathSync, statSync} from 'node:fs';
-import {homedir} from 'node:os';
+import {realpathSync, statSync} from 'node:fs';
 import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
@@ -11,6 +10,7 @@ import {
 } from '@n8n-werk/host';
 import {sharpImages} from '@n8n-werk/host/node';
 import {
+  boxProvider,
   type CloudProvider,
   daytonaProvider,
   localMachines,
@@ -19,6 +19,7 @@ import {
 } from '@n8n-werk/sandbox';
 import type {TelemetryClient} from '@n8n-werk/telemetry';
 
+import {boxToken, defaultDataDir, envReader} from './env-names';
 import {type McpOAuthClients, parseMcpOAuthClients} from './mcp-oauth-proxy';
 
 /** How the server is started, read from the environment by `readConfig`. */
@@ -58,10 +59,13 @@ export interface ServerConfig {
   /** Maximum Postgres connections in the shared pool (default 15, override via `N8N_LOOP_DB_POOL_MAX`). */
   dbPoolMax?: number;
   /**
-   * Where threads run: server-managed Daytona (default when `DAYTONA_API_KEY` is set), or `local`, folders inside this
-   * server's data folder standing in for cloud machines, for trying things out without a Daytona account.
+   * Where threads run: server-managed Daytona (default when `DAYTONA_API_KEY` is set); `box`, a second container with
+   * none of this server's secrets (see `box.ts`); or `local`, folders inside this server's data folder standing in for
+   * cloud machines, for trying things out without a Daytona account.
    */
-  sandbox: 'daytona' | 'local';
+  sandbox: 'daytona' | 'local' | 'box';
+  /** The box for `sandbox: 'box'`: its address, the secret shared with it, and its data folder (this one's by default). */
+  box?: {url: string; token: string; dataDir: string};
   /** Server-managed Daytona API key (`DAYTONA_API_KEY` or `N8N_LOOP_DAYTONA_API_KEY`). Keeps Daytona hidden from users. */
   daytonaApiKey?: string;
   /** Optional Daytona API URL override (`DAYTONA_API_URL` or `N8N_LOOP_DAYTONA_API_URL`). */
@@ -75,31 +79,12 @@ export interface ServerConfig {
   foldersRoot?: string;
 }
 
-/** The default data folder: `~/.n8n-werk-server`, falling back to legacy `~/.n8n-loop-server` or `~/.rokura-server` if only one of those exists. */
-function defaultDataDir(): string {
-  const dir = `${homedir()}/.n8n-werk-server`;
-  if (existsSync(dir)) return dir;
-
-  for (const legacy of [
-    `${homedir()}/.n8n-loop-server`,
-    `${homedir()}/.rokura-server`,
-  ]) {
-    if (existsSync(legacy)) return legacy;
-  }
-
-  return dir;
-}
-
 /**
  * The config from `N8N_WERK_*` variables (the older `N8N_LOOP_*` and `ROKURA_*` names still work), or an error naming
  * the first one missing.
  */
 export function readConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
-  const get = (name: string) =>
-    env[`N8N_WERK_${name}`] ||
-    env[`N8N_LOOP_${name}`] ||
-    env[`ROKURA_${name}`] ||
-    undefined;
+  const get = envReader(env);
 
   const secretKey = get('SECRET_KEY');
   if (!secretKey)
@@ -144,6 +129,52 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     : undefined;
 
   const dataDir = resolve(get('DATA_DIR') ?? defaultDataDir());
+  const databaseUrl = get('DATABASE_URL');
+  const sandbox = get('SANDBOX') ?? 'daytona';
+
+  // Guessing here could put bots' commands in this container, next to the secret key.
+  if (sandbox !== 'daytona' && sandbox !== 'local' && sandbox !== 'box')
+    throw new Error(
+      `N8N_WERK_SANDBOX must be "daytona", "local" or "box" (or unset for daytona), not "${sandbox}".`,
+    );
+
+  if (
+    sandbox !== 'box' &&
+    (get('BOX_URL') || get('BOX_TOKEN') || get('BOX_DATA_DIR'))
+  )
+    throw new Error(
+      'N8N_WERK_BOX_URL, N8N_WERK_BOX_TOKEN and N8N_WERK_BOX_DATA_DIR are for N8N_WERK_SANDBOX=box. Set that, or remove them.',
+    );
+
+  let box: ServerConfig['box'];
+
+  if (sandbox === 'box') {
+    const url = get('BOX_URL');
+
+    // Parsed too: `http://` has the right start and no box behind it.
+    if (!url || !/^https?:\/\//.test(url) || !URL.canParse(url))
+      throw new Error(
+        'N8N_WERK_SANDBOX=box needs N8N_WERK_BOX_URL (e.g. http://box:4318) and N8N_WERK_BOX_TOKEN.',
+      );
+
+    // A folder root runs threads in this container, next to the secrets the box keeps them from.
+    if (get('FOLDERS'))
+      throw new Error(
+        'N8N_WERK_SANDBOX=box runs threads in the box, and N8N_WERK_FOLDERS runs them in this container. Unset one of them.',
+      );
+
+    // One box runs everyone's commands as one user, so it can't keep accounts' files apart.
+    if (databaseUrl)
+      throw new Error(
+        "N8N_WERK_SANDBOX=box is for one person's server; it can't be used with N8N_WERK_DATABASE_URL.",
+      );
+
+    box = {
+      url: url.replace(/\/+$/, ''),
+      token: boxToken(get),
+      dataDir: resolve(get('BOX_DATA_DIR') ?? dataDir),
+    };
+  }
 
   return {
     dataDir,
@@ -152,7 +183,7 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     host: get('HOST') ?? '127.0.0.1',
     port,
     webDir: webDir ? resolve(webDir) : undefined,
-    databaseUrl: get('DATABASE_URL'),
+    databaseUrl,
     publicUrl: (get('PUBLIC_URL') ?? `http://localhost:${port}`).replace(
       /\/$/,
       '',
@@ -164,7 +195,8 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     hostIdleMs,
     dataSchema: get('DATA_SCHEMA'),
     dbPoolMax,
-    sandbox: get('SANDBOX') === 'local' ? 'local' : 'daytona',
+    sandbox,
+    box,
     daytonaApiKey: env.DAYTONA_API_KEY || get('DAYTONA_API_KEY'),
     daytonaApiUrl: env.DAYTONA_API_URL || get('DAYTONA_API_URL'),
     mcpOAuthClients,
@@ -265,15 +297,42 @@ function botOnlySandboxes(dataDir: string): SandboxFactory {
 }
 
 /**
- * Resolves the server's managed cloud sandbox provider from config: local stand-in folders when `sandbox === 'local'`,
- * or server-managed Daytona when `daytonaApiKey` is set. Returns `undefined` when neither is configured.
+/**
+ * `env` for a server with a sandbox box (`sandbox: 'box'`). Nothing runs in this container, not even a bot's command
+ * (bots work in the box too): whatever asks for a sandbox here is refused, and the host is told that only the sandbox
+ * may run what an agent or the user writes.
+ */
+export function boxedEnv(env: HostEnv): HostEnv {
+  return {
+    ...env,
+    sandboxes: () => {
+      throw new Error('This server runs commands in its sandbox box only.');
+    },
+    sandboxOnly: true,
+  };
+}
+
+/**
+ * Resolves the server's managed cloud sandbox provider from config: the sandbox box, local stand-in folders when
+ * `sandbox === 'local'`, or server-managed Daytona when `daytonaApiKey` is set. Returns `undefined` when none is
+ * configured.
  */
 export function serverCloudProvider(
   config: Partial<
-    Pick<ServerConfig, 'sandbox' | 'daytonaApiKey' | 'daytonaApiUrl'>
+    Pick<ServerConfig, 'sandbox' | 'box' | 'daytonaApiKey' | 'daytonaApiUrl'>
   >,
   dataDir: string,
 ): CloudProvider | undefined {
+  if (config.box) {
+    const {url, token} = config.box;
+
+    return boxProvider({
+      url,
+      token,
+      root: join(config.box.dataDir, 'machines'),
+    });
+  }
+
   if (config.sandbox === 'local') {
     return localMachines(join(dataDir, 'machines'));
   }

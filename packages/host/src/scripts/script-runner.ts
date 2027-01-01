@@ -359,6 +359,12 @@ export class ScriptRunner {
     }
   }
 
+  /**
+   * Set where scripts and hooks can't run, to why: they'd run on this process's own machine, which a host whose
+   * commands belong in a sandbox apart from it doesn't allow.
+   */
+  refusal: string | undefined;
+
   private startCommand(
     place: Place,
     id: string,
@@ -366,6 +372,7 @@ export class ScriptRunner {
     command: string,
     extraEnv?: Record<string, string>,
   ): ActiveRun {
+    if (this.refusal) throw new Error(this.refusal);
     const mounts = this.store.checkoutMounts(place);
     const cwd = mounts[0]?.path;
     if (!cwd)

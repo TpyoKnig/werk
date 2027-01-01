@@ -8,7 +8,8 @@
     "./create-host": "./src/create-host.ts",
     "./desktop": "./src/desktop.ts",
     "./node": "./src/node/index.ts",
-    "./raw-loader": "./raw-loader.mjs"
+    "./raw-loader": "./raw-loader.mjs",
+    "./stdio-guard": "./src/stdio-guard.ts"
   },
   "scripts": {
     "typecheck": "tsc -p .",
