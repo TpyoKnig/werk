@@ -10,6 +10,8 @@ import {
   type FeatureFlagId,
   useFeatureFlags,
 } from '@/features/feature-flags';
+import {ipcErrorMessage} from '@/lib/ipc-error';
+import {notify} from '@/lib/notify';
 
 const IDS = (Object.keys(FEATURE_FLAGS) as FeatureFlagId[]).filter(
   id => id !== 'cloud',
@@ -41,7 +43,13 @@ export function FeatureFlagsTab({blurb}: {blurb: string}) {
             >
               <Switch
                 checked={flags.enabled(id)}
-                onCheckedChange={on => flags.set(id, on)}
+                onCheckedChange={on =>
+                  void flags
+                    .set(id, on)
+                    .catch((err: unknown) =>
+                      notify(ipcErrorMessage(err), 'error'),
+                    )
+                }
                 aria-label={FEATURE_FLAGS[id].label}
               />
             </SettingsRow>

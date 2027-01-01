@@ -306,7 +306,7 @@ test('OpenAI-compatible discovery rejects 401 and falls back cleanly on 404', as
   }
 });
 
-test('custom OpenAI-compatible credential discovers /models on creation without speculative chat probe, and probes once a model is enabled', async () => {
+test('custom OpenAI-compatible credential discovers /models on creation without speculative chat probe, and probes once a model is enabled', async t => {
   const mock = await startMockOaiServer({
     models: [{id: 'qwen-3-coder', context_length: 65536}],
   });
@@ -362,6 +362,14 @@ test('custom OpenAI-compatible credential discovers /models on creation without 
       },
     ]);
 
+    const deadlines: number[] = [];
+    const real = AbortSignal.timeout.bind(AbortSignal);
+    t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+      deadlines.push(ms);
+
+      return real(ms);
+    });
+
     await handlers.testCredential(cred.id);
 
     const probed = await waitForCredentialStatus(
@@ -380,6 +388,10 @@ test('custom OpenAI-compatible credential discovers /models on creation without 
           r.model === 'qwen-3-coder',
       ),
     );
+
+    // A custom endpoint on this machine still gets the long wait, not a local provider's 60 s: it may load the model first.
+    assert.ok(deadlines.includes(180_000), String(deadlines));
+    assert.ok(!deadlines.includes(60_000), String(deadlines));
   } finally {
     await mock.close();
   }

@@ -82,6 +82,7 @@ import {
 import {ProjectTile} from '@/features/workspaces';
 import {archiveThreads} from '@/lib/archive';
 import {useBranding} from '@/lib/branding';
+import {deletedFiles} from '@/lib/delete-warning';
 import {useStableCallback} from '@/lib/hooks';
 import {host, local} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
@@ -558,7 +559,7 @@ const Rail = memo(function Rail({
               onClick={() => {
                 if (
                   confirm(
-                    `Delete "${p.name}" and all of its threads? Nothing on disk is touched.`,
+                    `Delete "${p.name}" and all of its threads? ${deletedFiles(p)}`,
                   )
                 ) {
                   void host.deleteWorkspace(p.id);

@@ -13,7 +13,7 @@ import {sharpImages} from '@n8n-werk/host/node';
 import {
   type CloudProvider,
   daytonaProvider,
-  localBoxes,
+  localMachines,
   localSandboxes,
   type SandboxFactory,
 } from '@n8n-werk/sandbox';
@@ -275,7 +275,7 @@ export function serverCloudProvider(
   dataDir: string,
 ): CloudProvider | undefined {
   if (config.sandbox === 'local') {
-    return localBoxes(join(dataDir, 'machines'));
+    return localMachines(join(dataDir, 'machines'));
   }
 
   if (config.daytonaApiKey) {

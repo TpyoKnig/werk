@@ -198,7 +198,10 @@ export function cloudHandlers(ctx: AppContext): CloudHandlers {
       store.updateCloud(workspaceId, null);
       ctx.broadcastWorkspace();
       if (store.activeWorkspaceId === workspaceId) ctx.broadcastSession(false);
-      await ctx.cloud.destroyMachine(workspaceId, boxId);
+      const destroyed = ctx.cloud.destroyMachine(workspaceId, boxId);
+      // Sessions still hold the deleted machine; rebuilt, they get a new one.
+      ctx.threads.invalidateAll(workspaceId);
+      await destroyed;
     },
 
     async sendWorktreeToCloud(workspaceId, worktreeId) {

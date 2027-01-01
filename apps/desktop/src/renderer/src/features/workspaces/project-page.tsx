@@ -57,6 +57,7 @@ import {UnsavedChanges} from '@/components/unsaved-changes';
 import {WorkspaceMcpSection} from '@/features/mcp';
 import {useSettings} from '@/features/settings';
 import {cachedWorktreeStatus} from '@/features/sidebar/use-worktree-status';
+import {deletedFiles} from '@/lib/delete-warning';
 import {host, local, serverFolders} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 import {blockLeave} from '@/lib/unsaved-changes';
@@ -397,7 +398,7 @@ function ProjectEditor({
       deleting ||
       !project ||
       !confirm(
-        `Delete "${project.name}" and all of its threads? Nothing on disk is touched.`,
+        `Delete "${project.name}" and all of its threads? ${deletedFiles(project)}`,
       )
     )
       return;
@@ -730,6 +731,7 @@ function ProjectEditor({
         </PageForm>
         <DeleteProjectSection
           name={project.name}
+          warning={deletedFiles(project)}
           onDelete={() => void remove()}
         />
       </PageBody>
@@ -856,9 +858,11 @@ function FolderList({
 
 function DeleteProjectSection({
   name,
+  warning,
   onDelete,
 }: {
   name: string;
+  warning: string;
   onDelete: () => void;
 }) {
   return (
@@ -869,7 +873,7 @@ function DeleteProjectSection({
       <SettingsCard>
         <SettingsRow
           title="Delete this workspace"
-          description={`Removes "${name}" and all of its threads. Nothing on disk is touched.`}
+          description={`Removes "${name}" and all of its threads. ${warning}`}
         >
           <Button
             type="button"
