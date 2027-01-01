@@ -1,3 +1,5 @@
+import {setOwn} from '@n8n-werk/protocol/host-api/wire';
+
 /**
  * Returns `next`, but with every part that equals the matching part of `prev` swapped for `prev`'s object, and `prev`
  * itself when nothing changed. Main pushes the whole workspace on every status change; with this, only the threads and
@@ -43,9 +45,10 @@ export function shareStructure<T>(prev: T, next: T): T {
   const out: Record<string, unknown> = {};
 
   for (const key of keys) {
-    const shared = shareStructure(p[key], n[key]);
-    if (shared !== p[key] || !(key in p)) same = false;
-    out[key] = shared;
+    const had = Object.hasOwn(p, key);
+    const shared = had ? shareStructure(p[key], n[key]) : n[key];
+    if (!had || shared !== p[key]) same = false;
+    setOwn(out, key, shared);
   }
 
   return (same ? prev : out) as T;
