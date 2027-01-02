@@ -131,6 +131,7 @@ function nameProblem(
  * a row to create, rename, delete, or reveal it; Cmd+Shift+F opens a search in the files' contents instead.
  */
 export function ProjectTree({
+  scope,
   active,
   hasGit = true,
   reveal,
@@ -142,6 +143,11 @@ export function ProjectTree({
   onCreate,
   onAskedNew,
 }: {
+  /**
+   * The checkout shown, as `fileTreeScope` names it, sent with every change so that it's never made in another one.
+   * Key the tree by it: rows read from one checkout must not be changed in the next.
+   */
+  scope: string | undefined;
   /** Whether the tree is on screen, so a revealed file can be scrolled to. */
   active: boolean;
   /** Whether the workspace has git (`null` while still loading); gitless folders hide dotfiles by default and show a friendlier empty state. */
@@ -587,13 +593,14 @@ export function ProjectTree({
       try {
         if (e.kind === 'rename') {
           if (name === nameOf(e.path)) return;
-          await host.renamePath(e.path, name);
+          await host.renamePath(e.path, name, scope);
           load(parentOf(e.path));
         } else {
           const path = join(e.dir, name);
           await host.createEntry(
             path,
             e.kind === 'new-folder' ? 'folder' : 'file',
+            scope,
           );
 
           load(e.dir);
@@ -612,10 +619,12 @@ export function ProjectTree({
   };
 
   const deleteRow = async (path: string) => {
-    if (!local() && !confirm("Delete this? This can't be undone.")) return;
+    // Only this computer's own files go to its trash: on a cloud machine, as on a remote host, a delete is for good.
+    const forGood = !local() || scope?.startsWith('cloud:');
+    if (forGood && !confirm("Delete this? This can't be undone.")) return;
 
     try {
-      await host.deletePath(path);
+      await host.deletePath(path, scope);
       load(parentOf(path));
       setExpanded(prev => {
         if (!prev.has(path)) return prev;
@@ -631,7 +640,7 @@ export function ProjectTree({
 
   const duplicateRow = async (path: string) => {
     try {
-      const dup = await host.duplicatePath(path);
+      const dup = await host.duplicatePath(path, scope);
       load(parentOf(dup));
       startRename(dup);
     } catch (err) {
@@ -643,7 +652,7 @@ export function ProjectTree({
     const dest = join(targetDir, nameOf(source));
 
     try {
-      await host.renamePath(source, dest);
+      await host.renamePath(source, dest, scope);
       load(parentOf(source));
       load(targetDir);
       if (targetDir !== rootDir && !expanded.has(targetDir))
