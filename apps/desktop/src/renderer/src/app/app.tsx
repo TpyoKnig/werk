@@ -6,6 +6,7 @@ import {
 } from '@n8n-werk/protocol';
 import {workspaceBoardStages} from '@n8n-werk/protocol/host-api/board';
 import type {Bot, BotInput} from '@n8n-werk/protocol/host-api/bots';
+import {fileTreeScope} from '@n8n-werk/protocol/host-api/file-tree';
 import type {Checkout} from '@n8n-werk/protocol/host-api/inputs';
 import type {ModRenderContext} from '@n8n-werk/protocol/host-api/mods';
 import type {
@@ -3008,6 +3009,15 @@ export function App() {
   const {panelContents, rightPanelHeader, rightPanelTabs} = useRightPanel({
     workspace,
     explorerKey,
+    // Not `fileScope`, which doesn't name a cloud thread's worktree and which older hosts know as it is.
+    treeScope: place
+      ? fileTreeScope({
+          placement,
+          workspaceId: place.workspaceId,
+          worktreeId: where.validWorktree ? place.worktreeId : null,
+          threadId,
+        })
+      : undefined,
     isMobile,
     mobileToolsOpen,
     activePanelTab,

@@ -298,6 +298,9 @@ const BrowserId = z
   .regex(/^browser:[\w-]+$/)
   .max(200);
 
+/** The checkout a change by hand is for, as `fileTreeScope` names it. */
+const FileTreeScope = z.string().min(1).max(1000).optional();
+
 /** Longest find query; Chrome's own find bar takes about this much. */
 const FIND_MAX = 1000;
 
@@ -1450,19 +1453,35 @@ export const invokes = {
   ),
   /** Warms the in-memory filename index for the open project in the background (fire-and-forget). */
   warmFileSearch: returns<void>()(z.tuple([z.string().max(4096).optional()])),
-  /** Creates an empty file or folder at a path of the open project, given as for listDir; its parent must exist. */
+  /**
+   * Creates an empty file or folder at a path of the open project, given as for listDir, with the folders it needs.
+   *
+   * This and the other changes by hand (`renamePath`, `duplicatePath`, `deletePath`) take a `scope` last: the checkout
+   * the path was shown in, as `fileTreeScope` names it. The host changes nothing when another one is open by then.
+   * Apps from before it don't send it; what is on a cloud machine they can't change.
+   */
   createEntry: returns()(
-    z.tuple([z.string().min(1).max(4096), z.enum(['file', 'folder'])]),
+    z.tuple([
+      z.string().min(1).max(4096),
+      z.enum(['file', 'folder']),
+      FileTreeScope,
+    ]),
   ),
   /**
    * Renames or moves the file or folder at a path of the open project: a plain name keeps it in the same parent; a
    * destination with a slash, given as for listDir, moves it there instead.
    */
   renamePath: returns()(
-    z.tuple([z.string().min(1).max(4096), z.string().min(1).max(4096)]),
+    z.tuple([
+      z.string().min(1).max(4096),
+      z.string().min(1).max(4096),
+      FileTreeScope,
+    ]),
   ),
   /** Copies a file or folder of the open project beside itself, as "name copy", "name copy 2", etc. Returns its path. */
-  duplicatePath: returns<string>()(z.tuple([z.string().min(1).max(4096)])),
+  duplicatePath: returns<string>()(
+    z.tuple([z.string().min(1).max(4096), FileTreeScope]),
+  ),
   /**
    * Starts telling `filesChanged` when files under a folder of the open project change, given as for listDir ("" for
    * all its folders). Replaces any earlier watch; fails where it can't watch, and the caller polls instead.
@@ -1471,7 +1490,7 @@ export const invokes = {
   /** Stops the watch `watchFiles` started. */
   unwatchFiles: returns()(none),
   /** Deletes a file or folder of the open project: to the trash where the host can, otherwise for good. */
-  deletePath: returns()(z.tuple([z.string().min(1).max(4096)])),
+  deletePath: returns()(z.tuple([z.string().min(1).max(4096), FileTreeScope])),
   /** Token use across every thread, by day, with each thread's prices. */
   getUsage: returns<UsageReport>()(none),
   /** Recent token use across every thread, summed by hour (last 72 hours), for hourly usage views. */

@@ -15,6 +15,11 @@ import type {
   Sandbox,
 } from '../types.ts';
 import {
+  editFileTree,
+  type FileTreeEdit,
+  type FileTreeResult,
+} from './file-tree.ts';
+import {
   type BoxPty,
   type BoxPtyOptions,
   type CloudProgress,
@@ -566,6 +571,23 @@ export class CloudSandbox implements Sandbox {
 
   async readAbsoluteBytes(abs: string): Promise<Uint8Array> {
     return this.withBox(id => this.opts.provider.readBytes(id, abs));
+  }
+
+  /**
+   * Makes a change by hand to the workspace's files. The machine makes it, and won't outside this sandbox's folders.
+   * It is sent once. `withBox` runs a call again when the box seems to have stopped, which is also how a lost answer to
+   * a change already made looks, so a call that is safe to repeat wakes the box first.
+   */
+  async editFileTree(edit: FileTreeEdit): Promise<FileTreeResult> {
+    const {provider} = this.opts;
+    const roots = this.mounts.map(m => m.path);
+    const id = await this.withBox(async box => {
+      await provider.stat(box, provider.workdir);
+
+      return box;
+    });
+
+    return editFileTree(provider, id, roots, edit);
   }
 
   private async prepare(): Promise<string> {
