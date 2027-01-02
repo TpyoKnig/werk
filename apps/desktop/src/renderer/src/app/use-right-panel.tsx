@@ -35,6 +35,8 @@ type SourceControlProps = ComponentProps<typeof SourceControl>;
 
 export interface UseRightPanelOptions {
   explorerKey: string | null;
+  /** The checkout the file tree shows, as `fileTreeScope` names it; undefined when no workspace is open. */
+  treeScope: string | undefined;
   isMobile: boolean;
   mobileToolsOpen: boolean;
   activePanelTab: PanelTab;
@@ -99,6 +101,7 @@ export interface UseRightPanelOptions {
 export function useRightPanel(opts: UseRightPanelOptions) {
   const {
     explorerKey,
+    treeScope,
     isMobile,
     mobileToolsOpen,
     activePanelTab,
@@ -153,9 +156,10 @@ export function useRightPanel(opts: UseRightPanelOptions) {
   const panelContents = useMemo(
     () => ({
       files: (
-        // Keyed by thread, so each thread's tree starts at its own project.
+        // Keyed by thread, so each thread's tree starts at its own project, and by checkout, since a thread can move.
         <ProjectTree
-          key={explorerKey}
+          key={`${explorerKey} ${treeScope}`}
+          scope={treeScope}
           active={
             isMobile
               ? mobileToolsOpen && activePanelTab === 'files'
@@ -263,6 +267,7 @@ export function useRightPanel(opts: UseRightPanelOptions) {
     }),
     [
       explorerKey,
+      treeScope,
       isMobile,
       mobileToolsOpen,
       activePanelTab,

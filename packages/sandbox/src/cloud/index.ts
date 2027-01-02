@@ -22,6 +22,7 @@ export {
   httpsRemote,
   type MachineFile,
 } from './cloud-sandbox.ts';
+export {type FileTreeEdit} from './file-tree.ts';
 export {
   daytona,
   type DaytonaOptions,
